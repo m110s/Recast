@@ -19,9 +19,9 @@ template $RecastWindow: Adw.ApplicationWindow {
 
   content: Adw.ToastOverlay toast_overlay {
     child: Adw.NavigationSplitView split_view {
-      min-sidebar-width: 260;
-      max-sidebar-width: 340;
-      sidebar-width-fraction: 0.24;
+      min-sidebar-width: 280;
+      max-sidebar-width: 380;
+      sidebar-width-fraction: 0.27;
 
       sidebar: Adw.NavigationPage {
         title: _("Recast");
@@ -48,8 +48,8 @@ template $RecastWindow: Adw.ApplicationWindow {
             }
           }
 
-          // Okviri u sidebaru su uvek kartice kao u Flacsmith exploreru:
-          // Frame „view card“ (1 px ivica + senka), zaglavlje sa accent ikonicom, linija, lista.
+          // Sidebar kao u Torrenter-u: naslov sekcije IZNAD kartice, kartica je Frame
+          // „view card“ (1 px ivica + senka, kao explorer u Flacsmith-u), sekcije deli blaga linija.
           content: Stack sidebar_stack {
             transition-type: crossfade;
 
@@ -61,123 +61,107 @@ template $RecastWindow: Adw.ApplicationWindow {
 
                 child: Box {
                   orientation: vertical;
-                  spacing: 12;
+                  spacing: 18;
                   margin-top: 6;
                   margin-bottom: 12;
                   margin-start: 12;
                   margin-end: 12;
 
-                  Frame recent_card {
-                    overflow: hidden;
+                  Box {
+                    orientation: vertical;
+                    spacing: 8;
 
-                    styles [
-                      "view",
-                      "card",
-                      "sidebar-card",
-                    ]
+                    Box {
+                      styles [
+                        "sidebar-heading",
+                      ]
 
-                    child: Box {
-                      orientation: vertical;
+                      Label {
+                        label: _("Recent");
+                        xalign: 0;
+                        hexpand: true;
 
-                      Box {
                         styles [
-                          "card-header",
+                          "heading",
                         ]
-
-                        spacing: 8;
-
-                        Image {
-                          icon-name: "document-open-recent-symbolic";
-
-                          styles [
-                            "accent",
-                          ]
-                        }
-
-                        Label {
-                          label: _("Recent");
-                          xalign: 0;
-                          hexpand: true;
-
-                          styles [
-                            "heading",
-                          ]
-                        }
-
-                        Button recent_clear {
-                          icon-name: "edit-clear-all-symbolic";
-                          tooltip-text: _("Clear Recent");
-                          valign: center;
-
-                          styles [
-                            "flat",
-                            "circular",
-                          ]
-                        }
                       }
 
-                      Separator {}
+                      Button recent_clear {
+                        label: _("Clear");
+                        tooltip-text: _("Clear Recent");
+                        valign: center;
 
-                      ListBox recent_list {
+                        styles [
+                          "flat",
+                          "clear-button",
+                        ]
+                      }
+                    }
+
+                    Frame {
+                      overflow: hidden;
+
+                      styles [
+                        "view",
+                        "card",
+                        "sidebar-card",
+                      ]
+
+                      child: ListBox recent_list {
                         selection-mode: none;
                         show-separators: true;
-                      }
-                    };
+                      };
+                    }
                   }
 
-                  Frame system_card {
-                    overflow: hidden;
-
+                  Separator {
                     styles [
-                      "view",
-                      "card",
-                      "sidebar-card",
+                      "sidebar-separator",
                     ]
+                  }
 
-                    child: Box {
-                      orientation: vertical;
+                  Box {
+                    orientation: vertical;
+                    spacing: 8;
 
-                      Box {
+                    Box {
+                      styles [
+                        "sidebar-heading",
+                      ]
+
+                      tooltip-text: _("What this machine's FFmpeg can do");
+
+                      Label {
+                        label: _("System");
+                        xalign: 0;
+                        hexpand: true;
+
                         styles [
-                          "card-header",
+                          "heading",
                         ]
-
-                        spacing: 8;
-                        tooltip-text: _("What this machine's FFmpeg can do");
-
-                        Image {
-                          icon-name: "computer-symbolic";
-
-                          styles [
-                            "accent",
-                          ]
-                        }
-
-                        Label {
-                          label: _("System");
-                          xalign: 0;
-                          hexpand: true;
-
-                          styles [
-                            "heading",
-                          ]
-                        }
-
-                        Label system_summary {
-                          styles [
-                            "caption",
-                            "dim-label",
-                          ]
-                        }
                       }
 
-                      Separator {}
+                      Label system_summary {
+                        styles [
+                          "caption",
+                        ]
+                      }
+                    }
 
-                      ListBox system_list {
+                    Frame {
+                      overflow: hidden;
+
+                      styles [
+                        "view",
+                        "card",
+                        "sidebar-card",
+                      ]
+
+                      child: ListBox system_list {
                         selection-mode: none;
                         show-separators: true;
-                      }
-                    };
+                      };
+                    }
                   }
                 };
               };
@@ -186,61 +170,50 @@ template $RecastWindow: Adw.ApplicationWindow {
             StackPage {
               name: "list";
 
-              child: Frame queue_card {
-                overflow: hidden;
+              child: Box {
+                orientation: vertical;
+                spacing: 8;
                 margin-top: 6;
                 margin-bottom: 12;
                 margin-start: 12;
                 margin-end: 12;
 
-                styles [
-                  "view",
-                  "card",
-                  "sidebar-card",
-                ]
+                Box {
+                  styles [
+                    "sidebar-heading",
+                  ]
 
-                child: Box {
-                  orientation: vertical;
+                  Label {
+                    label: _("Queue");
+                    xalign: 0;
+                    hexpand: true;
 
-                  Box {
                     styles [
-                      "card-header",
+                      "heading",
                     ]
-
-                    spacing: 8;
-
-                    Image {
-                      icon-name: "view-list-symbolic";
-
-                      styles [
-                        "accent",
-                      ]
-                    }
-
-                    Label {
-                      label: _("Queue");
-                      xalign: 0;
-                      hexpand: true;
-
-                      styles [
-                        "heading",
-                      ]
-                    }
-
-                    Label queue_count {
-                      styles [
-                        "caption",
-                        "dim-label",
-                        "numeric",
-                      ]
-                    }
                   }
 
-                  Separator {}
+                  Label queue_count {
+                    styles [
+                      "caption",
+                      "dim-label",
+                      "numeric",
+                    ]
+                  }
+                }
 
-                  ScrolledWindow {
+                Frame queue_card {
+                  overflow: hidden;
+                  vexpand: true;
+
+                  styles [
+                    "view",
+                    "card",
+                    "sidebar-card",
+                  ]
+
+                  child: ScrolledWindow {
                     hscrollbar-policy: never;
-                    vexpand: true;
 
                     child: ListBox queue_list {
                       selection-mode: single;
@@ -249,8 +222,8 @@ template $RecastWindow: Adw.ApplicationWindow {
                         "navigation-sidebar",
                       ]
                     };
-                  }
-                };
+                  };
+                }
               };
             }
           };
@@ -279,7 +252,6 @@ template $RecastWindow: Adw.ApplicationWindow {
 
               child: ScrolledWindow {
                 hscrollbar-policy: never;
-
                 // Zona popunjava ceo desni deo (12 px od ivica), sadržaj u sredini — kao u Flacsmith-u.
                 child: Box drop_zone {
                   orientation: vertical;
@@ -458,7 +430,19 @@ menu primary_menu {
 
   section {
     item {
-      label: _("About Recast");
+      label: _("_Preferences");
+      action: "win.preferences";
+    }
+
+    item {
+      label: _("_Keyboard Shortcuts");
+      action: "win.shortcuts";
+    }
+  }
+
+  section {
+    item {
+      label: _("_About Recast");
       action: "win.about";
     }
   }

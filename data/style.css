@@ -51,10 +51,39 @@ button.pill {
   box-shadow: 0 2px 12px alpha(black, 0.22);
 }
 
-/* Kartice u sidebaru (Frame „view card“ kao explorer u Flacsmith-u: 1 px ivica + senka).
- * Zaglavlje: accent ikonica + naslov, ista visina sa i bez dugmeta (6 + 34 + 6). */
-.sidebar-card .card-header {
-  margin: 6px 8px 6px 10px;
+/* Sidebar (kao Torrenter): naslov sekcije iznad kartice, poravnat sa ivicom kartice.
+ * Ista visina zaglavlja sa i bez dugmeta, da sekcije stoje u ritmu. */
+.sidebar-heading {
+  min-height: 28px;
+  margin: 0 2px;
+}
+
+/* Kartice: Frame „view card“ (1 px ivica + senka, kao explorer u Flacsmith-u). */
+
+/* Blaga linija između sekcija. */
+separator.sidebar-separator {
+  opacity: 0.5;
+}
+
+/* Malo „Clear“ dugme u zaglavlju; crveno na hover (briše listu). */
+button.clear-button {
+  min-height: 24px;
+  padding: 2px 10px;
+  font-size: 0.9em;
+  font-weight: normal;
+}
+
+button.clear-button:hover {
+  color: @error_color;
+  background-color: alpha(@error_color, 0.12);
+}
+
+button.clear-button:active {
+  background-color: alpha(@error_color, 0.2);
+}
+
+/* Preferences > Appearance: Light/Auto/Dark, ista mera kao u Flacsmith-u (34 px toggle). */
+toggle-group.theme-toggle-group > toggle {
   min-height: 34px;
 }
 

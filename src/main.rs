@@ -2,6 +2,7 @@ mod config;
 mod media;
 mod queue;
 mod recent;
+mod settings;
 mod system;
 mod util;
 mod window;
@@ -31,6 +32,12 @@ fn main() -> glib::ExitCode {
         app.set_accels_for_action("window.close", &["<Control>w"]);
         app.set_accels_for_action("win.add-files", &["<Control>o"]);
         app.set_accels_for_action("win.add-folder", &["<Control><Shift>o"]);
+        app.set_accels_for_action("win.clear-queue", &["<Control><Shift>Delete"]);
+        app.set_accels_for_action("win.system-check", &["<Control>i"]);
+        app.set_accels_for_action("win.preferences", &["<Control>comma"]);
+        app.set_accels_for_action("win.shortcuts", &["<Control>question"]);
+        // Spisak u Keyboard Shortcuts: src/window/dialogs.rs.
+        settings::load().color_scheme.apply();
     });
 
     app.connect_activate(|app| main_window(app).present());

@@ -1,4 +1,5 @@
 mod details;
+mod dialogs;
 mod imp;
 mod preview;
 mod queue_row;

@@ -71,6 +71,8 @@ impl ObjectSubclass for Window {
         klass.install_action("win.clear-queue", None, |win, _, _| win.clear_queue());
         klass.install_action("win.about", None, |win, _, _| win.show_about());
         klass.install_action("win.system-check", None, |win, _, _| win.show_system_dialog());
+        klass.install_action("win.preferences", None, |win, _, _| win.show_preferences());
+        klass.install_action("win.shortcuts", None, |win, _, _| win.show_shortcuts());
     }
 
     fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
