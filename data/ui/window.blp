@@ -307,7 +307,7 @@ template $RecastWindow: Adw.ApplicationWindow {
                         ]
                       }
 
-                      // Dva stupca: dugme i ispod njega prečica, poravnata sa početkom dugmeta.
+                      // Dva stupca: dugme i ispod njega njegova prečica, centrirana ispod dugmeta.
                       Box {
                         orientation: horizontal;
                         halign: center;
@@ -331,7 +331,7 @@ template $RecastWindow: Adw.ApplicationWindow {
 
                           Label {
                             label: _("Ctrl+Shift+O adds folders");
-                            xalign: 0;
+                            xalign: 0.5;
 
                             styles [
                               "dim-label",
@@ -352,7 +352,7 @@ template $RecastWindow: Adw.ApplicationWindow {
 
                           Label {
                             label: _("Ctrl+O adds files");
-                            xalign: 0;
+                            xalign: 0.5;
 
                             styles [
                               "dim-label",

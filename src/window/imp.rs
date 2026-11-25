@@ -71,6 +71,17 @@ impl ObjectSubclass for Window {
         klass.install_action("win.clear-queue", None, |win, _, _| win.clear_queue());
         klass.install_action("win.about", None, |win, _, _| win.show_about());
         klass.install_action("win.system-check", None, |win, _, _| win.show_system_dialog());
+        for (name, f) in [
+            ("win.recent-reveal", super::Window::recent_reveal as fn(&super::Window, &str)),
+            ("win.recent-copy", super::Window::recent_copy),
+            ("win.recent-remove", super::Window::recent_remove),
+        ] {
+            klass.install_action(name, Some(glib::VariantTy::STRING), move |win, _, param| {
+                if let Some(path) = param.and_then(|p| p.get::<String>()) {
+                    f(win, &path);
+                }
+            });
+        }
         klass.install_action("win.preferences", None, |win, _, _| win.show_preferences());
         klass.install_action("win.shortcuts", None, |win, _, _| win.show_shortcuts());
     }

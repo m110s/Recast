@@ -186,6 +186,19 @@ impl Window {
 
     fn fill_recent(&self, entries: &[RecentEntry]) {
         let imp = self.imp();
+        // Meni (PopoverMenu) je dete reda; skida se pre uklanjanja reda (akcija iz menija
+        // može da osveži listu dok je meni još zakačen).
+        let mut row = imp.recent_list.first_child();
+        while let Some(r) = row {
+            let mut child = r.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                if c.is::<gtk::PopoverMenu>() {
+                    c.unparent();
+                }
+            }
+            row = r.next_sibling();
+        }
         imp.recent_list.remove_all();
         imp.recent_clear.set_visible(!entries.is_empty());
         if entries.is_empty() {
@@ -207,6 +220,7 @@ impl Window {
             row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
             let parent = e.path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
             set_name_path_tooltip(row.upcast_ref(), &e.name(), &parent);
+            self.attach_recent_menu(&row, &e.path);
             let path = e.path.clone();
             row.connect_activated(clone!(
                 #[weak(rename_to = win)]
@@ -221,6 +235,100 @@ impl Window {
             ));
             imp.recent_list.append(&row);
         }
+    }
+
+    /// Desni klik (i Menu / Shift+F10) na stavku u Recent: Remove from Recent,
+    /// Open Containing Folder, Copy Path.
+    fn attach_recent_menu(&self, row: &adw::ActionRow, path: &std::path::Path) {
+        let target = path.to_string_lossy().to_variant();
+        let menu = gio::Menu::new();
+        let item = |label: &str, action: &str| {
+            let i = gio::MenuItem::new(Some(label), None);
+            i.set_action_and_target_value(Some(action), Some(&target));
+            i
+        };
+        let open = gio::Menu::new();
+        open.append_item(&item("Open Containing Folder", "win.recent-reveal"));
+        open.append_item(&item("Copy Path", "win.recent-copy"));
+        menu.append_section(None, &open);
+        let remove = gio::Menu::new();
+        remove.append_item(&item("Remove from Recent", "win.recent-remove"));
+        menu.append_section(None, &remove);
+
+        let show = move |row: &adw::ActionRow, x: f64, y: f64| {
+            let popover = gtk::PopoverMenu::from_model(Some(&menu));
+            popover.set_parent(row);
+            popover.set_has_arrow(false);
+            popover.set_halign(gtk::Align::Start);
+            popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+            popover.connect_closed(|p| {
+                // Unparent tek posle zatvaranja (akcija iz menija se još izvršava).
+                let p = p.clone();
+                glib::idle_add_local_once(move || {
+                    if p.parent().is_some() {
+                        p.unparent();
+                    }
+                });
+            });
+            // popup u idle-u: odmah posle pravljenja stavke još nemaju stil menija (vidi Flacsmith).
+            glib::idle_add_local_once(move || popover.popup());
+        };
+
+        let click = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
+        let show_click = show.clone();
+        click.connect_pressed(clone!(
+            #[weak]
+            row,
+            move |g, _, x, y| {
+                g.set_state(gtk::EventSequenceState::Claimed);
+                show_click(&row, x, y);
+            }
+        ));
+        row.add_controller(click);
+
+        let keys = gtk::ShortcutController::new();
+        keys.add_shortcut(gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string("Menu|<Shift>F10"),
+            Some(gtk::CallbackAction::new(move |w, _| {
+                if let Some(row) = w.downcast_ref::<adw::ActionRow>() {
+                    show(row, 24.0, row.height() as f64 / 2.0);
+                }
+                glib::Propagation::Stop
+            })),
+        ));
+        row.add_controller(keys);
+    }
+
+    fn recent_reveal(&self, path: &str) {
+        let file = gio::File::for_path(path);
+        if !file.query_exists(gio::Cancellable::NONE) {
+            self.toast("This file or folder no longer exists");
+            return;
+        }
+        // Otvara roditeljski folder u Files-u sa izabranom stavkom.
+        gtk::FileLauncher::new(Some(&file)).open_containing_folder(
+            Some(self),
+            gio::Cancellable::NONE,
+            clone!(
+                #[weak(rename_to = win)]
+                self,
+                move |res| {
+                    if res.is_err() {
+                        win.toast("Could not open the containing folder");
+                    }
+                }
+            ),
+        );
+    }
+
+    fn recent_copy(&self, path: &str) {
+        self.clipboard().set_text(path);
+        self.toast("Path copied");
+    }
+
+    fn recent_remove(&self, path: &str) {
+        let list = recent::remove(std::path::Path::new(path));
+        self.fill_recent(&list);
     }
 
     fn fill_system(&self, info: &SystemInfo) {
@@ -287,7 +395,8 @@ impl Window {
                     let mut counts = Vec::new();
                     for p in paths {
                         let found = scan::collect_videos(vec![p.clone()]);
-                        counts.push((p, found.len()));
+                        let size = found.iter().filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum();
+                        counts.push((p, found.len(), size));
                         files.extend(found);
                     }
                     (files, recent::record(&counts))
