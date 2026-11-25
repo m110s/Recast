@@ -51,8 +51,20 @@ button.pill {
   box-shadow: 0 2px 12px alpha(black, 0.22);
 }
 
-/* Dok se prevlači preko popunjenog reda, ističe se lista u sidebaru. */
-list.navigation-sidebar.drop-active {
-  box-shadow: inset 0 0 0 2px @accent_bg_color;
+/* Kartice u sidebaru (Frame „view card“ kao explorer u Flacsmith-u: 1 px ivica + senka).
+ * Zaglavlje: accent ikonica + naslov, ista visina sa i bez dugmeta (6 + 34 + 6). */
+.sidebar-card .card-header {
+  margin: 6px 8px 6px 10px;
+  min-height: 34px;
 }
 
+/* Lista nema svoju pozadinu — pozadina je kartica (uglovi ostaju zaobljeni). */
+.sidebar-card list {
+  background: transparent;
+}
+
+/* Dok se prevlači preko popunjenog reda, ističe se kartica reda. */
+.sidebar-card.drop-active {
+  border-color: @accent_bg_color;
+  box-shadow: 0 0 0 1px @accent_bg_color;
+}

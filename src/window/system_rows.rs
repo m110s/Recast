@@ -24,3 +24,18 @@ pub fn build(info: &SystemInfo) -> Vec<gtk::Widget> {
         })
         .collect()
 }
+
+/// Kratko stanje za zaglavlje kartice: „All good“ / „1 warning“ / „2 missing“ + CSS klasa boje.
+pub fn summary(info: &SystemInfo) -> (String, &'static str) {
+    let checks = info.checks();
+    let missing = checks.iter().filter(|c| matches!(c.severity, Severity::Missing)).count();
+    let warn = checks.iter().filter(|c| matches!(c.severity, Severity::Warn)).count();
+    let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
+    if missing > 0 {
+        (format!("{missing} missing"), "error")
+    } else if warn > 0 {
+        (plural(warn, "warning"), "warning")
+    } else {
+        ("All good".into(), "success")
+    }
+}

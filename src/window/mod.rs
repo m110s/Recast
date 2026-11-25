@@ -66,6 +66,8 @@ impl Window {
                     "list"
                 });
                 win.action_set_enabled("win.clear-queue", !empty);
+                let n = store.n_items();
+                win.imp().queue_count.set_label(&format!("{n} video{}", if n == 1 { "" } else { "s" }));
                 // Kartice se pojavljuju tek kad u redu ima nešto.
                 win.imp().view_switcher.set_visible(!empty);
                 win.imp().switcher_bar.set_visible(!empty);
@@ -140,7 +142,7 @@ impl Window {
 
     fn set_drop_highlight(&self, on: bool) {
         let imp = self.imp();
-        for w in [imp.drop_zone.upcast_ref::<gtk::Widget>(), imp.queue_list.upcast_ref()] {
+        for w in [imp.drop_zone.upcast_ref::<gtk::Widget>(), imp.queue_card.upcast_ref()] {
             if on {
                 w.add_css_class("drop-active");
             } else {
@@ -183,27 +185,27 @@ impl Window {
 
     fn fill_recent(&self, entries: &[RecentEntry]) {
         let imp = self.imp();
-        for w in imp.recent_rows.borrow_mut().drain(..) {
-            imp.recent_group.remove(&w);
-        }
+        imp.recent_list.remove_all();
         imp.recent_clear.set_visible(!entries.is_empty());
-        let mut rows = Vec::new();
         if entries.is_empty() {
-            let row = adw::ActionRow::builder()
-                .title("Nothing yet")
-                .subtitle("Opened files and folders will show up here")
-                .build();
-            rows.push(row.upcast::<gtk::Widget>());
+            imp.recent_list.append(&placeholder_row("Opened files and folders will show up here"));
         }
         for e in entries {
-            let row = adw::ActionRow::builder().use_markup(false).activatable(true).subtitle_lines(2).build();
-            row.set_title(&e.name());
-            let parent = e.path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-            row.set_subtitle(&format!("{}\n{parent}", e.subtitle()));
-            row.set_tooltip_text(Some(&e.path.to_string_lossy()));
-            let icon = if e.folder { "folder-symbolic" } else { "video-x-generic-symbolic" };
-            row.add_prefix(&gtk::Image::from_icon_name(icon));
+            // Ime u jednom redu (elipsa na kraju); puno ime i putanja su u tooltipu.
+            let row = adw::ActionRow::builder()
+                .use_markup(false)
+                .activatable(true)
+                .title(e.name())
+                .title_lines(1)
+                .subtitle(e.subtitle())
+                .subtitle_lines(1)
+                .build();
+            let icon = gtk::Image::from_icon_name(if e.folder { "folder-symbolic" } else { "video-x-generic-symbolic" });
+            icon.add_css_class("accent");
+            row.add_prefix(&icon);
             row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+            let parent = e.path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            set_name_path_tooltip(row.upcast_ref(), &e.name(), &parent);
             let path = e.path.clone();
             row.connect_activated(clone!(
                 #[weak(rename_to = win)]
@@ -216,24 +218,22 @@ impl Window {
                     }
                 }
             ));
-            rows.push(row.upcast());
+            imp.recent_list.append(&row);
         }
-        for w in &rows {
-            imp.recent_group.add(w);
-        }
-        imp.recent_rows.replace(rows);
     }
 
     fn fill_system(&self, info: &SystemInfo) {
         let imp = self.imp();
-        for w in imp.system_rows.borrow_mut().drain(..) {
-            imp.system_group.remove(&w);
+        imp.system_list.remove_all();
+        for w in system_rows::build(info) {
+            imp.system_list.append(&w);
         }
-        let rows = system_rows::build(info);
-        for w in &rows {
-            imp.system_group.add(w);
+        let (text, class) = system_rows::summary(info);
+        imp.system_summary.set_label(&text);
+        for c in ["success", "warning", "error"] {
+            imp.system_summary.remove_css_class(c);
         }
-        imp.system_rows.replace(rows);
+        imp.system_summary.add_css_class(class);
     }
 
     fn show_system_dialog(&self) {
@@ -561,4 +561,46 @@ impl Window {
             .build()
             .present(Some(self));
     }
+}
+
+/// Red „ništa još“ u kartici sidebara (nije aktivan, samo dim tekst).
+fn placeholder_row(text: &str) -> gtk::ListBoxRow {
+    let label = gtk::Label::builder()
+        .label(text)
+        .wrap(true)
+        .xalign(0.0)
+        .margin_top(12)
+        .margin_bottom(12)
+        .margin_start(12)
+        .margin_end(12)
+        .css_classes(["dim-label"])
+        .build();
+    gtk::ListBoxRow::builder().child(&label).activatable(false).selectable(false).build()
+}
+
+/// Tooltip u dva dela: puno ime, linija, pa putanja ispod (prelama se, ne širi se u beskraj).
+fn set_name_path_tooltip(widget: &gtk::Widget, name: &str, path: &str) {
+    let (name, path) = (name.to_owned(), path.to_owned());
+    widget.set_has_tooltip(true);
+    widget.connect_query_tooltip(move |_, _, _, _, tooltip| {
+        let label = |text: &str| {
+            gtk::Label::builder()
+                .label(text)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .max_width_chars(60)
+                .xalign(0.0)
+                .build()
+        };
+        let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).build();
+        let title = label(&name);
+        title.add_css_class("heading");
+        body.append(&title);
+        body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        let location = label(&path);
+        location.add_css_class("dim-label");
+        body.append(&location);
+        tooltip.set_custom(Some(&body));
+        true
+    });
 }

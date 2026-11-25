@@ -30,11 +30,17 @@ pub struct Window {
     #[template_child]
     pub switcher_bar: TemplateChild<adw::ViewSwitcherBar>,
     #[template_child]
-    pub recent_group: TemplateChild<adw::PreferencesGroup>,
+    pub recent_list: TemplateChild<gtk::ListBox>,
     #[template_child]
     pub recent_clear: TemplateChild<gtk::Button>,
     #[template_child]
-    pub system_group: TemplateChild<adw::PreferencesGroup>,
+    pub system_list: TemplateChild<gtk::ListBox>,
+    #[template_child]
+    pub system_summary: TemplateChild<gtk::Label>,
+    #[template_child]
+    pub queue_card: TemplateChild<gtk::Frame>,
+    #[template_child]
+    pub queue_count: TemplateChild<gtk::Label>,
     #[template_child]
     pub drop_zone: TemplateChild<gtk::Box>,
     #[template_child]
@@ -45,8 +51,6 @@ pub struct Window {
     pub probing: Cell<bool>,
     /// Rezultat provere sistema (jednom, pri startu).
     pub system: OnceCell<SystemInfo>,
-    pub recent_rows: RefCell<Vec<gtk::Widget>>,
-    pub system_rows: RefCell<Vec<gtk::Widget>>,
 }
 
 #[glib::object_subclass]

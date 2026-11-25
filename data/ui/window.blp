@@ -19,9 +19,9 @@ template $RecastWindow: Adw.ApplicationWindow {
 
   content: Adw.ToastOverlay toast_overlay {
     child: Adw.NavigationSplitView split_view {
-      min-sidebar-width: 300;
-      max-sidebar-width: 480;
-      sidebar-width-fraction: 0.32;
+      min-sidebar-width: 260;
+      max-sidebar-width: 340;
+      sidebar-width-fraction: 0.24;
 
       sidebar: Adw.NavigationPage {
         title: _("Recast");
@@ -31,10 +31,12 @@ template $RecastWindow: Adw.ApplicationWindow {
           [top]
           Adw.HeaderBar {
             [start]
-            Button {
+            Adw.SplitButton {
               icon-name: "list-add-symbolic";
-              tooltip-text: _("Add Files (Ctrl+O)");
-              action-name: "win.add-files";
+              tooltip-text: _("Add Folders");
+              dropdown-tooltip: _("More Ways to Add");
+              action-name: "win.add-folder";
+              menu-model: add_menu;
             }
 
             [end]
@@ -46,6 +48,8 @@ template $RecastWindow: Adw.ApplicationWindow {
             }
           }
 
+          // Okviri u sidebaru su uvek kartice kao u Flacsmith exploreru:
+          // Frame „view card“ (1 px ivica + senka), zaglavlje sa accent ikonicom, linija, lista.
           content: Stack sidebar_stack {
             transition-type: crossfade;
 
@@ -57,28 +61,123 @@ template $RecastWindow: Adw.ApplicationWindow {
 
                 child: Box {
                   orientation: vertical;
-                  spacing: 24;
-                  margin-top: 12;
+                  spacing: 12;
+                  margin-top: 6;
                   margin-bottom: 12;
                   margin-start: 12;
                   margin-end: 12;
 
-                  Adw.PreferencesGroup recent_group {
-                    title: _("Recent");
+                  Frame recent_card {
+                    overflow: hidden;
 
-                    header-suffix: Button recent_clear {
-                      label: _("Clear");
-                      valign: center;
+                    styles [
+                      "view",
+                      "card",
+                      "sidebar-card",
+                    ]
 
-                      styles [
-                        "flat",
-                      ]
+                    child: Box {
+                      orientation: vertical;
+
+                      Box {
+                        styles [
+                          "card-header",
+                        ]
+
+                        spacing: 8;
+
+                        Image {
+                          icon-name: "document-open-recent-symbolic";
+
+                          styles [
+                            "accent",
+                          ]
+                        }
+
+                        Label {
+                          label: _("Recent");
+                          xalign: 0;
+                          hexpand: true;
+
+                          styles [
+                            "heading",
+                          ]
+                        }
+
+                        Button recent_clear {
+                          icon-name: "edit-clear-all-symbolic";
+                          tooltip-text: _("Clear Recent");
+                          valign: center;
+
+                          styles [
+                            "flat",
+                            "circular",
+                          ]
+                        }
+                      }
+
+                      Separator {}
+
+                      ListBox recent_list {
+                        selection-mode: none;
+                        show-separators: true;
+                      }
                     };
                   }
 
-                  Adw.PreferencesGroup system_group {
-                    title: _("System");
-                    description: _("What this machine's FFmpeg can do");
+                  Frame system_card {
+                    overflow: hidden;
+
+                    styles [
+                      "view",
+                      "card",
+                      "sidebar-card",
+                    ]
+
+                    child: Box {
+                      orientation: vertical;
+
+                      Box {
+                        styles [
+                          "card-header",
+                        ]
+
+                        spacing: 8;
+                        tooltip-text: _("What this machine's FFmpeg can do");
+
+                        Image {
+                          icon-name: "computer-symbolic";
+
+                          styles [
+                            "accent",
+                          ]
+                        }
+
+                        Label {
+                          label: _("System");
+                          xalign: 0;
+                          hexpand: true;
+
+                          styles [
+                            "heading",
+                          ]
+                        }
+
+                        Label system_summary {
+                          styles [
+                            "caption",
+                            "dim-label",
+                          ]
+                        }
+                      }
+
+                      Separator {}
+
+                      ListBox system_list {
+                        selection-mode: none;
+                        show-separators: true;
+                      }
+                    };
                   }
                 };
               };
@@ -87,15 +186,70 @@ template $RecastWindow: Adw.ApplicationWindow {
             StackPage {
               name: "list";
 
-              child: ScrolledWindow {
-                hscrollbar-policy: never;
+              child: Frame queue_card {
+                overflow: hidden;
+                margin-top: 6;
+                margin-bottom: 12;
+                margin-start: 12;
+                margin-end: 12;
 
-                child: ListBox queue_list {
-                  selection-mode: single;
+                styles [
+                  "view",
+                  "card",
+                  "sidebar-card",
+                ]
 
-                  styles [
-                    "navigation-sidebar",
-                  ]
+                child: Box {
+                  orientation: vertical;
+
+                  Box {
+                    styles [
+                      "card-header",
+                    ]
+
+                    spacing: 8;
+
+                    Image {
+                      icon-name: "view-list-symbolic";
+
+                      styles [
+                        "accent",
+                      ]
+                    }
+
+                    Label {
+                      label: _("Queue");
+                      xalign: 0;
+                      hexpand: true;
+
+                      styles [
+                        "heading",
+                      ]
+                    }
+
+                    Label queue_count {
+                      styles [
+                        "caption",
+                        "dim-label",
+                        "numeric",
+                      ]
+                    }
+                  }
+
+                  Separator {}
+
+                  ScrolledWindow {
+                    hscrollbar-policy: never;
+                    vexpand: true;
+
+                    child: ListBox queue_list {
+                      selection-mode: single;
+
+                      styles [
+                        "navigation-sidebar",
+                      ]
+                    };
+                  }
                 };
               };
             }
@@ -181,6 +335,7 @@ template $RecastWindow: Adw.ApplicationWindow {
                         ]
                       }
 
+                      // Dva stupca: dugme i ispod njega prečica, poravnata sa početkom dugmeta.
                       Box {
                         orientation: horizontal;
                         halign: center;
@@ -188,32 +343,51 @@ template $RecastWindow: Adw.ApplicationWindow {
                         margin-top: 18;
                         homogeneous: true;
 
-                        Button {
-                          label: _("Add Folders…");
-                          action-name: "win.add-folder";
+                        Box {
+                          orientation: vertical;
+                          spacing: 6;
 
-                          styles [
-                            "suggested-action",
-                          ]
+                          Button {
+                            label: _("Add Folders…");
+                            action-name: "win.add-folder";
+                            width-request: 170;
+
+                            styles [
+                              "suggested-action",
+                            ]
+                          }
+
+                          Label {
+                            label: _("Ctrl+Shift+O adds folders");
+                            xalign: 0;
+
+                            styles [
+                              "dim-label",
+                              "caption",
+                            ]
+                          }
                         }
 
-                        Button {
-                          label: _("Add Files…");
-                          action-name: "win.add-files";
+                        Box {
+                          orientation: vertical;
+                          spacing: 6;
+
+                          Button {
+                            label: _("Add Files…");
+                            action-name: "win.add-files";
+                            width-request: 170;
+                          }
+
+                          Label {
+                            label: _("Ctrl+O adds files");
+                            xalign: 0;
+
+                            styles [
+                              "dim-label",
+                              "caption",
+                            ]
+                          }
                         }
-                      }
-
-                      Label {
-                        label: _("Ctrl+Shift+O adds folders · Ctrl+O adds files");
-                        wrap: true;
-                        width-chars: 10;
-                        justify: center;
-                        margin-top: 6;
-
-                        styles [
-                          "dim-label",
-                          "caption",
-                        ]
                       }
                     };
                   }
@@ -255,30 +429,34 @@ template $RecastWindow: Adw.ApplicationWindow {
   };
 }
 
-menu primary_menu {
+menu add_menu {
   section {
     item {
-      label: _("Add Files…");
-      action: "win.add-files";
-    }
-
-    item {
-      label: _("Add Folders…");
+      label: _("Add _Folders…");
       action: "win.add-folder";
     }
 
     item {
+      label: _("Add F_iles…");
+      action: "win.add-files";
+    }
+  }
+}
+
+menu primary_menu {
+  section {
+    item {
       label: _("Clear Queue");
       action: "win.clear-queue";
     }
-  }
 
-  section {
     item {
       label: _("System Check");
       action: "win.system-check";
     }
+  }
 
+  section {
     item {
       label: _("About Recast");
       action: "win.about";
