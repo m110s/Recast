@@ -1,0 +1,564 @@
+mod details;
+mod imp;
+mod preview;
+mod queue_row;
+mod system_rows;
+
+use std::{collections::HashSet, path::PathBuf};
+
+use adw::{prelude::*, subclass::prelude::*};
+use gtk::{gdk, gio, glib, glib::clone};
+
+use crate::{
+    config,
+    media::{self, frames::FramePlan, scan},
+    queue::{ItemState, QueueItem},
+    recent::{self, RecentEntry},
+    system::SystemInfo,
+    window_state::{self, WindowState},
+};
+
+glib::wrapper! {
+    pub struct Window(ObjectSubclass<imp::Window>)
+        @extends adw::ApplicationWindow, gtk::ApplicationWindow, gtk::Window, gtk::Widget,
+        @implements gio::ActionGroup, gio::ActionMap, gtk::Accessible, gtk::Buildable,
+                    gtk::ConstraintTarget, gtk::Native, gtk::Root, gtk::ShortcutManager;
+}
+
+impl Window {
+    pub fn new(app: &adw::Application) -> Self {
+        glib::Object::builder().property("application", app).build()
+    }
+
+    fn queue(&self) -> &gio::ListStore {
+        self.imp().queue.get().expect("queue nije inicijalizovan")
+    }
+
+    fn setup(&self) {
+        let imp = self.imp();
+        self.restore_window_state();
+        let store = gio::ListStore::new::<QueueItem>();
+        imp.queue
+            .set(store.clone())
+            .expect("setup se poziva jednom");
+
+        imp.queue_list.bind_model(
+            Some(&store),
+            clone!(
+                #[weak(rename_to = win)]
+                self,
+                #[upgrade_or_panic]
+                move |obj| {
+                    let item = obj.downcast_ref::<QueueItem>().expect("QueueItem");
+                    win.create_row(item).upcast()
+                }
+            ),
+        );
+
+        store.connect_items_changed(clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |store, _, _, _| {
+                let empty = store.n_items() == 0;
+                win.imp().sidebar_stack.set_visible_child_name(if empty {
+                    "empty"
+                } else {
+                    "list"
+                });
+                win.action_set_enabled("win.clear-queue", !empty);
+                // Kartice se pojavljuju tek kad u redu ima nešto.
+                win.imp().view_switcher.set_visible(!empty);
+                win.imp().switcher_bar.set_visible(!empty);
+            }
+        ));
+        self.action_set_enabled("win.clear-queue", false);
+
+        imp.queue_list.connect_row_selected(clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |_, row| {
+                let item = row
+                    .and_then(|r| win.queue().item(r.index() as u32))
+                    .and_downcast::<QueueItem>();
+                win.select_item(item);
+            }
+        ));
+
+        // Prevlačenje fajlova i foldera bilo gde u prozor, uz isticanje zone.
+        let target = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+        target.connect_enter(clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[upgrade_or]
+            gdk::DragAction::empty(),
+            move |_, _, _| {
+                win.set_drop_highlight(true);
+                gdk::DragAction::COPY
+            }
+        ));
+        target.connect_leave(clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |_| win.set_drop_highlight(false)
+        ));
+        target.connect_drop(clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[upgrade_or_default]
+            move |_, value, _, _| {
+                win.set_drop_highlight(false);
+                match value.get::<gdk::FileList>() {
+                    Ok(list) => {
+                        win.add_paths(list.files().iter().filter_map(|f| f.path()).collect());
+                        true
+                    }
+                    Err(_) => false,
+                }
+            }
+        ));
+        self.add_controller(target);
+
+        // Početni ekran: nedavno otvoreno + provera sistema.
+        self.fill_recent(&recent::load());
+        imp.recent_clear.connect_clicked(clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |_| {
+                recent::clear();
+                win.fill_recent(&[]);
+            }
+        ));
+        glib::spawn_future_local(clone!(
+            #[weak(rename_to = win)]
+            self,
+            async move {
+                let info = win.system_info().await;
+                win.fill_system(&info);
+            }
+        ));
+    }
+
+    fn set_drop_highlight(&self, on: bool) {
+        let imp = self.imp();
+        for w in [imp.drop_zone.upcast_ref::<gtk::Widget>(), imp.queue_list.upcast_ref()] {
+            if on {
+                w.add_css_class("drop-active");
+            } else {
+                w.remove_css_class("drop-active");
+            }
+        }
+        imp.drop_title.set_label(if on {
+            "Release to Add to the Queue"
+        } else {
+            "Drop Movies or Series Here"
+        });
+    }
+
+    /// Veličina i maksimizovanost iz prošlog pokretanja.
+    fn restore_window_state(&self) {
+        if let Some(state) = window_state::load() {
+            self.set_default_size(state.width, state.height);
+            if state.maximized {
+                self.maximize();
+            }
+        }
+    }
+
+    /// Poziva se iz `close-request`. `default_size` je „normalna“ veličina i dok je prozor
+    /// maksimizovan ili full screen, pa se posle restauracije vraća prava veličina.
+    pub(super) fn save_window_state(&self) {
+        let (width, height) = self.default_size();
+        window_state::save(WindowState { width, height, maximized: self.is_maximized() });
+    }
+
+    /// Provera sistema se radi jednom; svi koji je traže dobijaju isti rezultat.
+    async fn system_info(&self) -> SystemInfo {
+        if let Some(info) = self.imp().system.get() {
+            return info.clone();
+        }
+        let info = gio::spawn_blocking(SystemInfo::detect).await.unwrap_or_default();
+        let _ = self.imp().system.set(info.clone());
+        self.imp().system.get().cloned().unwrap_or(info)
+    }
+
+    fn fill_recent(&self, entries: &[RecentEntry]) {
+        let imp = self.imp();
+        for w in imp.recent_rows.borrow_mut().drain(..) {
+            imp.recent_group.remove(&w);
+        }
+        imp.recent_clear.set_visible(!entries.is_empty());
+        let mut rows = Vec::new();
+        if entries.is_empty() {
+            let row = adw::ActionRow::builder()
+                .title("Nothing yet")
+                .subtitle("Opened files and folders will show up here")
+                .build();
+            rows.push(row.upcast::<gtk::Widget>());
+        }
+        for e in entries {
+            let row = adw::ActionRow::builder().use_markup(false).activatable(true).subtitle_lines(2).build();
+            row.set_title(&e.name());
+            let parent = e.path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            row.set_subtitle(&format!("{}\n{parent}", e.subtitle()));
+            row.set_tooltip_text(Some(&e.path.to_string_lossy()));
+            let icon = if e.folder { "folder-symbolic" } else { "video-x-generic-symbolic" };
+            row.add_prefix(&gtk::Image::from_icon_name(icon));
+            row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+            let path = e.path.clone();
+            row.connect_activated(clone!(
+                #[weak(rename_to = win)]
+                self,
+                move |_| {
+                    if recent::exists(&path) {
+                        win.add_paths(vec![path.clone()]);
+                    } else {
+                        win.toast("This file or folder no longer exists");
+                    }
+                }
+            ));
+            rows.push(row.upcast());
+        }
+        for w in &rows {
+            imp.recent_group.add(w);
+        }
+        imp.recent_rows.replace(rows);
+    }
+
+    fn fill_system(&self, info: &SystemInfo) {
+        let imp = self.imp();
+        for w in imp.system_rows.borrow_mut().drain(..) {
+            imp.system_group.remove(&w);
+        }
+        let rows = system_rows::build(info);
+        for w in &rows {
+            imp.system_group.add(w);
+        }
+        imp.system_rows.replace(rows);
+    }
+
+    fn show_system_dialog(&self) {
+        glib::spawn_future_local(clone!(
+            #[weak(rename_to = win)]
+            self,
+            async move {
+                let info = win.system_info().await;
+                let group = adw::PreferencesGroup::builder()
+                    .title("System")
+                    .description("What this machine's FFmpeg can do")
+                    .build();
+                for w in system_rows::build(&info) {
+                    group.add(&w);
+                }
+                let page = adw::PreferencesPage::new();
+                page.add(&group);
+                let view = adw::ToolbarView::new();
+                view.add_top_bar(&adw::HeaderBar::new());
+                view.set_content(Some(&page));
+                adw::Dialog::builder()
+                    .title("System Check")
+                    .content_width(560)
+                    .content_height(640)
+                    .child(&view)
+                    .build()
+                    .present(Some(&win));
+            }
+        ));
+    }
+
+    fn create_row(&self, item: &QueueItem) -> gtk::ListBoxRow {
+        queue_row::create(item)
+    }
+
+    // ------------------------------------------------------------ dodavanje u red
+
+    /// Dodaje fajlove/foldere u red (skeniranje foldera ide van UI niti).
+    pub fn add_paths(&self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        glib::spawn_future_local(clone!(
+            #[weak(rename_to = win)]
+            self,
+            async move {
+                // Skeniranje i upis u „Recent“ (broj video fajlova po putanji) van UI niti.
+                let (files, recent) = gio::spawn_blocking(move || {
+                    let mut files = Vec::new();
+                    let mut counts = Vec::new();
+                    for p in paths {
+                        let found = scan::collect_videos(vec![p.clone()]);
+                        counts.push((p, found.len()));
+                        files.extend(found);
+                    }
+                    (files, recent::record(&counts))
+                })
+                .await
+                .unwrap_or_default();
+                win.fill_recent(&recent);
+                let existing: HashSet<PathBuf> = win
+                    .queue()
+                    .iter::<QueueItem>()
+                    .filter_map(Result::ok)
+                    .map(|i| i.path_buf())
+                    .collect();
+                let new: Vec<QueueItem> = files
+                    .into_iter()
+                    .filter(|p| !existing.contains(p))
+                    .map(|p| QueueItem::new(&p))
+                    .collect();
+
+                if new.is_empty() {
+                    win.toast("No new video files");
+                    return;
+                }
+                let first_new = win.queue().n_items();
+                // Prvi fajl u praznom redu ima otvorenu statistiku.
+                if first_new == 0 {
+                    new[0].set_expanded(true);
+                }
+                win.queue().extend_from_slice(&new);
+                win.toast(&format!("Added to queue: {}", new.len()));
+
+                let imp = win.imp();
+                if imp.selected.borrow().is_none() {
+                    imp.queue_list
+                        .select_row(imp.queue_list.row_at_index(first_new as i32).as_ref());
+                }
+                win.ensure_probing();
+            }
+        ));
+    }
+
+    async fn choose_files(&self) {
+        let filter = gtk::FileFilter::new();
+        filter.set_name(Some("Video files"));
+        filter.add_mime_type("video/*");
+        for ext in [
+            "mkv", "m2ts", "mts", "ts", "mp4", "m4v", "webm", "avi", "mov", "vob",
+        ] {
+            filter.add_suffix(ext);
+        }
+        let filters = gio::ListStore::new::<gtk::FileFilter>();
+        filters.append(&filter);
+
+        let dialog = gtk::FileDialog::builder()
+            .title("Add Video Files")
+            .modal(true)
+            .filters(&filters)
+            .default_filter(&filter)
+            .build();
+        match dialog.open_multiple_future(Some(self)).await {
+            Ok(model) => self.add_paths(Self::paths_from_model(&model)),
+            Err(e) => self.report_dialog_error(&e),
+        }
+    }
+
+    async fn choose_folders(&self) {
+        let dialog = gtk::FileDialog::builder()
+            .title("Add Folders")
+            .modal(true)
+            .build();
+        match dialog.select_multiple_folders_future(Some(self)).await {
+            Ok(model) => self.add_paths(Self::paths_from_model(&model)),
+            Err(e) => self.report_dialog_error(&e),
+        }
+    }
+
+    fn paths_from_model(model: &gio::ListModel) -> Vec<PathBuf> {
+        model
+            .iter::<gio::File>()
+            .filter_map(|f| f.ok()?.path())
+            .collect()
+    }
+
+    fn report_dialog_error(&self, e: &glib::Error) {
+        if !e.matches(gtk::DialogError::Dismissed) && !e.matches(gtk::DialogError::Cancelled) {
+            self.toast(&format!("Error: {e}"));
+        }
+    }
+
+    fn clear_queue(&self) {
+        self.imp().queue_list.unselect_all();
+        self.queue().remove_all();
+        self.select_item(None);
+    }
+
+    // ------------------------------------------------------------ analiza (ffprobe)
+
+    /// Jedna petlja obrađuje sve stavke u stanju `Pending`, redom.
+    fn ensure_probing(&self) {
+        if self.imp().probing.replace(true) {
+            return;
+        }
+        glib::spawn_future_local(clone!(
+            #[weak(rename_to = win)]
+            self,
+            async move {
+                loop {
+                    let next = win
+                        .queue()
+                        .iter::<QueueItem>()
+                        .filter_map(Result::ok)
+                        .find(|i| i.state() == ItemState::Pending);
+                    let Some(item) = next else { break };
+
+                    item.set_state(ItemState::Probing);
+                    win.refresh_if_selected(&item);
+
+                    let path = item.path_buf();
+                    match gio::spawn_blocking(move || media::probe(&path)).await {
+                        Ok(Ok(info)) => {
+                            item.set_summary(info.summary());
+                            item.set_info(Some(info));
+                            item.set_state(ItemState::Ready);
+                            if win.is_selected(&item) {
+                                win.ensure_frames(&item);
+                            }
+                        }
+                        Ok(Err(e)) => {
+                            item.set_error(e.to_string());
+                            item.set_summary(e.to_string());
+                            item.set_state(ItemState::Error);
+                        }
+                        Err(_) => {
+                            item.set_error("ffprobe thread was interrupted".to_string());
+                            item.set_state(ItemState::Error);
+                        }
+                    }
+                    win.refresh_if_selected(&item);
+                }
+                win.imp().probing.set(false);
+            }
+        ));
+    }
+
+    // ------------------------------------------------------------ prikaz detalja
+
+    fn select_item(&self, item: Option<QueueItem>) {
+        let imp = self.imp();
+        imp.selected.replace(item.clone());
+        imp.preview.set_item(item.as_ref());
+        match item {
+            Some(item) => {
+                imp.content_page.set_title(&item.title());
+                self.show_details(&item);
+                imp.content_stack.set_visible_child_name("item");
+                imp.split_view.set_show_content(true);
+                self.ensure_frames(&item);
+            }
+            None => {
+                imp.content_page.set_title("Recast");
+                imp.content_stack.set_visible_child_name("empty");
+            }
+        }
+    }
+
+    fn is_selected(&self, item: &QueueItem) -> bool {
+        self.imp().selected.borrow().as_ref() == Some(item)
+    }
+
+    fn refresh_if_selected(&self, item: &QueueItem) {
+        if self.is_selected(item) {
+            self.show_details(item);
+            self.imp().preview.refresh();
+        }
+    }
+
+    fn show_details(&self, item: &QueueItem) {
+        let page = details::build_page(item);
+        self.imp().details_bin.set_child(Some(&page));
+    }
+
+    // ------------------------------------------------------------ kadrovi i crop
+
+    /// Vadi kadrove za izabranu stavku (lenjo — tek kad je izabrana), po 4 paralelno.
+    fn ensure_frames(&self, item: &QueueItem) {
+        if item.state() != ItemState::Ready || item.frames_busy() {
+            return;
+        }
+        if item.frames().is_some_and(|f| f.is_complete()) {
+            return;
+        }
+        let Some(info) = item.info() else { return };
+        item.set_frames_busy(true);
+        self.refresh_if_selected(item);
+
+        glib::spawn_future_local(clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[strong]
+            item,
+            async move {
+                let zscale = win.system_info().await.zscale;
+                let Some(plan) = FramePlan::new(&info, zscale) else {
+                    item.set_frames_busy(false);
+                    return;
+                };
+
+                let p = plan.clone();
+                if let Ok(Some(cached)) = gio::spawn_blocking(move || p.load_cached()).await {
+                    win.finish_frames(&item, cached);
+                    return;
+                }
+
+                let mut analysis = plan.empty_analysis();
+                let indices: Vec<usize> = (0..plan.times.len()).collect();
+                for batch in indices.chunks(4) {
+                    let handles: Vec<_> = batch
+                        .iter()
+                        .map(|&i| {
+                            let p = plan.clone();
+                            gio::spawn_blocking(move || p.extract(i))
+                        })
+                        .collect();
+                    for h in handles {
+                        match h.await {
+                            Ok(Ok(sample)) => analysis.samples.push(sample),
+                            Ok(Err(e)) => analysis.errors.push(e),
+                            Err(_) => analysis.errors.push("ffmpeg thread was interrupted".into()),
+                        }
+                    }
+                    item.set_frames(Some(analysis.clone()));
+                    win.refresh_if_selected(&item);
+                }
+
+                if analysis.errors.is_empty() {
+                    let (p, a) = (plan.clone(), analysis.clone());
+                    let _ = gio::spawn_blocking(move || p.save(&a)).await;
+                }
+                win.finish_frames(&item, analysis);
+            }
+        ));
+    }
+
+    fn finish_frames(&self, item: &QueueItem, analysis: media::frames::FrameAnalysis) {
+        let s = analysis.crop_summary();
+        let crop = match s.mode {
+            Some(m) if m.is_full(analysis.source_w, analysis.source_h) => "not needed".to_string(),
+            Some(m) => {
+                let warn = if s.variable { " ⚠ variable AR" } else { "" };
+                format!("{}×{} ({}/{}){warn}", m.w, m.h, s.agree, s.detected)
+            }
+            None => String::new(),
+        };
+        item.set_frames(Some(analysis));
+        item.set_frames_busy(false);
+        item.set_crop(crop);
+        self.refresh_if_selected(item);
+    }
+
+    // ------------------------------------------------------------ ostalo
+
+    fn toast(&self, msg: &str) {
+        self.imp().toast_overlay.add_toast(adw::Toast::new(msg));
+    }
+
+    fn show_about(&self) {
+        adw::AboutDialog::builder()
+            .application_name("Recast")
+            .application_icon(config::APP_ID)
+            .version(config::VERSION)
+            .comments("AV1 converter for movies and TV series")
+            .build()
+            .present(Some(self));
+    }
+}

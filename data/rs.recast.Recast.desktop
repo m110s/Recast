@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Recast
+Comment=AV1 converter for movies and TV series
+Exec=recast %F
+Icon=rs.recast.Recast
+Terminal=false
+Type=Application
+Categories=AudioVideo;Video;AudioVideoEditing;GTK;GNOME;
+Keywords=av1;svt-av1;video;converter;encoder;ffmpeg;mkv;hdr;
+StartupNotify=true
+MimeType=inode/directory;video/x-matroska;video/mp4;video/mp2t;video/x-m2ts;video/webm;video/quicktime;video/x-msvideo;

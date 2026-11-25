@@ -1,0 +1,129 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $RecastPreview: Box {
+  orientation: vertical;
+
+  Stack stack {
+    vexpand: true;
+    transition-type: crossfade;
+
+    StackPage {
+      name: "loading";
+
+      child: Box {
+        orientation: vertical;
+        spacing: 12;
+        valign: center;
+        halign: center;
+
+        Spinner {
+          spinning: true;
+          width-request: 32;
+          height-request: 32;
+        }
+
+        Label loading_label {
+          label: _("Extracting frames…");
+
+          styles [
+            "dim-label",
+          ]
+        }
+      };
+    }
+
+    StackPage {
+      name: "message";
+
+      child: Adw.StatusPage message_page {
+        icon-name: "image-missing-symbolic";
+
+        styles [
+          "compact",
+        ]
+      };
+    }
+
+    StackPage {
+      name: "frame";
+
+      child: ScrolledWindow scroller {
+        hscrollbar-policy: never;
+        vscrollbar-policy: never;
+
+        child: Overlay {
+          child: Picture picture {
+            can-shrink: true;
+            content-fit: contain;
+          };
+
+          [overlay]
+          DrawingArea crop_area {
+            can-target: false;
+          }
+        };
+      };
+    }
+  }
+
+  Separator {}
+
+  Box {
+    spacing: 12;
+    margin-top: 6;
+    margin-bottom: 6;
+    margin-start: 12;
+    margin-end: 12;
+
+    Label frame_label {
+      xalign: 0;
+      hexpand: true;
+      ellipsize: end;
+    }
+
+    Box {
+      homogeneous: true;
+      spacing: 6;
+
+      ToggleButton crop_toggle {
+        label: _("Crop Overlay");
+        active: true;
+        tooltip-text: _("Show the suggested crop over the frame");
+      }
+
+      ToggleButton zoom_toggle {
+        label: _("1:1");
+        tooltip-text: _("Pixel-for-pixel view (to inspect grain and detail)");
+      }
+
+      Button player_button {
+        label: _("Open in Player");
+        tooltip-text: _("Opens the file in mpv at the selected frame");
+      }
+    }
+  }
+
+  ScrolledWindow {
+    vscrollbar-policy: never;
+    hscrollbar-policy: automatic;
+
+    child: Box thumbs_box {
+      spacing: 6;
+      margin-start: 12;
+      margin-end: 12;
+      margin-bottom: 6;
+    };
+  }
+
+  Separator {}
+
+  Grid info_grid {
+    column-spacing: 24;
+    row-spacing: 4;
+    margin-top: 10;
+    margin-bottom: 12;
+    margin-start: 12;
+    margin-end: 12;
+  }
+}

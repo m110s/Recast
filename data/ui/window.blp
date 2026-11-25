@@ -1,0 +1,287 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $RecastWindow: Adw.ApplicationWindow {
+  default-width: 1280;
+  default-height: 820;
+  width-request: 360;
+  height-request: 300;
+  title: _("Recast");
+
+  Adw.Breakpoint {
+    condition ("max-width: 700sp")
+
+    setters {
+      split_view.collapsed: true;
+      switcher_bar.reveal: true;
+    }
+  }
+
+  content: Adw.ToastOverlay toast_overlay {
+    child: Adw.NavigationSplitView split_view {
+      min-sidebar-width: 300;
+      max-sidebar-width: 480;
+      sidebar-width-fraction: 0.32;
+
+      sidebar: Adw.NavigationPage {
+        title: _("Recast");
+        tag: "sidebar";
+
+        child: Adw.ToolbarView {
+          [top]
+          Adw.HeaderBar {
+            [start]
+            Button {
+              icon-name: "list-add-symbolic";
+              tooltip-text: _("Add Files (Ctrl+O)");
+              action-name: "win.add-files";
+            }
+
+            [end]
+            MenuButton {
+              icon-name: "open-menu-symbolic";
+              menu-model: primary_menu;
+              primary: true;
+              tooltip-text: _("Main Menu");
+            }
+          }
+
+          content: Stack sidebar_stack {
+            transition-type: crossfade;
+
+            StackPage {
+              name: "empty";
+
+              child: ScrolledWindow {
+                hscrollbar-policy: never;
+
+                child: Box {
+                  orientation: vertical;
+                  spacing: 24;
+                  margin-top: 12;
+                  margin-bottom: 12;
+                  margin-start: 12;
+                  margin-end: 12;
+
+                  Adw.PreferencesGroup recent_group {
+                    title: _("Recent");
+
+                    header-suffix: Button recent_clear {
+                      label: _("Clear");
+                      valign: center;
+
+                      styles [
+                        "flat",
+                      ]
+                    };
+                  }
+
+                  Adw.PreferencesGroup system_group {
+                    title: _("System");
+                    description: _("What this machine's FFmpeg can do");
+                  }
+                };
+              };
+            }
+
+            StackPage {
+              name: "list";
+
+              child: ScrolledWindow {
+                hscrollbar-policy: never;
+
+                child: ListBox queue_list {
+                  selection-mode: single;
+
+                  styles [
+                    "navigation-sidebar",
+                  ]
+                };
+              };
+            }
+          };
+        };
+      };
+
+      content: Adw.NavigationPage content_page {
+        title: _("Recast");
+        tag: "content";
+
+        child: Adw.ToolbarView {
+          [top]
+          Adw.HeaderBar {
+            title-widget: Adw.ViewSwitcher view_switcher {
+              stack: view_stack;
+              policy: wide;
+              visible: false;
+            };
+          }
+
+          content: Stack content_stack {
+            transition-type: crossfade;
+
+            StackPage {
+              name: "empty";
+
+              child: ScrolledWindow {
+                hscrollbar-policy: never;
+
+                // Zona popunjava ceo desni deo (12 px od ivica), sadržaj u sredini — kao u Flacsmith-u.
+                child: Box drop_zone {
+                  orientation: vertical;
+                  vexpand: true;
+                  margin-top: 12;
+                  margin-bottom: 12;
+                  margin-start: 12;
+                  margin-end: 12;
+
+                  styles [
+                    "dnd-area",
+                  ]
+
+                  Adw.Clamp {
+                    maximum-size: 560;
+                    valign: center;
+                    vexpand: true;
+
+                    child: Box {
+                      orientation: vertical;
+                      spacing: 12;
+
+                      Image {
+                        icon-name: "rs.recast.Recast";
+                        pixel-size: 96;
+                        halign: center;
+                        margin-bottom: 12;
+
+                        styles [
+                          "app-tile",
+                        ]
+                      }
+
+                      Label drop_title {
+                        label: _("Drop Movies or Series Here");
+                        wrap: true;
+                        width-chars: 10;
+                        justify: center;
+
+                        styles [
+                          "title-1",
+                        ]
+                      }
+
+                      Label {
+                        label: _("MKV, M2TS, MP4, TS and more · folders are scanned recursively");
+                        wrap: true;
+                        width-chars: 10;
+                        justify: center;
+
+                        styles [
+                          "dim-label",
+                        ]
+                      }
+
+                      Box {
+                        orientation: horizontal;
+                        halign: center;
+                        spacing: 12;
+                        margin-top: 18;
+                        homogeneous: true;
+
+                        Button {
+                          label: _("Add Folders…");
+                          action-name: "win.add-folder";
+
+                          styles [
+                            "suggested-action",
+                          ]
+                        }
+
+                        Button {
+                          label: _("Add Files…");
+                          action-name: "win.add-files";
+                        }
+                      }
+
+                      Label {
+                        label: _("Ctrl+Shift+O adds folders · Ctrl+O adds files");
+                        wrap: true;
+                        width-chars: 10;
+                        justify: center;
+                        margin-top: 6;
+
+                        styles [
+                          "dim-label",
+                          "caption",
+                        ]
+                      }
+                    };
+                  }
+                };
+              };
+            }
+
+            StackPage {
+              name: "item";
+
+              child: Adw.ViewStack view_stack {
+                Adw.ViewStackPage {
+                  name: "overview";
+                  title: _("Overview");
+                  icon-name: "image-x-generic-symbolic";
+
+                  child: $RecastPreview preview {};
+                }
+
+                Adw.ViewStackPage {
+                  name: "details";
+                  title: _("Details");
+                  icon-name: "view-list-symbolic";
+
+                  child: Adw.Bin details_bin {};
+                }
+              };
+            }
+          };
+
+          [bottom]
+          Adw.ViewSwitcherBar switcher_bar {
+            stack: view_stack;
+            visible: false;
+          }
+        };
+      };
+    };
+  };
+}
+
+menu primary_menu {
+  section {
+    item {
+      label: _("Add Files…");
+      action: "win.add-files";
+    }
+
+    item {
+      label: _("Add Folders…");
+      action: "win.add-folder";
+    }
+
+    item {
+      label: _("Clear Queue");
+      action: "win.clear-queue";
+    }
+  }
+
+  section {
+    item {
+      label: _("System Check");
+      action: "win.system-check";
+    }
+
+    item {
+      label: _("About Recast");
+      action: "win.about";
+    }
+  }
+}

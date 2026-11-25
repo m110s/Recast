@@ -1,0 +1,35 @@
+<svg width="128" height="128" viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg">
+  <!-- Recast: pločica u stilu Flacsmith-a (gradijent, zaobljeni uglovi),
+       filmska traka gore/dole + kružna strelica („ponovo enkodiraj“) oko ▶ -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5b3a9e"/>
+      <stop offset="1" stop-color="#1f1847"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#ff7a3d"/>
+      <stop offset="1" stop-color="#ffc56e"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="16" fill="url(#bg)"/>
+  <!-- perforacija filmske trake -->
+  <g fill="#ffffff" fill-opacity="0.16">
+    <rect x="13" y="11" width="10" height="7" rx="2"/>
+    <rect x="31" y="11" width="10" height="7" rx="2"/>
+    <rect x="49" y="11" width="10" height="7" rx="2"/>
+    <rect x="67" y="11" width="10" height="7" rx="2"/>
+    <rect x="85" y="11" width="10" height="7" rx="2"/>
+    <rect x="103" y="11" width="10" height="7" rx="2"/>
+    <rect x="13" y="110" width="10" height="7" rx="2"/>
+    <rect x="31" y="110" width="10" height="7" rx="2"/>
+    <rect x="49" y="110" width="10" height="7" rx="2"/>
+    <rect x="67" y="110" width="10" height="7" rx="2"/>
+    <rect x="85" y="110" width="10" height="7" rx="2"/>
+    <rect x="103" y="110" width="10" height="7" rx="2"/>
+  </g>
+  <!-- kružna strelica: luk od ~300° + vrh strelice -->
+  <path d="M 89.98 49 A 30 30 0 1 0 92.19 74.26" fill="none" stroke="url(#accent)" stroke-width="9" stroke-linecap="round"/>
+  <path d="M 96.6 62.2 L 101.2 79.6 L 82.3 72.7 Z" fill="#ffc56e" stroke="#ffc56e" stroke-width="3" stroke-linejoin="round"/>
+  <!-- ▶ -->
+  <path d="M 55 50.5 L 76 64 L 55 77.5 Z" fill="#ffffff" stroke="#ffffff" stroke-width="4" stroke-linejoin="round"/>
+</svg>

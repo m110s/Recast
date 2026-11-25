@@ -1,0 +1,92 @@
+use std::cell::{Cell, OnceCell, RefCell};
+
+use adw::subclass::prelude::*;
+use gtk::{gio, glib, prelude::*};
+
+use super::preview::Preview;
+use crate::{queue::QueueItem, system::SystemInfo};
+
+#[derive(Debug, Default, gtk::CompositeTemplate)]
+#[template(resource = "/rs/recast/Recast/ui/window.ui")]
+pub struct Window {
+    #[template_child]
+    pub toast_overlay: TemplateChild<adw::ToastOverlay>,
+    #[template_child]
+    pub split_view: TemplateChild<adw::NavigationSplitView>,
+    #[template_child]
+    pub sidebar_stack: TemplateChild<gtk::Stack>,
+    #[template_child]
+    pub queue_list: TemplateChild<gtk::ListBox>,
+    #[template_child]
+    pub content_stack: TemplateChild<gtk::Stack>,
+    #[template_child]
+    pub content_page: TemplateChild<adw::NavigationPage>,
+    #[template_child]
+    pub preview: TemplateChild<Preview>,
+    #[template_child]
+    pub details_bin: TemplateChild<adw::Bin>,
+    #[template_child]
+    pub view_switcher: TemplateChild<adw::ViewSwitcher>,
+    #[template_child]
+    pub switcher_bar: TemplateChild<adw::ViewSwitcherBar>,
+    #[template_child]
+    pub recent_group: TemplateChild<adw::PreferencesGroup>,
+    #[template_child]
+    pub recent_clear: TemplateChild<gtk::Button>,
+    #[template_child]
+    pub system_group: TemplateChild<adw::PreferencesGroup>,
+    #[template_child]
+    pub drop_zone: TemplateChild<gtk::Box>,
+    #[template_child]
+    pub drop_title: TemplateChild<gtk::Label>,
+
+    pub queue: OnceCell<gio::ListStore>,
+    pub selected: RefCell<Option<QueueItem>>,
+    pub probing: Cell<bool>,
+    /// Rezultat provere sistema (jednom, pri startu).
+    pub system: OnceCell<SystemInfo>,
+    pub recent_rows: RefCell<Vec<gtk::Widget>>,
+    pub system_rows: RefCell<Vec<gtk::Widget>>,
+}
+
+#[glib::object_subclass]
+impl ObjectSubclass for Window {
+    const NAME: &'static str = "RecastWindow";
+    type Type = super::Window;
+    type ParentType = adw::ApplicationWindow;
+
+    fn class_init(klass: &mut Self::Class) {
+        Preview::ensure_type();
+        klass.bind_template();
+        klass.install_action_async("win.add-files", None, |win, _, _| async move {
+            win.choose_files().await;
+        });
+        klass.install_action_async("win.add-folder", None, |win, _, _| async move {
+            win.choose_folders().await;
+        });
+        klass.install_action("win.clear-queue", None, |win, _, _| win.clear_queue());
+        klass.install_action("win.about", None, |win, _, _| win.show_about());
+        klass.install_action("win.system-check", None, |win, _, _| win.show_system_dialog());
+    }
+
+    fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
+        obj.init_template();
+    }
+}
+
+impl ObjectImpl for Window {
+    fn constructed(&self) {
+        self.parent_constructed();
+        self.obj().setup();
+    }
+}
+
+impl WidgetImpl for Window {}
+impl WindowImpl for Window {
+    fn close_request(&self) -> glib::Propagation {
+        self.obj().save_window_state();
+        self.parent_close_request()
+    }
+}
+impl ApplicationWindowImpl for Window {}
+impl AdwApplicationWindowImpl for Window {}

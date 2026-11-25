@@ -1,0 +1,101 @@
+//! Formatiranje vrednosti za prikaz i prirodno sortiranje.
+
+use std::cmp::Ordering;
+
+pub fn format_duration(secs: f64) -> String {
+    let total = secs.round() as u64;
+    let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+/// Decimalne jedinice, kao u Nautilusu.
+pub fn format_size(bytes: u64) -> String {
+    let b = bytes as f64;
+    match b {
+        b if b >= 1e12 => format!("{:.2} TB", b / 1e12),
+        b if b >= 1e9 => format!("{:.2} GB", b / 1e9),
+        b if b >= 1e6 => format!("{:.1} MB", b / 1e6),
+        b if b >= 1e3 => format!("{:.0} kB", b / 1e3),
+        _ => format!("{bytes} B"),
+    }
+}
+
+pub fn format_bitrate(bps: u64) -> String {
+    let b = bps as f64;
+    if b >= 1e6 {
+        format!("{:.2} Mb/s", b / 1e6)
+    } else {
+        format!("{:.0} kb/s", b / 1e3)
+    }
+}
+
+pub fn format_fps(fps: f64) -> String {
+    let s = format!("{fps:.3}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// Prirodno poređenje: "E2" < "E10".
+pub fn natural_cmp(a: &str, b: &str) -> Ordering {
+    let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (a.peek().copied(), b.peek().copied()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
+                let na = take_number(&mut a);
+                let nb = take_number(&mut b);
+                let ord = na
+                    .trim_start_matches('0')
+                    .len()
+                    .cmp(&nb.trim_start_matches('0').len())
+                    .then_with(|| na.trim_start_matches('0').cmp(nb.trim_start_matches('0')));
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+            (Some(x), Some(y)) => {
+                let ord = x.to_lowercase().cmp(y.to_lowercase());
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+                a.next();
+                b.next();
+            }
+        }
+    }
+}
+
+fn take_number(it: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
+    let mut s = String::new();
+    while let Some(c) = it.peek().copied().filter(char::is_ascii_digit) {
+        s.push(c);
+        it.next();
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn natural_sort_episodes() {
+        let mut v = vec!["S01E10.mkv", "S01E2.mkv", "s01e01.mkv", "S02E01.mkv"];
+        v.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(v, ["s01e01.mkv", "S01E2.mkv", "S01E10.mkv", "S02E01.mkv"]);
+    }
+
+    #[test]
+    fn formats() {
+        assert_eq!(format_duration(3731.4), "1:02:11");
+        assert_eq!(format_duration(59.6), "1:00");
+        assert_eq!(format_fps(24000.0 / 1001.0), "23.976");
+        assert_eq!(format_fps(25.0), "25");
+        assert_eq!(format_size(21_400_000_000), "21.40 GB");
+    }
+}
