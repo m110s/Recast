@@ -19,7 +19,9 @@ Fajlovi i folderi mogu i da se prevuku u prozor; folderi se pretražuju rekurziv
 
 Testovi: `cargo test`
 
-Instalacija za korisnika (binarka, .desktop, ikonica u `~/.local`): `./install-user.sh` (uklanjanje: `./install-user.sh --uninstall`)
+Sistemska instalacija u `/usr/local` (skripta sama traži sudo): `./install.sh` (uklanjanje: `./install.sh --uninstall`)
+
+Instalacija samo za korisnika, u `~/.local`: `./install-user.sh` (uklanjanje: `./install-user.sh --uninstall`)
 
 ## Struktura
 
