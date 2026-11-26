@@ -115,24 +115,9 @@ listview.file-browser > row:selected:focus-visible {
   outline-color: transparent;
 }
 
-/* Explorer i Bookmarks nemaju svoju pozadinu — pozadina je kartica. */
-.sidebar-card listview.file-browser,
-.sidebar-card .bookmarks-sidebar,
-.sidebar-card .bookmarks-sidebar list {
-  background: transparent;
-}
-
 /* Bookmarks (AdwSidebar) — ikonice u accent boji kao u listi fajlova. */
 .bookmarks-sidebar row image.icon {
   color: @accent_color;
-}
-
-/* Malo dugme sa ikonicom u zaglavlju sekcije (Bookmarks „+“): pravougaono,
- * iste visine kao „Clear“, da zaglavlja sekcija stoje u istom ritmu. */
-button.heading-button {
-  min-height: 24px;
-  min-width: 24px;
-  padding: 2px 6px;
 }
 
 /* Dok se prevlači preko popunjenog reda, ističe se kartica reda. */

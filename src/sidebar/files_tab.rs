@@ -1,8 +1,8 @@
 // sidebar/files_tab.rs
-//! Files tab: explorer (gore) + Bookmarks (dole). Raspored po pravilima Recast
-//! sidebara (Torrenter): kartice su `Frame` „view card sidebar-card“, naslov
-//! sekcije je IZNAD kartice, sekcije deli blaga linija. Zaglavlje explorera
-//! (putanja ↔ pretraga) je deo samog explorera, pa ostaje u kartici.
+//! Files tab: file browser (gore) + bookmarks (dole), svaki u svojoj kartici.
+//! Doslovna kopija Flacsmith-ovog `files_tab.rs` — izgled mora da bude isti
+//! (zaglavlja u karticama, zvezdica, okruglo „+“). Ne prilagođavati Recast
+//! pravilima za ostale kartice sidebara.
 
 use gtk::prelude::*;
 use gtk::{Box as GtkBox, Button, Frame, Label, Orientation};
@@ -30,33 +30,43 @@ pub fn create_files_tab(
     toast_overlay: &adw::ToastOverlay,
     start: Option<PathBuf>,
 ) -> FilesTab {
-    let main_container = GtkBox::new(Orientation::Vertical, 18);
-    main_container.set_margin_bottom(12);
-    main_container.set_margin_start(12);
-    main_container.set_margin_end(12);
+    let main_container = GtkBox::new(Orientation::Vertical, 0);
 
-    // 1. EXPLORER
-    let browser_frame = card();
+    // 1. FILE BROWSER
+    let browser_frame = Frame::new(None);
     browser_frame.set_vexpand(true);
+    browser_frame.add_css_class("view");
+    browser_frame.add_css_class("card");
+    browser_frame.set_margin_start(12);
+    browser_frame.set_margin_end(12);
+    browser_frame.set_margin_top(6);
+    browser_frame.set_margin_bottom(6);
 
     let header = create_browser_header();
     let browser = FileBrowser::new(window, toast_overlay, &header, start);
+    let browser_header = header.stack.clone();
 
     let browser_box = GtkBox::new(Orientation::Vertical, 0);
-    browser_box.append(&header.stack);
+    browser_box.append(&browser_header);
     browser_box.append(&gtk::Separator::new(Orientation::Horizontal));
     browser_box.append(&browser.widget);
     browser_frame.set_child(Some(&browser_box));
 
-    // 2. BOOKMARKS — naslov iznad kartice, desno „+“ (pravougaono, ne krug)
+    // 2. BOOKMARKS
+    let bookmarks_frame = Frame::new(None);
+    bookmarks_frame.add_css_class("view");
+    bookmarks_frame.add_css_class("card");
+    bookmarks_frame.set_margin_start(12);
+    bookmarks_frame.set_margin_end(12);
+    bookmarks_frame.set_margin_top(6);
+    bookmarks_frame.set_margin_bottom(12);
+
     let (bookmarks_header, add_bookmark_btn) = create_bookmarks_header_with_button();
-    let bookmarks_frame = card();
 
     let manager = Rc::new(BookmarkManager::new());
     let bookmarks = BookmarksView::new(manager.clone(), &browser);
     bookmarks.sidebar.set_height_request(200);
     bookmarks.sidebar.set_vexpand(false);
-    bookmarks_frame.set_child(Some(&bookmarks.sidebar));
 
     {
         let browser = Rc::downgrade(&browser);
@@ -84,28 +94,15 @@ pub fn create_files_tab(
         });
     }
 
-    let bookmarks_section = GtkBox::new(Orientation::Vertical, 8);
-    bookmarks_section.append(&bookmarks_header);
-    bookmarks_section.append(&bookmarks_frame);
-
-    let separator = gtk::Separator::new(Orientation::Horizontal);
-    separator.add_css_class("sidebar-separator");
+    let bookmarks_box = GtkBox::new(Orientation::Vertical, 0);
+    bookmarks_box.append(&bookmarks_header);
+    bookmarks_box.append(&bookmarks.sidebar);
+    bookmarks_frame.set_child(Some(&bookmarks_box));
 
     main_container.append(&browser_frame);
-    main_container.append(&separator);
-    main_container.append(&bookmarks_section);
+    main_container.append(&bookmarks_frame);
 
     FilesTab { widget: main_container, browser, bookmarks }
-}
-
-/// Kartica sidebara: 1 px ivica + senka, zaobljeni uglovi seku sadržaj.
-fn card() -> Frame {
-    let frame = Frame::new(None);
-    frame.set_overflow(gtk::Overflow::Hidden);
-    for c in ["view", "card", "sidebar-card"] {
-        frame.add_css_class(c);
-    }
-    frame
 }
 
 /// Zaglavlje explorera: "path" (ikonica + putanja) ↔ "search" (polje za pretragu +
@@ -119,6 +116,8 @@ pub struct BrowserHeader {
 
 /// Zaglavlje: ikonica + putanja. Osvežavanje je automatsko (file monitor), F5 i dalje radi.
 fn create_browser_header() -> BrowserHeader {
+    // Ista visina kao zaglavlje Bookmarks kartice (6 + 34 + 6 = 46 px) — da diše
+    // i da obe kartice izgledaju isto.
     let header_box = GtkBox::new(Orientation::Horizontal, 8);
     header_box.set_margin_top(6);
     header_box.set_margin_bottom(6);
@@ -165,10 +164,15 @@ fn create_browser_header() -> BrowserHeader {
     BrowserHeader { stack, breadcrumb: breadcrumb_label, search_entry, search_status }
 }
 
-/// Naslov sekcije iznad kartice (`.sidebar-heading`, kao Recent/Queue).
 fn create_bookmarks_header_with_button() -> (GtkBox, Button) {
     let header_box = GtkBox::new(Orientation::Horizontal, 8);
-    header_box.add_css_class("sidebar-heading");
+    header_box.set_margin_top(6);
+    header_box.set_margin_bottom(6);
+    header_box.set_margin_start(10);
+    header_box.set_margin_end(8);
+
+    let star_icon = gtk::Image::from_icon_name("starred-symbolic");
+    star_icon.add_css_class("accent");
 
     let title_label = Label::new(Some("Bookmarks"));
     title_label.set_halign(gtk::Align::Start);
@@ -177,10 +181,10 @@ fn create_bookmarks_header_with_button() -> (GtkBox, Button) {
 
     let add_btn = Button::from_icon_name("list-add-symbolic");
     add_btn.set_tooltip_text(Some("Bookmark the current folder"));
-    add_btn.set_valign(gtk::Align::Center);
     add_btn.add_css_class("flat");
-    add_btn.add_css_class("heading-button");
+    add_btn.add_css_class("circular");
 
+    header_box.append(&star_icon);
     header_box.append(&title_label);
     header_box.append(&add_btn);
 
