@@ -48,183 +48,285 @@ template $RecastWindow: Adw.ApplicationWindow {
             }
           }
 
-          // Sidebar kao u Torrenter-u: naslov sekcije IZNAD kartice, kartica je Frame
-          // „view card“ (1 px ivica + senka, kao explorer u Flacsmith-u), sekcije deli blaga linija.
-          content: Stack sidebar_stack {
-            transition-type: crossfade;
+          // Tri taba kao u mkv-processor-u (Files / Info / Queue). Kartice u tabovima prate
+          // Torrenter raspored: naslov sekcije IZNAD kartice, kartica je Frame „view card“,
+          // sekcije deli blaga linija.
+          content: Box {
+            orientation: vertical;
 
-            StackPage {
-              name: "empty";
+            Adw.InlineViewSwitcher sidebar_switcher {
+              stack: sidebar_tabs;
+              display-mode: both;
+              homogeneous: true;
+              hexpand: true;
+              margin-top: 6;
+              margin-bottom: 12;
+              margin-start: 12;
+              margin-end: 12;
 
-              child: ScrolledWindow {
-                hscrollbar-policy: never;
+              styles [
+                "sidebar-switcher",
+              ]
+            }
+
+            Adw.ViewStack sidebar_tabs {
+              vexpand: true;
+
+              Adw.ViewStackPage {
+                name: "files";
+                title: _("Files");
+                icon-name: "folder-symbolic";
+
+                // Explorer + Bookmarks se prave u kodu (src/sidebar/).
+                child: Box files_box {
+                  orientation: vertical;
+                };
+              }
+
+              Adw.ViewStackPage {
+                name: "info";
+                title: _("Info");
+                icon-name: "document-properties-symbolic";
+
+                child: Stack info_stack {
+                  transition-type: crossfade;
+
+                  // Bez izabranog posla: Recent + System (privremeno, do Recent ▾ i
+                  // dugmeta stanja u headeru sadržaja — korak 2).
+                  StackPage {
+                    name: "empty";
+
+                    child: ScrolledWindow {
+                      hscrollbar-policy: never;
+
+                      child: Box {
+                        orientation: vertical;
+                        spacing: 18;
+                        margin-bottom: 12;
+                        margin-start: 12;
+                        margin-end: 12;
+
+                        Box {
+                          orientation: vertical;
+                          spacing: 8;
+
+                          Box {
+                            styles [
+                              "sidebar-heading",
+                            ]
+
+                            Label {
+                              label: _("Recent");
+                              xalign: 0;
+                              hexpand: true;
+
+                              styles [
+                                "heading",
+                              ]
+                            }
+
+                            Button recent_clear {
+                              label: _("Clear");
+                              tooltip-text: _("Clear Recent");
+                              valign: center;
+
+                              styles [
+                                "flat",
+                                "clear-button",
+                              ]
+                            }
+                          }
+
+                          Frame {
+                            overflow: hidden;
+
+                            styles [
+                              "view",
+                              "card",
+                              "sidebar-card",
+                            ]
+
+                            child: ListBox recent_list {
+                              selection-mode: none;
+                              show-separators: true;
+                            };
+                          }
+                        }
+
+                        Separator {
+                          styles [
+                            "sidebar-separator",
+                          ]
+                        }
+
+                        Box {
+                          orientation: vertical;
+                          spacing: 8;
+
+                          Box {
+                            styles [
+                              "sidebar-heading",
+                            ]
+
+                            tooltip-text: _("What this machine's FFmpeg can do");
+
+                            Label {
+                              label: _("System");
+                              xalign: 0;
+                              hexpand: true;
+
+                              styles [
+                                "heading",
+                              ]
+                            }
+
+                            Label system_summary {
+                              styles [
+                                "caption",
+                              ]
+                            }
+                          }
+
+                          Frame {
+                            overflow: hidden;
+
+                            styles [
+                              "view",
+                              "card",
+                              "sidebar-card",
+                            ]
+
+                            child: ListBox system_list {
+                              selection-mode: none;
+                              show-separators: true;
+                            };
+                          }
+                        }
+                      };
+                    };
+                  }
+
+                  // Izabran posao: činjenice o izvoru (sadašnja statistika; ulepšava se u koraku 2).
+                  StackPage {
+                    name: "item";
+
+                    child: ScrolledWindow {
+                      hscrollbar-policy: never;
+
+                      child: Box {
+                        orientation: vertical;
+                        spacing: 8;
+                        margin-bottom: 12;
+                        margin-start: 12;
+                        margin-end: 12;
+
+                        Box info_heading {
+                          styles [
+                            "sidebar-heading",
+                          ]
+
+                          Label info_title {
+                            xalign: 0;
+                            hexpand: true;
+                            ellipsize: end;
+
+                            styles [
+                              "heading",
+                            ]
+                          }
+
+                          Label info_state {
+                            styles [
+                              "caption",
+                              "dim-label",
+                            ]
+                          }
+                        }
+
+                        Frame {
+                          overflow: hidden;
+
+                          styles [
+                            "view",
+                            "card",
+                            "sidebar-card",
+                          ]
+
+                          child: Grid info_grid {
+                            column-spacing: 12;
+                            row-spacing: 4;
+                            margin-top: 12;
+                            margin-bottom: 12;
+                            margin-start: 12;
+                            margin-end: 12;
+                          };
+                        }
+                      };
+                    };
+                  }
+                };
+              }
+
+              Adw.ViewStackPage {
+                name: "queue";
+                title: _("Queue");
+                icon-name: "view-dual-symbolic";
 
                 child: Box {
                   orientation: vertical;
-                  spacing: 18;
-                  margin-top: 6;
+                  spacing: 8;
                   margin-bottom: 12;
                   margin-start: 12;
                   margin-end: 12;
 
                   Box {
-                    orientation: vertical;
-                    spacing: 8;
-
-                    Box {
-                      styles [
-                        "sidebar-heading",
-                      ]
-
-                      Label {
-                        label: _("Recent");
-                        xalign: 0;
-                        hexpand: true;
-
-                        styles [
-                          "heading",
-                        ]
-                      }
-
-                      Button recent_clear {
-                        label: _("Clear");
-                        tooltip-text: _("Clear Recent");
-                        valign: center;
-
-                        styles [
-                          "flat",
-                          "clear-button",
-                        ]
-                      }
-                    }
-
-                    Frame {
-                      overflow: hidden;
-
-                      styles [
-                        "view",
-                        "card",
-                        "sidebar-card",
-                      ]
-
-                      child: ListBox recent_list {
-                        selection-mode: none;
-                        show-separators: true;
-                      };
-                    }
-                  }
-
-                  Separator {
                     styles [
-                      "sidebar-separator",
+                      "sidebar-heading",
                     ]
+
+                    Label {
+                      label: _("Queue");
+                      xalign: 0;
+                      hexpand: true;
+
+                      styles [
+                        "heading",
+                      ]
+                    }
+
+                    Label queue_count {
+                      styles [
+                        "caption",
+                        "dim-label",
+                        "numeric",
+                      ]
+                    }
                   }
 
-                  Box {
-                    orientation: vertical;
-                    spacing: 8;
+                  Frame queue_card {
+                    overflow: hidden;
+                    vexpand: true;
 
-                    Box {
-                      styles [
-                        "sidebar-heading",
-                      ]
+                    styles [
+                      "view",
+                      "card",
+                      "sidebar-card",
+                    ]
 
-                      tooltip-text: _("What this machine's FFmpeg can do");
+                    child: ScrolledWindow {
+                      hscrollbar-policy: never;
 
-                      Label {
-                        label: _("System");
-                        xalign: 0;
-                        hexpand: true;
+                      child: ListBox queue_list {
+                        selection-mode: single;
 
                         styles [
-                          "heading",
+                          "navigation-sidebar",
                         ]
-                      }
-
-                      Label system_summary {
-                        styles [
-                          "caption",
-                        ]
-                      }
-                    }
-
-                    Frame {
-                      overflow: hidden;
-
-                      styles [
-                        "view",
-                        "card",
-                        "sidebar-card",
-                      ]
-
-                      child: ListBox system_list {
-                        selection-mode: none;
-                        show-separators: true;
                       };
-                    }
+                    };
                   }
                 };
-              };
-            }
-
-            StackPage {
-              name: "list";
-
-              child: Box {
-                orientation: vertical;
-                spacing: 8;
-                margin-top: 6;
-                margin-bottom: 12;
-                margin-start: 12;
-                margin-end: 12;
-
-                Box {
-                  styles [
-                    "sidebar-heading",
-                  ]
-
-                  Label {
-                    label: _("Queue");
-                    xalign: 0;
-                    hexpand: true;
-
-                    styles [
-                      "heading",
-                    ]
-                  }
-
-                  Label queue_count {
-                    styles [
-                      "caption",
-                      "dim-label",
-                      "numeric",
-                    ]
-                  }
-                }
-
-                Frame queue_card {
-                  overflow: hidden;
-                  vexpand: true;
-
-                  styles [
-                    "view",
-                    "card",
-                    "sidebar-card",
-                  ]
-
-                  child: ScrolledWindow {
-                    hscrollbar-policy: never;
-
-                    child: ListBox queue_list {
-                      selection-mode: single;
-
-                      styles [
-                        "navigation-sidebar",
-                      ]
-                    };
-                  };
-                }
-              };
+              }
             }
           };
         };

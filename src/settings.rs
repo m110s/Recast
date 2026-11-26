@@ -47,8 +47,13 @@ pub struct Settings {
     pub color_scheme: ColorScheme,
 }
 
+/// ~/.config/recast (settings.toml, bookmarks.json).
+pub fn config_dir() -> PathBuf {
+    glib::user_config_dir().join("recast")
+}
+
 fn file() -> PathBuf {
-    glib::user_config_dir().join("recast").join("settings.toml")
+    config_dir().join("settings.toml")
 }
 
 pub fn load() -> Settings {

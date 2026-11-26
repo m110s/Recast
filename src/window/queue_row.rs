@@ -1,8 +1,8 @@
-//! Red u sidebaru: naslov, kratak opis, stanje i statistika koja se proširuje.
+//! Red u Queue tabu (naslov, kratak opis, stanje) i statistika izvora za Info tab.
 
 use std::collections::BTreeSet;
 
-use gtk::{glib, glib::clone, pango, prelude::*};
+use gtk::{pango, prelude::*};
 
 use crate::{
     queue::{ItemState, QueueItem},
@@ -35,61 +35,21 @@ pub fn create(item: &QueueItem) -> gtk::ListBoxRow {
         .sync_create()
         .build();
 
-    let toggle = gtk::ToggleButton::builder()
-        .valign(gtk::Align::Start)
-        .css_classes(["flat"])
-        .tooltip_text("Show/hide stats")
-        .build();
-    item.bind_property("expanded", &toggle, "active").bidirectional().sync_create().build();
-    item.bind_property("expanded", &toggle, "icon-name")
-        .transform_to(|_, e: bool| Some(if e { "pan-down-symbolic" } else { "pan-end-symbolic" }))
-        .sync_create()
-        .build();
-
     let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).hexpand(true).build();
     text.append(&title);
     text.append(&summary);
 
-    let header = gtk::Box::builder().spacing(6).build();
-    header.append(&text);
-    header.append(&state);
-    header.append(&toggle);
-
-    let stats = gtk::Grid::builder().column_spacing(12).row_spacing(3).margin_top(8).build();
-    fill_stats(&stats, item);
-    for prop in ["state", "crop"] {
-        item.connect_notify_local(
-            Some(prop),
-            clone!(
-                #[weak]
-                stats,
-                move |item, _| fill_stats(&stats, item)
-            ),
-        );
-    }
-
-    let revealer = gtk::Revealer::builder()
-        .transition_type(gtk::RevealerTransitionType::SlideDown)
-        .child(&stats)
-        .build();
-    item.bind_property("expanded", &revealer, "reveal-child").sync_create().build();
-
-    let content = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .margin_top(6)
-        .margin_bottom(6)
-        .margin_start(4)
-        .margin_end(2)
-        .build();
-    content.append(&header);
-    content.append(&revealer);
+    let content = gtk::Box::builder().spacing(6).margin_top(6).margin_bottom(6).margin_start(4).margin_end(4).build();
+    content.append(&text);
+    content.append(&state);
 
     let row = gtk::ListBoxRow::builder().child(&content).build();
     row.set_tooltip_text(Some(&item.path_buf().to_string_lossy()));
     row
 }
 
-fn fill_stats(grid: &gtk::Grid, item: &QueueItem) {
+/// Statistika izvora (Info tab): ključ (prigušen) — vrednost, red po red.
+pub fn fill_stats(grid: &gtk::Grid, item: &QueueItem) {
     while let Some(child) = grid.first_child() {
         grid.remove(&child);
     }
@@ -153,7 +113,7 @@ fn fill_stats(grid: &gtk::Grid, item: &QueueItem) {
             .label(key)
             .xalign(0.0)
             .valign(gtk::Align::Start)
-            .css_classes(["dim-label", "caption"])
+            .css_classes(["dim-label"])
             .build();
         let v = gtk::Label::builder()
             .label(value)
@@ -161,7 +121,7 @@ fn fill_stats(grid: &gtk::Grid, item: &QueueItem) {
             .hexpand(true)
             .wrap(true)
             .wrap_mode(pango::WrapMode::WordChar)
-            .css_classes(["caption"])
+            .width_chars(10)
             .build();
         grid.attach(&k, 0, i as i32, 1, 1);
         grid.attach(&v, 1, i as i32, 1, 1);

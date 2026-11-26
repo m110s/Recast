@@ -15,6 +15,7 @@ use crate::{
     media::{self, frames::FramePlan, scan},
     queue::{ItemState, QueueItem},
     recent::{self, RecentEntry},
+    sidebar::{self, AddMode},
     system::SystemInfo,
     window_state::{self, WindowState},
 };
@@ -61,20 +62,37 @@ impl Window {
             self,
             move |store, _, _, _| {
                 let empty = store.n_items() == 0;
-                win.imp().sidebar_stack.set_visible_child_name(if empty {
-                    "empty"
-                } else {
-                    "list"
-                });
                 win.action_set_enabled("win.clear-queue", !empty);
                 let n = store.n_items();
-                win.imp().queue_count.set_label(&format!("{n} video{}", if n == 1 { "" } else { "s" }));
-                // Kartice se pojavljuju tek kad u redu ima nešto.
-                win.imp().view_switcher.set_visible(!empty);
-                win.imp().switcher_bar.set_visible(!empty);
+                win.imp().queue_count.set_label(&if empty {
+                    String::new()
+                } else {
+                    format!("{n} video{}", if n == 1 { "" } else { "s" })
+                });
+                win.sync_browser_marks();
             }
         ));
         self.action_set_enabled("win.clear-queue", false);
+        imp.queue_list.set_placeholder(Some(&placeholder_row(
+            "Ctrl+double-click a video or folder in Files to add it here",
+        )));
+        self.setup_files_tab();
+
+        // Info tab: tooltip naslova = puno ime + folder izabranog posla.
+        imp.info_heading.set_has_tooltip(true);
+        imp.info_heading.connect_query_tooltip(clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[upgrade_or]
+            false,
+            move |_, _, _, _, tooltip| {
+                let Some(item) = win.imp().selected.borrow().clone() else { return false };
+                let path = item.path_buf();
+                let parent = path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+                name_path_tooltip(tooltip, &item.title(), &parent);
+                true
+            }
+        ));
 
         imp.queue_list.connect_row_selected(clone!(
             #[weak(rename_to = win)]
@@ -169,9 +187,46 @@ impl Window {
 
     /// Poziva se iz `close-request`. `default_size` je „normalna“ veličina i dok je prozor
     /// maksimizovan ili full screen, pa se posle restauracije vraća prava veličina.
+    /// Uz to se pamti i folder otvoren u exploreru (Files tab).
     pub(super) fn save_window_state(&self) {
         let (width, height) = self.default_size();
         window_state::save(WindowState { width, height, maximized: self.is_maximized() });
+        if let Some(tab) = self.imp().files_tab.borrow().as_ref() {
+            sidebar::save_last_folder(&tab.browser.current_path());
+        }
+    }
+
+    // ------------------------------------------------------------ sidebar: tabovi i Files
+
+    /// Files tab: explorer + Bookmarks. Dvoklik / Enter = posao u rad (→ Info),
+    /// Ctrl + dvoklik / Ctrl + Enter = direktno u red.
+    fn setup_files_tab(&self) {
+        let imp = self.imp();
+        let tab = sidebar::create_files_tab(self, &imp.toast_overlay, sidebar::load_last_folder());
+        imp.files_box.append(&tab.widget);
+        tab.browser.connect_add(clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |paths, mode| win.add_paths_as(paths, mode)
+        ));
+        imp.files_tab.replace(Some(tab));
+    }
+
+    /// Explorer: oznaka ✓ na fajlovima koji su već u redu.
+    fn sync_browser_marks(&self) {
+        let paths = self.queue().iter::<QueueItem>().filter_map(Result::ok).map(|i| i.path_buf()).collect();
+        if let Some(tab) = self.imp().files_tab.borrow().as_ref() {
+            tab.browser.set_loaded(paths);
+        }
+    }
+
+    fn show_sidebar_tab(&self, name: &str) {
+        let imp = self.imp();
+        if imp.sidebar_tabs.child_by_name(name).is_some() {
+            imp.sidebar_tabs.set_visible_child_name(name);
+            // Uzan prozor: sidebar je posebna stranica — prikaži je.
+            imp.split_view.set_show_content(false);
+        }
     }
 
     /// Provera sistema se radi jednom; svi koji je traže dobijaju isti rezultat.
@@ -206,14 +261,11 @@ impl Window {
         }
         for e in entries {
             // Ime u jednom redu (elipsa na kraju); puno ime i putanja su u tooltipu.
-            let row = adw::ActionRow::builder()
-                .use_markup(false)
-                .activatable(true)
-                .title(e.name())
-                .title_lines(1)
-                .subtitle(e.subtitle())
-                .subtitle_lines(1)
-                .build();
+            // use-markup se isključuje PRE teksta (builder ne garantuje redosled — `&` u imenu
+            // je davao „Failed to set text from markup“).
+            let row = adw::ActionRow::builder().use_markup(false).activatable(true).title_lines(1).subtitle_lines(1).build();
+            row.set_title(&e.name());
+            row.set_subtitle(&e.subtitle());
             let icon = gtk::Image::from_icon_name(if e.folder { "folder-symbolic" } else { "video-x-generic-symbolic" });
             icon.add_css_class("accent");
             row.add_prefix(&icon);
@@ -380,8 +432,17 @@ impl Window {
 
     // ------------------------------------------------------------ dodavanje u red
 
-    /// Dodaje fajlove/foldere u red (skeniranje foldera ide van UI niti).
+    /// Prevlačenje, dijalozi, Recent, komandna linija: kao dvoklik u exploreru (posao u rad).
     pub fn add_paths(&self, paths: Vec<PathBuf>) {
+        self.add_paths_as(paths, AddMode::Work);
+    }
+
+    /// Dodaje fajlove/foldere (skeniranje foldera ide van UI niti).
+    /// - `Work`: prvi dodat (ili već postojeći) fajl se otvara u centru, sidebar prelazi na Info.
+    /// - `Queue`: samo u red (brzi put, Ctrl + dvoklik); izbor i tab ostaju kakvi su.
+    ///
+    /// Do modela posla (korak 3 plana) oba režima pune isti red.
+    pub fn add_paths_as(&self, paths: Vec<PathBuf>, mode: AddMode) {
         if paths.is_empty() {
             return;
         }
@@ -404,36 +465,42 @@ impl Window {
                 .await
                 .unwrap_or_default();
                 win.fill_recent(&recent);
+                if files.is_empty() {
+                    win.toast("No video files found");
+                    return;
+                }
                 let existing: HashSet<PathBuf> = win
                     .queue()
                     .iter::<QueueItem>()
                     .filter_map(Result::ok)
                     .map(|i| i.path_buf())
                     .collect();
+                let first = files[0].clone();
                 let new: Vec<QueueItem> = files
                     .into_iter()
                     .filter(|p| !existing.contains(p))
                     .map(|p| QueueItem::new(&p))
                     .collect();
 
-                if new.is_empty() {
-                    win.toast("No new video files");
-                    return;
+                if !new.is_empty() {
+                    win.queue().extend_from_slice(&new);
+                    win.ensure_probing();
                 }
-                let first_new = win.queue().n_items();
-                // Prvi fajl u praznom redu ima otvorenu statistiku.
-                if first_new == 0 {
-                    new[0].set_expanded(true);
+                match mode {
+                    AddMode::Work => {
+                        if new.len() > 1 {
+                            win.toast(&format!("Added {} videos", new.len()));
+                        }
+                        // Prvi fajl (i kad je već bio u redu) ide u centar, Info tab ga opisuje.
+                        win.show_sidebar_tab("info");
+                        win.select_path(&first);
+                    }
+                    AddMode::Queue => match new.len() {
+                        0 => win.toast("Already in the queue"),
+                        1 => win.toast(&format!("Added to queue: {}", new[0].title())),
+                        n => win.toast(&format!("Added to queue: {n} videos")),
+                    },
                 }
-                win.queue().extend_from_slice(&new);
-                win.toast(&format!("Added to queue: {}", new.len()));
-
-                let imp = win.imp();
-                if imp.selected.borrow().is_none() {
-                    imp.queue_list
-                        .select_row(imp.queue_list.row_at_index(first_new as i32).as_ref());
-                }
-                win.ensure_probing();
             }
         ));
     }
@@ -492,6 +559,15 @@ impl Window {
         self.select_item(None);
     }
 
+    /// Izaberi stavku reda po putanji (red u Queue tabu → centar + Info).
+    fn select_path(&self, path: &std::path::Path) {
+        let imp = self.imp();
+        let pos = self.queue().iter::<QueueItem>().position(|i| i.is_ok_and(|i| i.path_buf() == path));
+        if let Some(row) = pos.and_then(|p| imp.queue_list.row_at_index(p as i32)) {
+            imp.queue_list.select_row(Some(&row));
+        }
+    }
+
     // ------------------------------------------------------------ analiza (ffprobe)
 
     /// Jedna petlja obrađuje sve stavke u stanju `Pending`, redom.
@@ -547,6 +623,9 @@ impl Window {
         let imp = self.imp();
         imp.selected.replace(item.clone());
         imp.preview.set_item(item.as_ref());
+        // Kartice posla postoje samo dok je posao otvoren (bez njega je centar DnD zona).
+        imp.view_switcher.set_visible(item.is_some());
+        imp.switcher_bar.set_visible(item.is_some());
         match item {
             Some(item) => {
                 imp.content_page.set_title(&item.title());
@@ -558,6 +637,7 @@ impl Window {
             None => {
                 imp.content_page.set_title("Recast");
                 imp.content_stack.set_visible_child_name("empty");
+                imp.info_stack.set_visible_child_name("empty");
             }
         }
     }
@@ -574,8 +654,16 @@ impl Window {
     }
 
     fn show_details(&self, item: &QueueItem) {
+        let imp = self.imp();
         let page = details::build_page(item);
-        self.imp().details_bin.set_child(Some(&page));
+        imp.details_bin.set_child(Some(&page));
+
+        // Info tab: ime (elipsa; tooltip puno ime + folder — `setup_info_tooltip`),
+        // stanje i statistika izvora.
+        imp.info_title.set_label(&item.title());
+        imp.info_state.set_label(item.state().label());
+        queue_row::fill_stats(&imp.info_grid, item);
+        imp.info_stack.set_visible_child_name("item");
     }
 
     // ------------------------------------------------------------ kadrovi i crop
@@ -658,8 +746,9 @@ impl Window {
 
     // ------------------------------------------------------------ ostalo
 
+    /// Naslov toast-a je markup — imena fajlova mogu imati `&` i `<`.
     fn toast(&self, msg: &str) {
-        self.imp().toast_overlay.add_toast(adw::Toast::new(msg));
+        self.imp().toast_overlay.add_toast(adw::Toast::new(&glib::markup_escape_text(msg)));
     }
 
     fn show_about(&self) {
@@ -693,24 +782,28 @@ fn set_name_path_tooltip(widget: &gtk::Widget, name: &str, path: &str) {
     let (name, path) = (name.to_owned(), path.to_owned());
     widget.set_has_tooltip(true);
     widget.connect_query_tooltip(move |_, _, _, _, tooltip| {
-        let label = |text: &str| {
-            gtk::Label::builder()
-                .label(text)
-                .wrap(true)
-                .wrap_mode(gtk::pango::WrapMode::WordChar)
-                .max_width_chars(60)
-                .xalign(0.0)
-                .build()
-        };
-        let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).build();
-        let title = label(&name);
-        title.add_css_class("heading");
-        body.append(&title);
-        body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        let location = label(&path);
-        location.add_css_class("dim-label");
-        body.append(&location);
-        tooltip.set_custom(Some(&body));
+        name_path_tooltip(tooltip, &name, &path);
         true
     });
+}
+
+fn name_path_tooltip(tooltip: &gtk::Tooltip, name: &str, path: &str) {
+    let label = |text: &str| {
+        gtk::Label::builder()
+            .label(text)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .max_width_chars(60)
+            .xalign(0.0)
+            .build()
+    };
+    let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).build();
+    let title = label(name);
+    title.add_css_class("heading");
+    body.append(&title);
+    body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let location = label(path);
+    location.add_css_class("dim-label");
+    body.append(&location);
+    tooltip.set_custom(Some(&body));
 }

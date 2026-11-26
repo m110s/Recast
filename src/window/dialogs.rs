@@ -60,6 +60,31 @@ impl Window {
                 ("Quit", "<Control>q"),
             ],
         );
+        section(
+            "Sidebar",
+            &[("Files", "<Alt>1"), ("Info", "<Alt>2"), ("Queue", "<Alt>3")],
+        );
+        // Prečice explorera (src/sidebar/file_browser.rs, setup_shortcuts) — važe kad je fokus u listi.
+        section(
+            "Files",
+            &[
+                ("Open as Job", "Return"),
+                ("Add to Queue", "<Control>Return"),
+                ("Parent Folder", "BackSpace"),
+                ("Close Search / Parent Folder", "Escape"),
+                ("Select All", "<Control>a"),
+                ("Copy", "<Control>c"),
+                ("Cut", "<Control>x"),
+                ("Paste", "<Control>v"),
+                ("Rename", "F2"),
+                ("New Folder", "<Control><Shift>n"),
+                ("Copy Path", "<Control><Shift>c"),
+                ("Move to Trash", "Delete"),
+                ("Delete Permanently", "<Shift>Delete"),
+                ("Refresh", "F5"),
+                ("Context Menu", "Menu"),
+            ],
+        );
         dialog.present(Some(self));
     }
 }

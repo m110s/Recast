@@ -44,9 +44,6 @@ mod imp {
         pub state: Cell<ItemState>,
         #[property(get, set)]
         pub error: RefCell<String>,
-        /// Statistika u sidebaru je otvorena.
-        #[property(get, set)]
-        pub expanded: Cell<bool>,
         /// Kratak opis crop rezultata (prazno dok analiza kadrova ne završi).
         #[property(get, set)]
         pub crop: RefCell<String>,

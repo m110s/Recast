@@ -3,6 +3,7 @@ mod media;
 mod queue;
 mod recent;
 mod settings;
+mod sidebar;
 mod system;
 mod util;
 mod window;
@@ -36,6 +37,9 @@ fn main() -> glib::ExitCode {
         app.set_accels_for_action("win.system-check", &["<Control>i"]);
         app.set_accels_for_action("win.preferences", &["<Control>comma"]);
         app.set_accels_for_action("win.shortcuts", &["<Control>question"]);
+        app.set_accels_for_action("win.sidebar-tab::files", &["<Alt>1"]);
+        app.set_accels_for_action("win.sidebar-tab::info", &["<Alt>2"]);
+        app.set_accels_for_action("win.sidebar-tab::queue", &["<Alt>3"]);
         // Spisak u Keyboard Shortcuts: src/window/dialogs.rs.
         settings::load().color_scheme.apply();
     });

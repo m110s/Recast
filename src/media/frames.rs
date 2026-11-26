@@ -291,7 +291,7 @@ fn parse_last_crop(stderr: &str) -> Option<CropRect> {
         .filter(|l| l.contains("cropdetect"))
         .filter_map(|l| l.rsplit_once("crop=").map(|(_, r)| r.split_whitespace().next().unwrap_or("")))
         .filter_map(CropRect::parse)
-        .last()
+        .next_back()
 }
 
 fn even(v: u32) -> u32 {

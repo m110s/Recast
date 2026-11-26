@@ -4,7 +4,7 @@ use adw::subclass::prelude::*;
 use gtk::{gio, glib, prelude::*};
 
 use super::preview::Preview;
-use crate::{queue::QueueItem, system::SystemInfo};
+use crate::{queue::QueueItem, sidebar::FilesTab, system::SystemInfo};
 
 #[derive(Debug, Default, gtk::CompositeTemplate)]
 #[template(resource = "/rs/recast/Recast/ui/window.ui")]
@@ -14,7 +14,19 @@ pub struct Window {
     #[template_child]
     pub split_view: TemplateChild<adw::NavigationSplitView>,
     #[template_child]
-    pub sidebar_stack: TemplateChild<gtk::Stack>,
+    pub sidebar_tabs: TemplateChild<adw::ViewStack>,
+    #[template_child]
+    pub files_box: TemplateChild<gtk::Box>,
+    #[template_child]
+    pub info_stack: TemplateChild<gtk::Stack>,
+    #[template_child]
+    pub info_heading: TemplateChild<gtk::Box>,
+    #[template_child]
+    pub info_title: TemplateChild<gtk::Label>,
+    #[template_child]
+    pub info_state: TemplateChild<gtk::Label>,
+    #[template_child]
+    pub info_grid: TemplateChild<gtk::Grid>,
     #[template_child]
     pub queue_list: TemplateChild<gtk::ListBox>,
     #[template_child]
@@ -51,6 +63,8 @@ pub struct Window {
     pub probing: Cell<bool>,
     /// Rezultat provere sistema (jednom, pri startu).
     pub system: OnceCell<SystemInfo>,
+    /// Files tab (explorer + Bookmarks); drži ih žive.
+    pub files_tab: RefCell<Option<FilesTab>>,
 }
 
 #[glib::object_subclass]
@@ -82,6 +96,12 @@ impl ObjectSubclass for Window {
                 }
             });
         }
+        // Alt+1/2/3: tabovi sidebara (Files / Info / Queue).
+        klass.install_action("win.sidebar-tab", Some(glib::VariantTy::STRING), |win, _, param| {
+            if let Some(name) = param.and_then(|p| p.get::<String>()) {
+                win.show_sidebar_tab(&name);
+            }
+        });
         klass.install_action("win.preferences", None, |win, _, _| win.show_preferences());
         klass.install_action("win.shortcuts", None, |win, _, _| win.show_shortcuts());
     }

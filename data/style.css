@@ -92,6 +92,49 @@ toggle-group.theme-toggle-group > toggle {
   background: transparent;
 }
 
+/* Tabovi sidebara (Files / Info / Queue): AdwInlineViewSwitcher pune širine,
+ * toggle 34 px, ikonice u accent boji — isto kao mkv-processor i Flacsmith. */
+.sidebar-switcher toggle-group > toggle {
+  min-height: 34px;
+}
+
+.sidebar-switcher toggle-group > toggle image {
+  color: @accent_color;
+}
+
+/* Explorer (Files tab): padding je na sadržaju reda, da klik / desni klik /
+ * prevlačenje rade na celoj površini reda. Samo za .file-browser (popup-i
+ * ComboRow-a su takođe listview). */
+listview.file-browser > row {
+  padding: 0;
+  min-height: 0;
+}
+
+/* Izabran red je već istaknut — bez dodatnog okvira fokusa. */
+listview.file-browser > row:selected:focus-visible {
+  outline-color: transparent;
+}
+
+/* Explorer i Bookmarks nemaju svoju pozadinu — pozadina je kartica. */
+.sidebar-card listview.file-browser,
+.sidebar-card .bookmarks-sidebar,
+.sidebar-card .bookmarks-sidebar list {
+  background: transparent;
+}
+
+/* Bookmarks (AdwSidebar) — ikonice u accent boji kao u listi fajlova. */
+.bookmarks-sidebar row image.icon {
+  color: @accent_color;
+}
+
+/* Malo dugme sa ikonicom u zaglavlju sekcije (Bookmarks „+“): pravougaono,
+ * iste visine kao „Clear“, da zaglavlja sekcija stoje u istom ritmu. */
+button.heading-button {
+  min-height: 24px;
+  min-width: 24px;
+  padding: 2px 6px;
+}
+
 /* Dok se prevlači preko popunjenog reda, ističe se kartica reda. */
 .sidebar-card.drop-active {
   border-color: @accent_bg_color;
