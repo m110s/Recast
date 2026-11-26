@@ -69,7 +69,6 @@ impl JobGroup {
         *imp.items.borrow_mut() = items;
         imp.checks.replace(pick_checks(obj.len()));
         obj.refresh_summary();
-        obj.set_settings_summary(JobSettings::default().summary());
         obj
     }
 
@@ -168,14 +167,33 @@ impl JobGroup {
                 Some(if rect.is_full(fa.source_w, fa.source_h) { Crop::Full } else { Crop::Rect(rect) })
             })
             .unwrap_or_default();
-        JobSettings { template: self.is_season().then(|| template.map(|t| t.path_buf())).flatten(), crop }
+        JobSettings {
+            template: self.is_season().then(|| template.map(|t| t.path_buf())).flatten(),
+            crop,
+            ..self.settings()
+        }
     }
 
     /// „Add to Queue“: zamrzni podešavanja.
     pub fn freeze(&self) {
         let s = self.current_settings();
-        self.set_settings_summary(s.summary());
         self.imp().settings.replace(s);
+        self.refresh_summary();
+    }
+
+    /// Posao se (ponovo) šalje u red: stanje enkoda ispočetka.
+    pub fn reset_encode(&self) {
+        for i in self.items() {
+            i.set_encode_state(super::EncodeState::Waiting);
+            i.set_progress(0.0);
+            i.set_encode_text("");
+            i.set_output(None);
+        }
+    }
+
+    /// Neki fajl se upravo analizira ili enkodira.
+    pub fn is_encoding(&self) -> bool {
+        self.items().iter().any(|i| i.encode_state().is_active())
     }
 
     /// Opis grupe iz onoga što je ffprobe do sada pročitao.
@@ -203,6 +221,12 @@ impl JobGroup {
             },
         };
         self.set_summary(summary);
+        // Zamrznuta podešavanja, razrešena za izvor (CRF po rezoluciji, audio po pravilima).
+        let settings = match self.template().and_then(|t| t.info()) {
+            Some(info) => crate::encode::plan::describe(&info, &self.settings()),
+            None => "AV1 · Auto".into(),
+        };
+        self.set_settings_summary(settings);
     }
 }
 

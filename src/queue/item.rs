@@ -21,6 +21,32 @@ pub enum ItemState {
     Error,
 }
 
+/// Stanje enkoda posla u redu.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, glib::Enum)]
+#[enum_type(name = "RecastEncodeState")]
+pub enum EncodeState {
+    #[default]
+    Waiting,
+    /// Kadrovi + crop pre enkoda (brzi put bez analize).
+    Analyzing,
+    Encoding,
+    Done,
+    Failed,
+    /// Zaustavljen — sledeći Start ga radi ispočetka.
+    Stopped,
+}
+
+impl EncodeState {
+    /// Posao je završio (ne pokreće se ponovo, ne vraća se u rad).
+    pub fn is_finished(self) -> bool {
+        self == Self::Done
+    }
+
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Analyzing | Self::Encoding)
+    }
+}
+
 impl ItemState {
     pub fn label(self) -> &'static str {
         match self {
@@ -56,6 +82,15 @@ mod imp {
         #[property(get, set)]
         pub deviation: RefCell<String>,
         pub group: glib::WeakRef<super::super::JobGroup>,
+        #[property(get, set, builder(EncodeState::default()))]
+        pub encode_state: Cell<EncodeState>,
+        /// 0.0–1.0 dok se enkodira.
+        #[property(get, set)]
+        pub progress: Cell<f64>,
+        /// „42% · 23.1 fps · 1.8× · 12:30 left“ / „Done · 1.24 GB (−62%) · 14:02“ / greška.
+        #[property(get, set)]
+        pub encode_text: RefCell<String>,
+        pub output: RefCell<Option<PathBuf>>,
         pub path: RefCell<PathBuf>,
         pub info: RefCell<Option<MediaInfo>>,
         pub frames: RefCell<Option<FrameAnalysis>>,
@@ -104,6 +139,14 @@ impl QueueItem {
         crate::media::scan::episode_tag(&self.title())
             .map(|(s, e)| format!("S{s:02}E{e:02}"))
             .unwrap_or_default()
+    }
+
+    pub fn output(&self) -> Option<PathBuf> {
+        self.imp().output.borrow().clone()
+    }
+
+    pub fn set_output(&self, p: Option<PathBuf>) {
+        *self.imp().output.borrow_mut() = p;
     }
 
     pub fn info(&self) -> Option<MediaInfo> {

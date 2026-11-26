@@ -1,4 +1,5 @@
 mod config;
+mod encode;
 mod media;
 mod queue;
 mod recent;

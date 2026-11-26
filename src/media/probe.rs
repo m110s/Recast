@@ -165,8 +165,10 @@ pub fn probe(path: &Path) -> Result<MediaInfo, ProbeError> {
     info.raw_json = String::from_utf8_lossy(&json).into_owned();
 
     // HDR10 statički metapodaci (mastering display, MaxCLL) i HDR10+ žive u side data prvog frejma.
+    // 10-bit izvor bez boja u kontejneru (loš remux): boje se čitaju iz prvog frejma.
     if let Some(v) = info.video.iter_mut().find(|v| !v.attached_pic) {
-        if v.hdr.transfer.is_some() || v.hdr.dolby_vision.is_some() {
+        let unknown_color = v.color.transfer.as_deref().is_none_or(|t| t == "unknown");
+        if v.hdr.transfer.is_some() || v.hdr.dolby_vision.is_some() || (unknown_color && v.bit_depth.unwrap_or(8) >= 10) {
             let sel = v.index.to_string();
             let args = [
                 "-v",
@@ -182,6 +184,7 @@ pub fn probe(path: &Path) -> Result<MediaInfo, ProbeError> {
             if let Ok(json) = run_ffprobe(&args, path) {
                 if let Ok(frames) = serde_json::from_slice::<RawFrames>(&json) {
                     if let Some(frame) = frames.frames.first() {
+                        v.apply_frame_color(frame);
                         v.hdr.apply_frame_side_data(&frame.side_data_list);
                     }
                 }
@@ -280,6 +283,9 @@ struct RawFrames {
 struct RawFrame {
     #[serde(default)]
     side_data_list: Vec<RawSideData>,
+    color_transfer: Option<String>,
+    color_primaries: Option<String>,
+    color_space: Option<String>,
 }
 
 // ---------------------------------------------------------------- konverzija
@@ -396,6 +402,29 @@ impl VideoStream {
         match &self.profile {
             Some(p) if !p.is_empty() => format!("{name} {p}"),
             _ => name,
+        }
+    }
+}
+
+impl VideoStream {
+    /// Boje iz prvog frejma kad ih kontejner nema (samo ono što nedostaje).
+    fn apply_frame_color(&mut self, f: &RawFrame) {
+        let known = |v: &Option<String>| v.as_deref().filter(|s| *s != "unknown").map(str::to_string);
+        if self.color.transfer.as_deref().is_none_or(|t| t == "unknown") {
+            if let Some(t) = known(&f.color_transfer) {
+                self.hdr.transfer = match t.as_str() {
+                    "smpte2084" => Some(Transfer::Pq),
+                    "arib-std-b67" => Some(Transfer::Hlg),
+                    _ => self.hdr.transfer,
+                };
+                self.color.transfer = Some(t);
+            }
+        }
+        if self.color.primaries.as_deref().is_none_or(|t| t == "unknown") {
+            self.color.primaries = known(&f.color_primaries).or(self.color.primaries.take());
+        }
+        if self.color.matrix.as_deref().is_none_or(|t| t == "unknown") {
+            self.color.matrix = known(&f.color_space).or(self.color.matrix.take());
         }
     }
 }

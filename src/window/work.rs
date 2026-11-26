@@ -17,6 +17,11 @@ use crate::{
     util::{format_duration, format_fps, format_size},
 };
 
+/// Sezone (epizode jedne sezone kao grupa sa šablonom i proverom dve epizode) su
+/// napredna opcija za kasnije (korisnik 2026-11-26: prvo da radi fajl po fajl).
+/// Kod ostaje; `true` ih vraća.
+const SEASONS: bool = false;
+
 impl Window {
     // ------------------------------------------------------------ spiskovi
 
@@ -72,7 +77,8 @@ impl Window {
             .into_iter()
             .filter(|p| !queued.contains(p) && !in_work.iter().any(|i| i.path_buf() == *p))
             .collect();
-        let mut groups: Vec<JobGroup> = grouping::plan(fresh).into_iter().map(JobGroup::new).collect();
+        let plans = if SEASONS { grouping::plan(fresh) } else { fresh.into_iter().map(grouping::single).collect() };
+        let mut groups: Vec<JobGroup> = plans.into_iter().map(JobGroup::new).collect();
         if groups.is_empty() {
             self.toast("Already in the queue");
             return;
@@ -82,6 +88,7 @@ impl Window {
         if !groups.is_empty() {
             for g in &groups {
                 g.freeze();
+                g.reset_encode();
             }
             self.queue().extend_from_slice(&groups);
             self.ensure_probing();
@@ -107,6 +114,10 @@ impl Window {
 
     fn edit_queued_showing(&self, pos: u32, show: Option<PathBuf>) {
         let Some(group) = self.queue().item(pos).and_downcast::<JobGroup>() else { return };
+        if group.is_encoding() {
+            self.toast("This job is being encoded — stop the queue first");
+            return;
+        }
         self.replace_work(move |win| {
             // Prethodni posao se možda vratio u red ispred ovog — pozicija se traži iznova.
             let Some(p) = win.queue_position(&group) else { return };
@@ -230,6 +241,7 @@ impl Window {
         let imp = self.imp();
         let Some(group) = self.work() else { return };
         group.freeze();
+        group.reset_encode();
         let origin = imp.work_origin.get();
         imp.work.replace(None);
         match origin {
@@ -347,7 +359,13 @@ impl Window {
                 n => format!("⚠ {n} episodes differ"),
             });
         }
-        parts.push("Quality: not searched".into());
+        // Šta će enkod uraditi (Auto razrešen pravilima): „AV1 CRF 28 · p5 · Opus 384k“.
+        if let Some(info) = template.as_ref().and_then(|t| t.info()) {
+            parts.push(crate::encode::plan::describe(&info, &group.current_settings()));
+            if info.primary_video().is_some_and(|v| v.hdr.dolby_vision.is_some()) {
+                parts.push("⚠ Dolby Vision → HDR10".into());
+            }
+        }
         imp.job_status.set_label(&parts.join(" · "));
         let readable = group.items().iter().any(|i| i.state() != ItemState::Error);
         imp.job_queue.set_sensitive(readable);

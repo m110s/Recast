@@ -7,7 +7,7 @@ use gtk::{gdk, gio, glib, glib::clone, pango};
 
 use super::{Window, placeholder_row};
 use crate::{
-    queue::{JobGroup, QueueItem},
+    queue::{EncodeState, JobGroup, QueueItem},
     util::format_size,
 };
 
@@ -67,9 +67,10 @@ impl Window {
             n if size > 0 => format!("{n} videos · {}", format_size(size)),
             n => format!("{n} videos"),
         });
-        imp.queue_page.set_badge_number(n as u32);
-        self.action_set_enabled("win.clear-queue", n > 0);
-        self.action_set_enabled("win.start-queue", n > 0);
+        // Badge: poslovi koji još nisu gotovi.
+        let pending = items.iter().filter(|i| !i.encode_state().is_finished()).count();
+        imp.queue_page.set_badge_number(pending as u32);
+        self.update_queue_controls();
     }
 
     fn refresh_queue_list(&self, groups: &[JobGroup]) {
@@ -125,6 +126,11 @@ impl Window {
         body.append(&header);
         body.append(&summary);
         body.append(&settings);
+        if !group.is_season() {
+            if let Some(item) = group.items().first() {
+                append_progress(&body, item);
+            }
+        }
 
         if group.is_season() {
             let arrow = gtk::ToggleButton::builder()
@@ -201,6 +207,7 @@ impl Window {
         let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).build();
         text.append(&name);
         text.append(&note);
+        append_progress(&text, item);
 
         let warn = gtk::Image::from_icon_name("dialog-warning-symbolic");
         warn.add_css_class("warning");
@@ -252,6 +259,10 @@ impl Window {
 
     pub(super) fn queue_remove(&self, pos: u32) {
         let Some(group) = self.queue().item(pos).and_downcast::<JobGroup>() else { return };
+        if group.is_encoding() {
+            self.toast("This job is being encoded — stop the queue first");
+            return;
+        }
         self.queue().remove(pos);
         self.toast(&format!("Removed from the queue: {}", group.title()));
     }
@@ -262,6 +273,10 @@ impl Window {
             return;
         };
         let Some(item) = group.items().into_iter().find(|i| i.path_buf().to_string_lossy() == path) else { return };
+        if item.encode_state().is_active() {
+            self.toast("This episode is being encoded — stop the queue first");
+            return;
+        }
         if group.remove_item(&item) {
             if let Some(pos) = self.queue_position(&group) {
                 self.queue().remove(pos);
@@ -276,7 +291,7 @@ impl Window {
     /// Clear All / Ctrl+Shift+Delete / ☰ → Clear Queue, uz potvrdu.
     pub(super) fn confirm_clear_queue(&self) {
         let n = self.queued_items().len();
-        if n == 0 {
+        if n == 0 || self.is_encoding() {
             return;
         }
         let dialog = adw::AlertDialog::builder()
@@ -357,4 +372,45 @@ pub(super) fn drop_row_menus(list: &impl IsA<gtk::Widget>) {
         }
     }
     walk(list.upcast_ref());
+}
+
+/// Napredak enkoda ispod reda: traka (dok se analizira / enkodira) i tekst
+/// („42% · 23 fps · 1.8× · 12:30 left“ / „Done · 1.2 GB (−62%)“ / greška).
+fn append_progress(container: &gtk::Box, item: &QueueItem) {
+    let bar = gtk::ProgressBar::builder().margin_top(4).build();
+    item.bind_property("progress", &bar, "fraction").sync_create().build();
+    item.bind_property("encode-state", &bar, "visible")
+        .transform_to(|_, s: EncodeState| Some(s.is_active()))
+        .sync_create()
+        .build();
+    let text = gtk::Label::builder()
+        .xalign(0.0)
+        .wrap(true)
+        .wrap_mode(pango::WrapMode::WordChar)
+        .width_chars(10)
+        .css_classes(["caption", "numeric"])
+        .build();
+    item.bind_property("encode-text", &text, "label").sync_create().build();
+    item.bind_property("encode-text", &text, "visible")
+        .transform_to(|_, s: String| Some(!s.is_empty()))
+        .sync_create()
+        .build();
+    let update = |text: &gtk::Label, state: EncodeState| {
+        for c in ["success", "error", "dim-label"] {
+            text.remove_css_class(c);
+        }
+        text.add_css_class(match state {
+            EncodeState::Done => "success",
+            EncodeState::Failed => "error",
+            _ => "dim-label",
+        });
+    };
+    update(&text, item.encode_state());
+    item.connect_encode_state_notify(clone!(
+        #[weak]
+        text,
+        move |i| update(&text, i.encode_state())
+    ));
+    container.append(&bar);
+    container.append(&text);
 }

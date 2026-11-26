@@ -1,5 +1,6 @@
 mod details;
 mod dialogs;
+mod encoding;
 mod imp;
 mod info_tab;
 mod preview;

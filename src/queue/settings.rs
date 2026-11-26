@@ -1,14 +1,15 @@
-//! Podešavanja posla koja se zamrzavaju pri „Add to Queue“. Za sada samo ono što
-//! analiza već zna (šablon-epizoda, crop); profil, kvalitet i trake dolaze sa
-//! karticama Video / Tracks / Output (koraci 4 i 5 plana).
+//! Podešavanja posla koja se zamrzavaju pri „Add to Queue“. `None` / `Detect` znači
+//! Auto: vrednost se razrešava pri enkodu iz pravila (`encode::rules`) i analize —
+//! tako i brzi put (Ctrl + dvoklik, pre ffprobe-a) dobija ispravna podešavanja.
+//! Kartice Video / Tracks / Output (sledeći koraci) upisuju ručne vrednosti ovde.
 
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use crate::media::frames::CropRect;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Crop {
-    /// Analiza još nije gotova (brzi put, Ctrl + dvoklik) — otkriva se pri enkodu.
+    /// Analiza još nije gotova — kadrovi + cropdetect se rade pre enkoda.
     #[default]
     Detect,
     /// Bez crnih traka.
@@ -16,20 +17,26 @@ pub enum Crop {
     Rect(CropRect),
 }
 
+/// Šta se radi sa audio trakom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioAction {
+    Copy,
+    /// Opus sa bitrate-om u kb/s.
+    Opus(u32),
+    Drop,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct JobSettings {
     /// Sezona: epizoda čija analiza važi za sve (prva, ili ona koju korisnik izabere).
     pub template: Option<PathBuf>,
     pub crop: Crop,
-}
-
-impl JobSettings {
-    /// „AV1 · Auto · crop 3840×1600“ — za red u Queue tabu.
-    pub fn summary(&self) -> String {
-        match self.crop {
-            Crop::Detect => "AV1 · Auto".into(),
-            Crop::Full => "AV1 · Auto · no crop".into(),
-            Crop::Rect(c) => format!("AV1 · Auto · crop {}×{}", c.w, c.h),
-        }
-    }
+    /// `None` = Auto po rezoluciji (`rules::default_crf`).
+    pub crf: Option<u8>,
+    /// `None` = podrazumevani preset (`rules::DEFAULT_PRESET`).
+    pub preset: Option<u8>,
+    /// Ručni izbor po audio traci (indeks toka u izvoru); ostale idu po pravilima.
+    pub audio: BTreeMap<u32, AudioAction>,
+    /// Titlovi koji se izbacuju (indeks toka); ostali se kopiraju.
+    pub drop_subtitles: Vec<u32>,
 }

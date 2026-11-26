@@ -3,5 +3,5 @@ mod item;
 mod job;
 pub mod settings;
 
-pub use item::{ItemState, QueueItem};
+pub use item::{EncodeState, ItemState, QueueItem};
 pub use job::JobGroup;

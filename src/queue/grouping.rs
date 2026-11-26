@@ -68,7 +68,7 @@ pub fn plan(files: Vec<PathBuf>) -> Vec<GroupPlan> {
     out
 }
 
-fn single(f: PathBuf) -> GroupPlan {
+pub fn single(f: PathBuf) -> GroupPlan {
     GroupPlan {
         title: file_name(&f),
         season: None,

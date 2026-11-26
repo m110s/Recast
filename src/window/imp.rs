@@ -91,6 +91,15 @@ pub struct Window {
     pub info_work_key: RefCell<String>,
     pub info_episodes: RefCell<Option<gtk::ListBox>>,
     pub info_episode_box: RefCell<Option<gtk::Box>>,
+    /// Red se enkodira (Start Queue … kraj ili Stop).
+    pub encoding: Cell<bool>,
+    pub stop_requested: Cell<bool>,
+    /// ffmpeg koji trenutno radi (Stop ga ubija).
+    pub running: RefCell<Option<crate::encode::run::Running>>,
+    /// `gtk::Application::inhibit` (suspend) dok red radi; 0 = nema.
+    pub inhibit_cookie: Cell<u32>,
+    /// Zatvaranje posle potvrde „Stop and Quit“.
+    pub force_close: Cell<bool>,
     /// Rezultat provere sistema (jednom, pri startu).
     pub system: OnceCell<SystemInfo>,
     /// Files tab (explorer + Bookmarks); drži ih žive.
@@ -123,7 +132,8 @@ impl ObjectSubclass for Window {
             win.choose_folders().await;
         });
         klass.install_action("win.clear-queue", None, |win, _, _| win.confirm_clear_queue());
-        klass.install_action("win.start-queue", None, |win, _, _| win.toast("Encoding is not implemented yet"));
+        klass.install_action("win.start-queue", None, |win, _, _| win.start_queue());
+        klass.install_action("win.stop-queue", None, |win, _, _| win.confirm_stop_queue());
         klass.install_action("win.job-add-to-queue", None, |win, _, _| win.queue_work());
         klass.install_action("win.job-remove", None, |win, _, _| win.remove_work());
         // Queue tab (desni klik na posao): parametar je pozicija u redu.
@@ -189,7 +199,12 @@ impl ObjectImpl for Window {
 impl WidgetImpl for Window {}
 impl WindowImpl for Window {
     fn close_request(&self) -> glib::Propagation {
-        self.obj().save_window_state();
+        let win = self.obj();
+        if win.is_encoding() && !self.force_close.get() {
+            win.confirm_close_while_encoding();
+            return glib::Propagation::Stop;
+        }
+        win.save_window_state();
         self.parent_close_request()
     }
 }
