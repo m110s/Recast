@@ -47,7 +47,7 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use super::file_entry::FileEntry;
-use super::file_types::{is_season_folder, natural_cmp, FileKind};
+use super::file_types::{natural_cmp, FileKind};
 
 const PARENT_NAME: &str = "..";
 const RELOAD_DEBOUNCE: Duration = Duration::from_millis(300);
@@ -955,7 +955,8 @@ impl FileBrowser {
         }
     }
 
-    /// Folder → otvori (folder sezone → posao u rad); video → posao u rad
+    /// Folder → uvek samo uđi (i u folder sezone — epizode se biraju unutra, a ceo
+    /// folder ide u red sa Ctrl + dvoklik); video → posao u rad
     fn open_entry(self: &Rc<Self>, entry: &FileEntry) {
         let path = PathBuf::from(entry.full_path());
 
@@ -964,11 +965,7 @@ impl FileBrowser {
             return;
         }
         if entry.is_directory() {
-            if is_season_folder(&path) {
-                self.emit_add(vec![path], AddMode::Work);
-            } else {
-                self.navigate(&path, None);
-            }
+            self.navigate(&path, None);
             return;
         }
         match entry.kind() {
@@ -2263,9 +2260,6 @@ mod tests {
         assert_eq!(names, vec!["..", "Season 2", "Season 10", "Bonus.m2ts", "S01E2.mkv", "S01E10.mkv"]);
         assert!(entries.iter().all(|e| !e.dimmed()));
         assert_eq!(entries[4].kind(), FileKind::Video);
-        // Folder sezone: direktno sadrži video sa SxxEyy
-        assert!(is_season_folder(&dir));
-        assert!(!is_season_folder(&dir.join("Season 2")));
         fs::remove_dir_all(dir).unwrap();
     }
 

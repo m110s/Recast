@@ -66,22 +66,6 @@ pub fn fold(s: &str) -> String {
     out
 }
 
-/// Oznaka epizode u imenu: „S01E02“, „s1e2“, „S01.E02“ (bez obzira na velika slova).
-pub fn has_episode_tag(name: &str) -> bool {
-    scan::episode_tag(name).is_some()
-}
-
-/// Folder sezone: direktno sadrži bar jedan video sa oznakom epizode (SxxEyy).
-/// Čita samo taj folder (bez podfoldera) — poziva se tek pri aktivaciji.
-pub fn is_season_folder(dir: &Path) -> bool {
-    let Ok(read) = std::fs::read_dir(dir) else { return false };
-    read.flatten().any(|e| {
-        let name = e.file_name();
-        let name = name.to_string_lossy();
-        !name.starts_with('.') && has_episode_tag(&name) && scan::is_video(&e.path())
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,16 +76,6 @@ mod tests {
         assert_eq!(FileKind::of("x.m2ts"), FileKind::Video);
         assert_eq!(FileKind::of("x.srt"), FileKind::Other);
         assert_eq!(FileKind::of("noext"), FileKind::Other);
-    }
-
-    #[test]
-    fn episode_tags() {
-        assert!(has_episode_tag("The.Rings.of.Power.S01E02.2160p.mkv"));
-        assert!(has_episode_tag("show s1e10.mkv"));
-        assert!(has_episode_tag("Show.S01.E03.mkv"));
-        assert!(!has_episode_tag("Antz (1998).mkv"));
-        assert!(!has_episode_tag("Glass.Onion.mkv"));
-        assert!(!has_episode_tag("Mess01E02.mkv"));
     }
 
     #[test]
