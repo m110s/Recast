@@ -16,6 +16,33 @@ pub fn is_video(path: &Path) -> bool {
         .is_some_and(|e| VIDEO_EXT.iter().any(|v| v.eq_ignore_ascii_case(e)))
 }
 
+/// Oznaka epizode u imenu → (sezona, epizoda): „S01E02“, „s1e2“, „S01.E02“, „S01_E02“
+/// (bez obzira na velika slova). Ispred `S` ne sme biti slovo ili cifra („Mess01E02“ nije).
+pub fn episode_tag(name: &str) -> Option<(u32, u32)> {
+    let b = name.as_bytes();
+    let digits = |mut i: usize| {
+        let start = i;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        (i > start && i - start <= 3).then(|| (i, name[start..i].parse::<u32>().unwrap_or(0)))
+    };
+    (0..b.len()).find_map(|i| {
+        if !b[i].eq_ignore_ascii_case(&b's') || (i > 0 && b[i - 1].is_ascii_alphanumeric()) {
+            return None;
+        }
+        let (mut j, season) = digits(i + 1)?;
+        if j < b.len() && matches!(b[j], b'.' | b'_' | b' ') {
+            j += 1;
+        }
+        if j < b.len() && b[j].eq_ignore_ascii_case(&b'e') {
+            digits(j + 1).map(|(_, episode)| (season, episode))
+        } else {
+            None
+        }
+    })
+}
+
 /// Folderi se pretražuju rekurzivno (samo video ekstenzije, prirodno sortirano);
 /// eksplicitno izabrani fajlovi se uzimaju takvi kakvi su.
 pub fn collect_videos(paths: Vec<PathBuf>) -> Vec<PathBuf> {

@@ -4,7 +4,11 @@ use adw::subclass::prelude::*;
 use gtk::{gio, glib, prelude::*};
 
 use super::preview::Preview;
-use crate::{queue::QueueItem, sidebar::FilesTab, system::SystemInfo};
+use crate::{
+    queue::{JobGroup, QueueItem},
+    sidebar::FilesTab,
+    system::SystemInfo,
+};
 
 #[derive(Debug, Default, gtk::CompositeTemplate)]
 #[template(resource = "/rs/recast/Recast/ui/window.ui")]
@@ -52,15 +56,41 @@ pub struct Window {
     #[template_child]
     pub queue_card: TemplateChild<gtk::Frame>,
     #[template_child]
+    pub queue_page: TemplateChild<adw::ViewStackPage>,
+    #[template_child]
+    pub queue_clear: TemplateChild<gtk::Button>,
+    #[template_child]
+    pub queue_start: TemplateChild<gtk::Button>,
+    #[template_child]
+    pub job_status: TemplateChild<gtk::Label>,
+    #[template_child]
+    pub job_remove: TemplateChild<gtk::Button>,
+    #[template_child]
+    pub job_queue: TemplateChild<gtk::Button>,
+    #[template_child]
     pub queue_count: TemplateChild<gtk::Label>,
     #[template_child]
     pub drop_zone: TemplateChild<gtk::Box>,
     #[template_child]
     pub drop_title: TemplateChild<gtk::Label>,
 
+    /// Red: grupe poslova (`JobGroup` — film ili sezona), zamrznuta podešavanja.
     pub queue: OnceCell<gio::ListStore>,
-    pub selected: RefCell<Option<QueueItem>>,
+    /// Posao u radu (centar + Info); nije u redu dok se ne klikne Add to Queue.
+    pub work: RefCell<Option<JobGroup>>,
+    /// Posao je vraćen iz reda (dvoklik) sa ove pozicije — tu se i vraća.
+    pub work_origin: Cell<Option<u32>>,
+    /// Korisnik je nešto promenio (npr. šablon-epizodu) — zamena posla pita šta s tim.
+    pub work_dirty: Cell<bool>,
+    /// Fajl posla koji je prikazan u centru (za sezonu: izabrana epizoda).
+    pub shown: RefCell<Option<QueueItem>>,
     pub probing: Cell<bool>,
+    /// Petlja provere epizoda (kadrovi + crop šablona i dve nasumične) radi.
+    pub checking: Cell<bool>,
+    /// Info tab: lista epizoda je izgrađena za ovaj posao (vidi `fill_info`).
+    pub info_work_key: RefCell<String>,
+    pub info_episodes: RefCell<Option<gtk::ListBox>>,
+    pub info_episode_box: RefCell<Option<gtk::Box>>,
     /// Rezultat provere sistema (jednom, pri startu).
     pub system: OnceCell<SystemInfo>,
     /// Files tab (explorer + Bookmarks); drži ih žive.
@@ -92,7 +122,34 @@ impl ObjectSubclass for Window {
         klass.install_action_async("win.add-folder", None, |win, _, _| async move {
             win.choose_folders().await;
         });
-        klass.install_action("win.clear-queue", None, |win, _, _| win.clear_queue());
+        klass.install_action("win.clear-queue", None, |win, _, _| win.confirm_clear_queue());
+        klass.install_action("win.start-queue", None, |win, _, _| win.toast("Encoding is not implemented yet"));
+        klass.install_action("win.job-add-to-queue", None, |win, _, _| win.queue_work());
+        klass.install_action("win.job-remove", None, |win, _, _| win.remove_work());
+        // Queue tab (desni klik na posao): parametar je pozicija u redu.
+        for (name, f) in [
+            ("win.queue-edit", super::Window::edit_queued as fn(&super::Window, u32)),
+            ("win.queue-move-up", super::Window::queue_move_up),
+            ("win.queue-move-down", super::Window::queue_move_down),
+            ("win.queue-remove", super::Window::queue_remove),
+        ] {
+            klass.install_action(name, Some(glib::VariantTy::UINT32), move |win, _, param| {
+                if let Some(pos) = param.and_then(|p| p.get::<u32>()) {
+                    f(win, pos);
+                }
+            });
+        }
+        // Epizoda (putanja): ukloni iz reda / postavi kao šablon posla u radu.
+        for (name, f) in [
+            ("win.queue-remove-episode", super::Window::queue_remove_episode as fn(&super::Window, &str)),
+            ("win.episode-template", super::Window::use_as_template),
+        ] {
+            klass.install_action(name, Some(glib::VariantTy::STRING), move |win, _, param| {
+                if let Some(path) = param.and_then(|p| p.get::<String>()) {
+                    f(win, &path);
+                }
+            });
+        }
         klass.install_action("win.about", None, |win, _, _| win.show_about());
         klass.install_action("win.system-check", None, |win, _, _| win.show_system_dialog());
         for (name, f) in [

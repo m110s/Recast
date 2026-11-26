@@ -150,3 +150,12 @@ button.system-status.error {
 row.recent-child {
   padding-left: 28px;
 }
+
+/* Queue: strelica koja širi spisak epizoda — bez „pritisnute“ pozadine kad je raširena. */
+button.expander-toggle:checked {
+  background-color: transparent;
+}
+
+button.expander-toggle:checked:hover {
+  background-color: alpha(currentColor, 0.07);
+}

@@ -3,11 +3,12 @@ mod dialogs;
 mod imp;
 mod info_tab;
 mod preview;
-mod queue_row;
+mod queue_tab;
 mod recent_popover;
 mod system_rows;
+mod work;
 
-use std::{collections::HashSet, path::PathBuf};
+use std::path::PathBuf;
 
 use adw::{prelude::*, subclass::prelude::*};
 use gtk::{gdk, gio, glib, glib::clone};
@@ -15,7 +16,7 @@ use gtk::{gdk, gio, glib, glib::clone};
 use crate::{
     config,
     media::{self, frames::FramePlan, scan},
-    queue::{ItemState, QueueItem},
+    queue::{ItemState, JobGroup, QueueItem},
     recent,
     sidebar::{self, AddMode},
     system::SystemInfo,
@@ -41,55 +42,13 @@ impl Window {
     fn setup(&self) {
         let imp = self.imp();
         self.restore_window_state();
-        let store = gio::ListStore::new::<QueueItem>();
+        let store = gio::ListStore::new::<JobGroup>();
         imp.queue
             .set(store.clone())
             .expect("setup se poziva jednom");
-
-        imp.queue_list.bind_model(
-            Some(&store),
-            clone!(
-                #[weak(rename_to = win)]
-                self,
-                #[upgrade_or_panic]
-                move |obj| {
-                    let item = obj.downcast_ref::<QueueItem>().expect("QueueItem");
-                    win.create_row(item).upcast()
-                }
-            ),
-        );
-
-        store.connect_items_changed(clone!(
-            #[weak(rename_to = win)]
-            self,
-            move |store, _, _, _| {
-                let empty = store.n_items() == 0;
-                win.action_set_enabled("win.clear-queue", !empty);
-                let n = store.n_items();
-                win.imp().queue_count.set_label(&if empty {
-                    String::new()
-                } else {
-                    format!("{n} video{}", if n == 1 { "" } else { "s" })
-                });
-                win.sync_browser_marks();
-            }
-        ));
-        self.action_set_enabled("win.clear-queue", false);
-        imp.queue_list.set_placeholder(Some(&placeholder_row(
-            "Ctrl+double-click a video or folder in Files to add it here",
-        )));
+        self.setup_queue_tab();
+        self.setup_job_bar();
         self.setup_files_tab();
-
-        imp.queue_list.connect_row_selected(clone!(
-            #[weak(rename_to = win)]
-            self,
-            move |_, row| {
-                let item = row
-                    .and_then(|r| win.queue().item(r.index() as u32))
-                    .and_downcast::<QueueItem>();
-                win.select_item(item);
-            }
-        ));
 
         // Prevlačenje fajlova i foldera bilo gde u prozor, uz isticanje zone.
         let target = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
@@ -192,7 +151,7 @@ impl Window {
 
     /// Explorer: oznaka ✓ na fajlovima koji su već u redu.
     fn sync_browser_marks(&self) {
-        let paths = self.queue().iter::<QueueItem>().filter_map(Result::ok).map(|i| i.path_buf()).collect();
+        let paths = self.queued_items().iter().map(|i| i.path_buf()).collect();
         if let Some(tab) = self.imp().files_tab.borrow().as_ref() {
             tab.browser.set_loaded(paths);
         }
@@ -296,10 +255,6 @@ impl Window {
         ));
     }
 
-    fn create_row(&self, item: &QueueItem) -> gtk::ListBoxRow {
-        queue_row::create(item)
-    }
-
     // ------------------------------------------------------------ dodavanje u red
 
     /// Prevlačenje, dijalozi, Recent, komandna linija: kao dvoklik u exploreru (posao u rad).
@@ -307,11 +262,11 @@ impl Window {
         self.add_paths_as(paths, AddMode::Work);
     }
 
-    /// Dodaje fajlove/foldere (skeniranje foldera ide van UI niti).
-    /// - `Work`: prvi dodat (ili već postojeći) fajl se otvara u centru, sidebar prelazi na Info.
-    /// - `Queue`: samo u red (brzi put, Ctrl + dvoklik); izbor i tab ostaju kakvi su.
-    ///
-    /// Do modela posla (korak 3 plana) oba režima pune isti red.
+    /// Dodaje fajlove/foldere (skeniranje foldera ide van UI niti). Fajlovi se grupišu
+    /// u poslove (`grouping::plan`: film ili sezona).
+    /// - `Work`: prvi posao ide u rad (centar + Info), ostali u red sa Auto podešavanjima.
+    ///   Fajl koji je već u redu vraća svoj posao u rad.
+    /// - `Queue`: sve u red (brzi put, Ctrl + dvoklik); posao u radu i tab ostaju.
     pub fn add_paths_as(&self, paths: Vec<PathBuf>, mode: AddMode) {
         self.add_paths_inner(paths, mode, true);
     }
@@ -346,38 +301,7 @@ impl Window {
                     win.toast("No video files found");
                     return;
                 }
-                let existing: HashSet<PathBuf> = win
-                    .queue()
-                    .iter::<QueueItem>()
-                    .filter_map(Result::ok)
-                    .map(|i| i.path_buf())
-                    .collect();
-                let first = files[0].clone();
-                let new: Vec<QueueItem> = files
-                    .into_iter()
-                    .filter(|p| !existing.contains(p))
-                    .map(|p| QueueItem::new(&p))
-                    .collect();
-
-                if !new.is_empty() {
-                    win.queue().extend_from_slice(&new);
-                    win.ensure_probing();
-                }
-                match mode {
-                    AddMode::Work => {
-                        if new.len() > 1 {
-                            win.toast(&format!("Added {} videos", new.len()));
-                        }
-                        // Prvi fajl (i kad je već bio u redu) ide u centar, Info tab ga opisuje.
-                        win.show_sidebar_tab("info");
-                        win.select_path(&first);
-                    }
-                    AddMode::Queue => match new.len() {
-                        0 => win.toast("Already in the queue"),
-                        1 => win.toast(&format!("Added to queue: {}", new[0].title())),
-                        n => win.toast(&format!("Added to queue: {n} videos")),
-                    },
-                }
+                win.add_files(files, mode);
             }
         ));
     }
@@ -430,24 +354,10 @@ impl Window {
         }
     }
 
-    fn clear_queue(&self) {
-        self.imp().queue_list.unselect_all();
-        self.queue().remove_all();
-        self.select_item(None);
-    }
-
-    /// Izaberi stavku reda po putanji (red u Queue tabu → centar + Info).
-    fn select_path(&self, path: &std::path::Path) {
-        let imp = self.imp();
-        let pos = self.queue().iter::<QueueItem>().position(|i| i.is_ok_and(|i| i.path_buf() == path));
-        if let Some(row) = pos.and_then(|p| imp.queue_list.row_at_index(p as i32)) {
-            imp.queue_list.select_row(Some(&row));
-        }
-    }
-
     // ------------------------------------------------------------ analiza (ffprobe)
 
-    /// Jedna petlja obrađuje sve stavke u stanju `Pending`, redom.
+    /// Jedna petlja obrađuje sve stavke u stanju `Pending`, redom: prvo posao u radu,
+    /// pa red.
     fn ensure_probing(&self) {
         if self.imp().probing.replace(true) {
             return;
@@ -457,11 +367,7 @@ impl Window {
             self,
             async move {
                 loop {
-                    let next = win
-                        .queue()
-                        .iter::<QueueItem>()
-                        .filter_map(Result::ok)
-                        .find(|i| i.state() == ItemState::Pending);
+                    let next = win.all_items().into_iter().find(|i| i.state() == ItemState::Pending);
                     let Some(item) = next else { break };
 
                     item.set_state(ItemState::Probing);
@@ -473,7 +379,7 @@ impl Window {
                             item.set_summary(info.summary());
                             item.set_info(Some(info));
                             item.set_state(ItemState::Ready);
-                            if win.is_selected(&item) {
+                            if win.is_shown(&item) {
                                 win.ensure_frames(&item);
                             }
                         }
@@ -487,7 +393,7 @@ impl Window {
                             item.set_state(ItemState::Error);
                         }
                     }
-                    win.refresh_if_selected(&item);
+                    win.item_updated(&item);
                 }
                 win.imp().probing.set(false);
             }
@@ -496,50 +402,33 @@ impl Window {
 
     // ------------------------------------------------------------ prikaz detalja
 
-    fn select_item(&self, item: Option<QueueItem>) {
-        let imp = self.imp();
-        imp.selected.replace(item.clone());
-        imp.preview.set_item(item.as_ref());
-        // Kartice posla postoje samo dok je posao otvoren (bez njega je centar DnD zona).
-        imp.view_switcher.set_visible(item.is_some());
-        imp.switcher_bar.set_visible(item.is_some());
-        match item {
-            Some(item) => {
-                imp.content_page.set_title(&item.title());
-                self.show_details(&item);
-                imp.content_stack.set_visible_child_name("item");
-                imp.split_view.set_show_content(true);
-                self.ensure_frames(&item);
-            }
-            None => {
-                imp.content_page.set_title("Recast");
-                imp.content_stack.set_visible_child_name("empty");
-                imp.info_stack.set_visible_child_name("empty");
-                self.clear_info();
-            }
-        }
-    }
-
-    fn is_selected(&self, item: &QueueItem) -> bool {
-        self.imp().selected.borrow().as_ref() == Some(item)
+    fn is_shown(&self, item: &QueueItem) -> bool {
+        self.imp().shown.borrow().as_ref() == Some(item)
     }
 
     fn refresh_if_selected(&self, item: &QueueItem) {
-        if self.is_selected(item) {
-            self.show_details(item);
+        if self.is_shown(item) {
+            self.fill_info();
             self.imp().preview.refresh();
         }
     }
 
-    fn show_details(&self, item: &QueueItem) {
-        self.fill_info(item);
-        self.imp().info_stack.set_visible_child_name("item");
-    }
-
     // ------------------------------------------------------------ kadrovi i crop
 
-    /// Vadi kadrove za izabranu stavku (lenjo — tek kad je izabrana), po 4 paralelno.
+    /// Vadi kadrove za prikazanu stavku (lenjo — tek kad je prikazana), po 4 paralelno.
     fn ensure_frames(&self, item: &QueueItem) {
+        glib::spawn_future_local(clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[strong]
+            item,
+            async move { win.extract_frames(&item).await }
+        ));
+    }
+
+    /// Kadrovi + crop jednog fajla (keš u ~/.cache/recast/frames/). Ne radi ništa ako
+    /// fajl još nije pročitan, ako je u toku ili je gotovo.
+    async fn extract_frames(&self, item: &QueueItem) {
         if item.state() != ItemState::Ready || item.frames_busy() {
             return;
         }
@@ -548,54 +437,47 @@ impl Window {
         }
         let Some(info) = item.info() else { return };
         item.set_frames_busy(true);
-        self.refresh_if_selected(item);
+        self.item_updated(item);
 
-        glib::spawn_future_local(clone!(
-            #[weak(rename_to = win)]
-            self,
-            #[strong]
-            item,
-            async move {
-                let zscale = win.system_info().await.zscale;
-                let Some(plan) = FramePlan::new(&info, zscale) else {
-                    item.set_frames_busy(false);
-                    return;
-                };
+        let zscale = self.system_info().await.zscale;
+        let Some(plan) = FramePlan::new(&info, zscale) else {
+            item.set_frames_busy(false);
+            self.item_updated(item);
+            return;
+        };
 
-                let p = plan.clone();
-                if let Ok(Some(cached)) = gio::spawn_blocking(move || p.load_cached()).await {
-                    win.finish_frames(&item, cached);
-                    return;
+        let p = plan.clone();
+        if let Ok(Some(cached)) = gio::spawn_blocking(move || p.load_cached()).await {
+            self.finish_frames(item, cached);
+            return;
+        }
+
+        let mut analysis = plan.empty_analysis();
+        let indices: Vec<usize> = (0..plan.times.len()).collect();
+        for batch in indices.chunks(4) {
+            let handles: Vec<_> = batch
+                .iter()
+                .map(|&i| {
+                    let p = plan.clone();
+                    gio::spawn_blocking(move || p.extract(i))
+                })
+                .collect();
+            for h in handles {
+                match h.await {
+                    Ok(Ok(sample)) => analysis.samples.push(sample),
+                    Ok(Err(e)) => analysis.errors.push(e),
+                    Err(_) => analysis.errors.push("ffmpeg thread was interrupted".into()),
                 }
-
-                let mut analysis = plan.empty_analysis();
-                let indices: Vec<usize> = (0..plan.times.len()).collect();
-                for batch in indices.chunks(4) {
-                    let handles: Vec<_> = batch
-                        .iter()
-                        .map(|&i| {
-                            let p = plan.clone();
-                            gio::spawn_blocking(move || p.extract(i))
-                        })
-                        .collect();
-                    for h in handles {
-                        match h.await {
-                            Ok(Ok(sample)) => analysis.samples.push(sample),
-                            Ok(Err(e)) => analysis.errors.push(e),
-                            Err(_) => analysis.errors.push("ffmpeg thread was interrupted".into()),
-                        }
-                    }
-                    item.set_frames(Some(analysis.clone()));
-                    win.refresh_if_selected(&item);
-                }
-
-                if analysis.errors.is_empty() {
-                    let (p, a) = (plan.clone(), analysis.clone());
-                    let _ = gio::spawn_blocking(move || p.save(&a)).await;
-                }
-                win.finish_frames(&item, analysis);
             }
-        ));
+            item.set_frames(Some(analysis.clone()));
+            self.refresh_if_selected(item);
+        }
+
+        if analysis.errors.is_empty() {
+            let (p, a) = (plan.clone(), analysis.clone());
+            let _ = gio::spawn_blocking(move || p.save(&a)).await;
+        }
+        self.finish_frames(item, analysis);
     }
 
     fn finish_frames(&self, item: &QueueItem, analysis: media::frames::FrameAnalysis) {
@@ -611,7 +493,7 @@ impl Window {
         item.set_frames(Some(analysis));
         item.set_frames_busy(false);
         item.set_crop(crop);
-        self.refresh_if_selected(item);
+        self.item_updated(item);
     }
 
     // ------------------------------------------------------------ ostalo

@@ -31,8 +31,9 @@ fn main() -> glib::ExitCode {
         app.add_action_entries([quit]);
         app.set_accels_for_action("app.quit", &["<Control>q"]);
         app.set_accels_for_action("window.close", &["<Control>w"]);
-        app.set_accels_for_action("win.add-files", &["<Control>o"]);
-        app.set_accels_for_action("win.add-folder", &["<Control><Shift>o"]);
+        // Kao u Flacsmith-u: Ctrl+O = folderi, Ctrl+Shift+O = fajlovi.
+        app.set_accels_for_action("win.add-folder", &["<Control>o"]);
+        app.set_accels_for_action("win.add-files", &["<Control><Shift>o"]);
         app.set_accels_for_action("win.clear-queue", &["<Control><Shift>Delete"]);
         app.set_accels_for_action("win.system-check", &["<Control>i"]);
         app.set_accels_for_action("win.recent", &["<Control><Shift>r"]);

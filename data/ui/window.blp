@@ -48,9 +48,8 @@ template $RecastWindow: Adw.ApplicationWindow {
             }
           }
 
-          // Tri taba kao u mkv-processor-u (Files / Info / Queue). Kartice u tabovima prate
-          // Torrenter raspored: naslov sekcije IZNAD kartice, kartica je Frame „view card“,
-          // sekcije deli blaga linija.
+          // Tri taba kao u mkv-processor-u (Files / Info / Queue). Kartice u tabovima su u
+          // Flacsmith stilu: Frame „view card“, zaglavlje U kartici, linija ispod.
           content: Box {
             orientation: vertical;
 
@@ -76,7 +75,6 @@ template $RecastWindow: Adw.ApplicationWindow {
                 name: "files";
                 title: _("Files");
                 icon-name: "folder-symbolic";
-
                 // Explorer + Bookmarks se prave u kodu (src/sidebar/).
                 child: Box files_box {
                   orientation: vertical;
@@ -125,79 +123,113 @@ template $RecastWindow: Adw.ApplicationWindow {
                 };
               }
 
-              Adw.ViewStackPage {
+              Adw.ViewStackPage queue_page {
                 name: "queue";
                 title: _("Queue");
                 icon-name: "view-dual-symbolic";
+                // Kartica sa zaglavljem u kartici — isti stil kao Files tab (Flacsmith);
+                // ispod nje Clear All / Start Queue (jednake širine).
+                child: Box {
+                  orientation: vertical;
 
-                // Kartica sa zaglavljem u kartici — isti stil kao Files tab (Flacsmith).
-                child: Frame queue_card {
-                  vexpand: true;
-                  margin-top: 6;
-                  margin-bottom: 12;
-                  margin-start: 12;
-                  margin-end: 12;
+                  Frame queue_card {
+                    vexpand: true;
+                    margin-top: 6;
+                    margin-bottom: 6;
+                    margin-start: 12;
+                    margin-end: 12;
 
-                  styles [
-                    "view",
-                    "card",
-                    "queue-card",
-                  ]
+                    styles [
+                      "view",
+                      "card",
+                      "queue-card",
+                    ]
 
-                  child: Box {
-                    orientation: vertical;
+                    child: Box {
+                      orientation: vertical;
 
-                    Box {
-                      spacing: 8;
-                      margin-top: 6;
-                      margin-bottom: 6;
-                      margin-start: 10;
-                      margin-end: 8;
-                      height-request: 34;
+                      Box {
+                        spacing: 8;
+                        margin-top: 6;
+                        margin-bottom: 6;
+                        margin-start: 10;
+                        margin-end: 8;
+                        height-request: 34;
 
-                      Image {
-                        icon-name: "view-dual-symbolic";
+                        Image {
+                          icon-name: "view-dual-symbolic";
 
-                        styles [
-                          "accent",
-                        ]
+                          styles [
+                            "accent",
+                          ]
+                        }
+
+                        Label {
+                          label: _("Queue");
+                          xalign: 0;
+                          hexpand: true;
+
+                          styles [
+                            "heading",
+                          ]
+                        }
+
+                        Label queue_count {
+                          styles [
+                            "caption",
+                            "dim-label",
+                            "numeric",
+                          ]
+                        }
                       }
 
-                      Label {
-                        label: _("Queue");
-                        xalign: 0;
-                        hexpand: true;
+                      Separator {}
 
-                        styles [
-                          "heading",
-                        ]
-                      }
+                      ScrolledWindow {
+                        hscrollbar-policy: never;
+                        vexpand: true;
 
-                      Label queue_count {
-                        styles [
-                          "caption",
-                          "dim-label",
-                          "numeric",
-                        ]
+                        child: ListBox queue_list {
+                          selection-mode: single;
+                          // Dvoklik / Enter vraća posao u rad; jedan klik samo bira.
+                          activate-on-single-click: false;
+
+                          styles [
+                            "navigation-sidebar",
+                            "card-list",
+                          ]
+                        };
                       }
+                    };
+                  }
+
+                  Box {
+                    homogeneous: true;
+                    spacing: 6;
+                    margin-bottom: 12;
+                    margin-start: 12;
+                    margin-end: 12;
+
+                    Button queue_clear {
+                      label: _("Clear All");
+                      action-name: "win.clear-queue";
+                      tooltip-text: _("Remove every job from the queue (Ctrl+Shift+Delete)");
+
+                      styles [
+                        "destructive-action",
+                      ]
                     }
 
-                    Separator {}
+                    Button queue_start {
+                      label: _("Start Queue");
+                      action-name: "win.start-queue";
+                      tooltip-text: _("Encoding is not implemented yet");
 
-                    ScrolledWindow {
-                      hscrollbar-policy: never;
-                      vexpand: true;
-
-                      child: ListBox queue_list {
-                        selection-mode: single;
-
-                        styles [
-                          "navigation-sidebar",
-                          "card-list",
-                        ]
-                      };
+                      styles [
+                        "suggested-action",
+                      ]
                     }
-                  };
+                  }
                 };
               }
             }
@@ -213,6 +245,7 @@ template $RecastWindow: Adw.ApplicationWindow {
           [top]
           Adw.HeaderBar {
             // Recent ▾ (kao u mkv-processor-u): pretraga, lista, Clear; desni klik na red.
+
             [start]
             MenuButton recent_button {
               label: _("Recent");
@@ -264,6 +297,7 @@ template $RecastWindow: Adw.ApplicationWindow {
             }
 
             // Stanje sistema (kao „FFmpeg“ oznaka u mkv-processor-u); klik = System Check.
+
             [end]
             Button system_button {
               action-name: "win.system-check";
@@ -381,7 +415,7 @@ template $RecastWindow: Adw.ApplicationWindow {
                           }
 
                           Label {
-                            label: _("Ctrl+Shift+O adds folders");
+                            label: _("Ctrl+O adds folders");
                             xalign: 0.5;
 
                             styles [
@@ -402,7 +436,7 @@ template $RecastWindow: Adw.ApplicationWindow {
                           }
 
                           Label {
-                            label: _("Ctrl+O adds files");
+                            label: _("Ctrl+Shift+O adds files");
                             xalign: 0.5;
 
                             styles [
@@ -420,14 +454,65 @@ template $RecastWindow: Adw.ApplicationWindow {
 
             StackPage {
               name: "item";
+              // Kartice posla + traka posla na dnu: stanje analize, Remove / Add to Queue.
+              child: Box {
+                orientation: vertical;
 
-              child: Adw.ViewStack view_stack {
-                Adw.ViewStackPage {
-                  name: "overview";
-                  title: _("Overview");
-                  icon-name: "image-x-generic-symbolic";
+                Adw.ViewStack view_stack {
+                  vexpand: true;
 
-                  child: $RecastPreview preview {};
+                  Adw.ViewStackPage {
+                    name: "overview";
+                    title: _("Overview");
+                    icon-name: "image-x-generic-symbolic";
+
+                    child: $RecastPreview preview {};
+                  }
+                }
+
+                Separator {}
+
+                Box {
+                  orientation: vertical;
+                  spacing: 8;
+                  margin-top: 8;
+                  margin-bottom: 10;
+                  margin-start: 12;
+                  margin-end: 12;
+
+                  Label job_status {
+                    wrap: true;
+                    width-chars: 20;
+                    justify: center;
+
+                    styles [
+                      "dim-label",
+                      "caption",
+                    ]
+                  }
+
+                  Box {
+                    halign: center;
+                    homogeneous: true;
+                    spacing: 12;
+
+                    Button job_remove {
+                      label: _("Remove");
+                      action-name: "win.job-remove";
+                      width-request: 170;
+                    }
+
+                    Button job_queue {
+                      label: _("Add to Queue");
+                      action-name: "win.job-add-to-queue";
+                      tooltip-text: _("Freeze these settings and add the job to the queue (Ctrl+Enter)");
+                      width-request: 170;
+
+                      styles [
+                        "suggested-action",
+                      ]
+                    }
+                  }
                 }
               };
             }

@@ -50,8 +50,9 @@ impl Window {
         section(
             "General",
             &[
-                ("Add Files", "<Control>o"),
-                ("Add Folders", "<Control><Shift>o"),
+                ("Add Folders", "<Control>o"),
+                ("Add Files", "<Control><Shift>o"),
+                ("Add Job to Queue", "<Control>Return"),
                 ("Clear Queue", "<Control><Shift>Delete"),
                 ("Recent", "<Control><Shift>r"),
                 ("System Check", "<Control>i"),
@@ -63,7 +64,13 @@ impl Window {
         );
         section(
             "Sidebar",
-            &[("Files", "<Alt>1"), ("Info", "<Alt>2"), ("Queue", "<Alt>3")],
+            &[
+                ("Files", "<Alt>1"),
+                ("Info", "<Alt>2"),
+                ("Queue", "<Alt>3"),
+                ("Remove Job from Queue", "Delete"),
+                ("Return Job to Work", "Return"),
+            ],
         );
         // Prečice explorera (src/sidebar/file_browser.rs, setup_shortcuts) — važe kad je fokus u listi.
         section(

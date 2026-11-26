@@ -68,24 +68,7 @@ pub fn fold(s: &str) -> String {
 
 /// Oznaka epizode u imenu: „S01E02“, „s1e2“, „S01.E02“ (bez obzira na velika slova).
 pub fn has_episode_tag(name: &str) -> bool {
-    let b = name.as_bytes();
-    let digits = |mut i: usize| {
-        let start = i;
-        while i < b.len() && b[i].is_ascii_digit() {
-            i += 1;
-        }
-        (i > start && i - start <= 3).then_some(i)
-    };
-    (0..b.len()).any(|i| {
-        if !b[i].eq_ignore_ascii_case(&b's') || (i > 0 && b[i - 1].is_ascii_alphanumeric()) {
-            return false;
-        }
-        let Some(mut j) = digits(i + 1) else { return false };
-        if j < b.len() && (b[j] == b'.' || b[j] == b'_' || b[j] == b' ') {
-            j += 1;
-        }
-        j < b.len() && b[j].eq_ignore_ascii_case(&b'e') && digits(j + 1).is_some()
-    })
+    scan::episode_tag(name).is_some()
 }
 
 /// Folder sezone: direktno sadrži bar jedan video sa oznakom epizode (SxxEyy).

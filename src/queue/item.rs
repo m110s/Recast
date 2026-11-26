@@ -1,4 +1,5 @@
-//! Jedna stavka u redu (film ili epizoda) kao GObject, da bi se vezivala za UI.
+//! Jedan posao: jedan fajl (film ili epizoda) kao GObject, da bi se vezivao za UI.
+//! Epizode iste sezone pripadaju jednoj `JobGroup` (slaba referenca nazad).
 
 use std::{
     cell::{Cell, RefCell},
@@ -7,6 +8,7 @@ use std::{
 
 use gtk::{glib, prelude::*, subclass::prelude::*};
 
+use super::JobGroup;
 use crate::media::{MediaInfo, frames::FrameAnalysis};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, glib::Enum)]
@@ -47,6 +49,13 @@ mod imp {
         /// Kratak opis crop rezultata (prazno dok analiza kadrova ne završi).
         #[property(get, set)]
         pub crop: RefCell<String>,
+        /// Red u listi epizoda: „42:13 · 8.25 GB · crop 3840×1600“.
+        #[property(get, set)]
+        pub note: RefCell<String>,
+        /// Odstupanje od šablon-epizode (⚠ + objašnjenje u tooltipu); prazno = nema.
+        #[property(get, set)]
+        pub deviation: RefCell<String>,
+        pub group: glib::WeakRef<super::super::JobGroup>,
         pub path: RefCell<PathBuf>,
         pub info: RefCell<Option<MediaInfo>>,
         pub frames: RefCell<Option<FrameAnalysis>>,
@@ -80,6 +89,21 @@ impl QueueItem {
 
     pub fn path_buf(&self) -> PathBuf {
         self.imp().path.borrow().clone()
+    }
+
+    pub fn group(&self) -> Option<JobGroup> {
+        self.imp().group.upgrade()
+    }
+
+    pub fn set_group(&self, group: Option<&JobGroup>) {
+        self.imp().group.set(group);
+    }
+
+    /// „S01E02“ iz imena fajla (prazno za film).
+    pub fn episode_label(&self) -> String {
+        crate::media::scan::episode_tag(&self.title())
+            .map(|(s, e)| format!("S{s:02}E{e:02}"))
+            .unwrap_or_default()
     }
 
     pub fn info(&self) -> Option<MediaInfo> {
