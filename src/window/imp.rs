@@ -20,13 +20,7 @@ pub struct Window {
     #[template_child]
     pub info_stack: TemplateChild<gtk::Stack>,
     #[template_child]
-    pub info_heading: TemplateChild<gtk::Box>,
-    #[template_child]
-    pub info_title: TemplateChild<gtk::Label>,
-    #[template_child]
-    pub info_state: TemplateChild<gtk::Label>,
-    #[template_child]
-    pub info_grid: TemplateChild<gtk::Grid>,
+    pub info_content: TemplateChild<gtk::Box>,
     #[template_child]
     pub queue_list: TemplateChild<gtk::ListBox>,
     #[template_child]
@@ -36,17 +30,23 @@ pub struct Window {
     #[template_child]
     pub preview: TemplateChild<Preview>,
     #[template_child]
-    pub details_bin: TemplateChild<adw::Bin>,
-    #[template_child]
     pub view_switcher: TemplateChild<adw::ViewSwitcher>,
     #[template_child]
     pub switcher_bar: TemplateChild<adw::ViewSwitcherBar>,
+    #[template_child]
+    pub recent_button: TemplateChild<gtk::MenuButton>,
+    #[template_child]
+    pub recent_popover: TemplateChild<gtk::Popover>,
+    #[template_child]
+    pub recent_search: TemplateChild<gtk::SearchEntry>,
     #[template_child]
     pub recent_list: TemplateChild<gtk::ListBox>,
     #[template_child]
     pub recent_clear: TemplateChild<gtk::Button>,
     #[template_child]
-    pub system_list: TemplateChild<gtk::ListBox>,
+    pub system_button: TemplateChild<gtk::Button>,
+    #[template_child]
+    pub system_icon: TemplateChild<gtk::Image>,
     #[template_child]
     pub system_summary: TemplateChild<gtk::Label>,
     #[template_child]
@@ -65,6 +65,12 @@ pub struct Window {
     pub system: OnceCell<SystemInfo>,
     /// Files tab (explorer + Bookmarks); drži ih žive.
     pub files_tab: RefCell<Option<FilesTab>>,
+    /// Info tab je izgrađen za ovo stanje (putanja|stanje|crop|…) — vidi `fill_info`.
+    pub info_key: RefCell<String>,
+    /// „ffprobe Details“ u Info tabu je otvoren (pamti se dok aplikacija radi).
+    pub info_details_open: Cell<bool>,
+    /// Stavke Recent popover-a koje se trenutno prikazuju (indeks reda → putanja; None = ne postoji).
+    pub recent_rows: RefCell<Vec<Option<std::path::PathBuf>>>,
 }
 
 #[glib::object_subclass]
@@ -102,6 +108,7 @@ impl ObjectSubclass for Window {
                 win.show_sidebar_tab(&name);
             }
         });
+        klass.install_action("win.recent", None, |win, _, _| win.imp().recent_button.popup());
         klass.install_action("win.preferences", None, |win, _, _| win.show_preferences());
         klass.install_action("win.shortcuts", None, |win, _, _| win.show_shortcuts());
     }

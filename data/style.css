@@ -51,20 +51,6 @@ button.pill {
   box-shadow: 0 2px 12px alpha(black, 0.22);
 }
 
-/* Sidebar (kao Torrenter): naslov sekcije iznad kartice, poravnat sa ivicom kartice.
- * Ista visina zaglavlja sa i bez dugmeta, da sekcije stoje u ritmu. */
-.sidebar-heading {
-  min-height: 28px;
-  margin: 0 2px;
-}
-
-/* Kartice: Frame „view card“ (1 px ivica + senka, kao explorer u Flacsmith-u). */
-
-/* Blaga linija između sekcija. */
-separator.sidebar-separator {
-  opacity: 0.5;
-}
-
 /* Malo „Clear“ dugme u zaglavlju; crveno na hover (briše listu). */
 button.clear-button {
   min-height: 24px;
@@ -85,11 +71,6 @@ button.clear-button:active {
 /* Preferences > Appearance: Light/Auto/Dark, ista mera kao u Flacsmith-u (34 px toggle). */
 toggle-group.theme-toggle-group > toggle {
   min-height: 34px;
-}
-
-/* Lista nema svoju pozadinu — pozadina je kartica (uglovi ostaju zaobljeni). */
-.sidebar-card list {
-  background: transparent;
 }
 
 /* Tabovi sidebara (Files / Info / Queue): AdwInlineViewSwitcher pune širine,
@@ -120,8 +101,47 @@ listview.file-browser > row:selected:focus-visible {
   color: @accent_color;
 }
 
+/* Liste u karticama sidebara (Queue, Audio, Subtitles u Info tabu): pozadina je kartica. */
+list.card-list {
+  background: transparent;
+}
+
 /* Dok se prevlači preko popunjenog reda, ističe se kartica reda. */
-.sidebar-card.drop-active {
+.queue-card.drop-active {
   border-color: @accent_bg_color;
   box-shadow: 0 0 0 1px @accent_bg_color;
+}
+
+/* Zaglavlje kartice koje je dugme (Info › ffprobe Details): bez sopstvenog okvira i
+ * zaobljenja, pokriva celu širinu kartice. */
+button.card-header-button {
+  padding: 0;
+  border-radius: 0;
+}
+
+/* Stanje sistema u headeru sadržaja (kao „FFmpeg“ oznaka u mkv-processor-u):
+ * pravougaono, tanka ivica i blaga pozadina u boji stanja. */
+button.system-status {
+  min-height: 26px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid alpha(currentColor, 0.25);
+  background-color: alpha(currentColor, 0.08);
+  font-weight: 500;
+}
+
+button.system-status:hover {
+  background-color: alpha(currentColor, 0.16);
+}
+
+button.system-status.success {
+  color: @success_color;
+}
+
+button.system-status.warning {
+  color: @warning_color;
+}
+
+button.system-status.error {
+  color: @error_color;
 }

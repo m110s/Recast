@@ -1,8 +1,10 @@
 mod details;
 mod dialogs;
 mod imp;
+mod info_tab;
 mod preview;
 mod queue_row;
+mod recent_popover;
 mod system_rows;
 
 use std::{collections::HashSet, path::PathBuf};
@@ -14,7 +16,7 @@ use crate::{
     config,
     media::{self, frames::FramePlan, scan},
     queue::{ItemState, QueueItem},
-    recent::{self, RecentEntry},
+    recent,
     sidebar::{self, AddMode},
     system::SystemInfo,
     window_state::{self, WindowState},
@@ -78,22 +80,6 @@ impl Window {
         )));
         self.setup_files_tab();
 
-        // Info tab: tooltip naslova = puno ime + folder izabranog posla.
-        imp.info_heading.set_has_tooltip(true);
-        imp.info_heading.connect_query_tooltip(clone!(
-            #[weak(rename_to = win)]
-            self,
-            #[upgrade_or]
-            false,
-            move |_, _, _, _, tooltip| {
-                let Some(item) = win.imp().selected.borrow().clone() else { return false };
-                let path = item.path_buf();
-                let parent = path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-                name_path_tooltip(tooltip, &item.title(), &parent);
-                true
-            }
-        ));
-
         imp.queue_list.connect_row_selected(clone!(
             #[weak(rename_to = win)]
             self,
@@ -139,16 +125,8 @@ impl Window {
         ));
         self.add_controller(target);
 
-        // Početni ekran: nedavno otvoreno + provera sistema.
-        self.fill_recent(&recent::load());
-        imp.recent_clear.connect_clicked(clone!(
-            #[weak(rename_to = win)]
-            self,
-            move |_| {
-                recent::clear();
-                win.fill_recent(&[]);
-            }
-        ));
+        // Header sadržaja: Recent ▾ + stanje sistema.
+        self.setup_recent();
         glib::spawn_future_local(clone!(
             #[weak(rename_to = win)]
             self,
@@ -239,118 +217,6 @@ impl Window {
         self.imp().system.get().cloned().unwrap_or(info)
     }
 
-    fn fill_recent(&self, entries: &[RecentEntry]) {
-        let imp = self.imp();
-        // Meni (PopoverMenu) je dete reda; skida se pre uklanjanja reda (akcija iz menija
-        // može da osveži listu dok je meni još zakačen).
-        let mut row = imp.recent_list.first_child();
-        while let Some(r) = row {
-            let mut child = r.first_child();
-            while let Some(c) = child {
-                child = c.next_sibling();
-                if c.is::<gtk::PopoverMenu>() {
-                    c.unparent();
-                }
-            }
-            row = r.next_sibling();
-        }
-        imp.recent_list.remove_all();
-        imp.recent_clear.set_visible(!entries.is_empty());
-        if entries.is_empty() {
-            imp.recent_list.append(&placeholder_row("Opened files and folders will show up here"));
-        }
-        for e in entries {
-            // Ime u jednom redu (elipsa na kraju); puno ime i putanja su u tooltipu.
-            // use-markup se isključuje PRE teksta (builder ne garantuje redosled — `&` u imenu
-            // je davao „Failed to set text from markup“).
-            let row = adw::ActionRow::builder().use_markup(false).activatable(true).title_lines(1).subtitle_lines(1).build();
-            row.set_title(&e.name());
-            row.set_subtitle(&e.subtitle());
-            let icon = gtk::Image::from_icon_name(if e.folder { "folder-symbolic" } else { "video-x-generic-symbolic" });
-            icon.add_css_class("accent");
-            row.add_prefix(&icon);
-            row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-            let parent = e.path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-            set_name_path_tooltip(row.upcast_ref(), &e.name(), &parent);
-            self.attach_recent_menu(&row, &e.path);
-            let path = e.path.clone();
-            row.connect_activated(clone!(
-                #[weak(rename_to = win)]
-                self,
-                move |_| {
-                    if recent::exists(&path) {
-                        win.add_paths(vec![path.clone()]);
-                    } else {
-                        win.toast("This file or folder no longer exists");
-                    }
-                }
-            ));
-            imp.recent_list.append(&row);
-        }
-    }
-
-    /// Desni klik (i Menu / Shift+F10) na stavku u Recent: Remove from Recent,
-    /// Open Containing Folder, Copy Path.
-    fn attach_recent_menu(&self, row: &adw::ActionRow, path: &std::path::Path) {
-        let target = path.to_string_lossy().to_variant();
-        let menu = gio::Menu::new();
-        let item = |label: &str, action: &str| {
-            let i = gio::MenuItem::new(Some(label), None);
-            i.set_action_and_target_value(Some(action), Some(&target));
-            i
-        };
-        let open = gio::Menu::new();
-        open.append_item(&item("Open Containing Folder", "win.recent-reveal"));
-        open.append_item(&item("Copy Path", "win.recent-copy"));
-        menu.append_section(None, &open);
-        let remove = gio::Menu::new();
-        remove.append_item(&item("Remove from Recent", "win.recent-remove"));
-        menu.append_section(None, &remove);
-
-        let show = move |row: &adw::ActionRow, x: f64, y: f64| {
-            let popover = gtk::PopoverMenu::from_model(Some(&menu));
-            popover.set_parent(row);
-            popover.set_has_arrow(false);
-            popover.set_halign(gtk::Align::Start);
-            popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-            popover.connect_closed(|p| {
-                // Unparent tek posle zatvaranja (akcija iz menija se još izvršava).
-                let p = p.clone();
-                glib::idle_add_local_once(move || {
-                    if p.parent().is_some() {
-                        p.unparent();
-                    }
-                });
-            });
-            // popup u idle-u: odmah posle pravljenja stavke još nemaju stil menija (vidi Flacsmith).
-            glib::idle_add_local_once(move || popover.popup());
-        };
-
-        let click = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
-        let show_click = show.clone();
-        click.connect_pressed(clone!(
-            #[weak]
-            row,
-            move |g, _, x, y| {
-                g.set_state(gtk::EventSequenceState::Claimed);
-                show_click(&row, x, y);
-            }
-        ));
-        row.add_controller(click);
-
-        let keys = gtk::ShortcutController::new();
-        keys.add_shortcut(gtk::Shortcut::new(
-            gtk::ShortcutTrigger::parse_string("Menu|<Shift>F10"),
-            Some(gtk::CallbackAction::new(move |w, _| {
-                if let Some(row) = w.downcast_ref::<adw::ActionRow>() {
-                    show(row, 24.0, row.height() as f64 / 2.0);
-                }
-                glib::Propagation::Stop
-            })),
-        ));
-        row.add_controller(keys);
-    }
-
     fn recent_reveal(&self, path: &str) {
         let file = gio::File::for_path(path);
         if !file.query_exists(gio::Cancellable::NONE) {
@@ -379,22 +245,26 @@ impl Window {
     }
 
     fn recent_remove(&self, path: &str) {
-        let list = recent::remove(std::path::Path::new(path));
-        self.fill_recent(&list);
+        recent::remove(std::path::Path::new(path));
+        self.refresh_recent();
     }
 
+    /// Dugme stanja u headeru sadržaja: ✓ „System“ / ⚠ „1 warning“ / ✗ „2 missing“.
     fn fill_system(&self, info: &SystemInfo) {
         let imp = self.imp();
-        imp.system_list.remove_all();
-        for w in system_rows::build(info) {
-            imp.system_list.append(&w);
-        }
         let (text, class) = system_rows::summary(info);
-        imp.system_summary.set_label(&text);
+        let (icon, label) = match class {
+            "success" => ("emblem-ok-symbolic", "System".to_string()),
+            "warning" => ("dialog-warning-symbolic", text),
+            _ => ("dialog-error-symbolic", text),
+        };
+        imp.system_icon.set_icon_name(Some(icon));
+        imp.system_summary.set_label(&label);
         for c in ["success", "warning", "error"] {
-            imp.system_summary.remove_css_class(c);
+            imp.system_button.remove_css_class(c);
         }
-        imp.system_summary.add_css_class(class);
+        imp.system_button.add_css_class(class);
+        imp.system_button.set_tooltip_text(Some(&format!("{} — System Check (Ctrl+I)", system_rows::tooltip(info))));
     }
 
     fn show_system_dialog(&self) {
@@ -451,7 +321,7 @@ impl Window {
             self,
             async move {
                 // Skeniranje i upis u „Recent“ (broj video fajlova po putanji) van UI niti.
-                let (files, recent) = gio::spawn_blocking(move || {
+                let files = gio::spawn_blocking(move || {
                     let mut files = Vec::new();
                     let mut counts = Vec::new();
                     for p in paths {
@@ -460,11 +330,11 @@ impl Window {
                         counts.push((p, found.len(), size));
                         files.extend(found);
                     }
-                    (files, recent::record(&counts))
+                    recent::record(&counts);
+                    files
                 })
                 .await
                 .unwrap_or_default();
-                win.fill_recent(&recent);
                 if files.is_empty() {
                     win.toast("No video files found");
                     return;
@@ -638,6 +508,7 @@ impl Window {
                 imp.content_page.set_title("Recast");
                 imp.content_stack.set_visible_child_name("empty");
                 imp.info_stack.set_visible_child_name("empty");
+                self.clear_info();
             }
         }
     }
@@ -654,16 +525,8 @@ impl Window {
     }
 
     fn show_details(&self, item: &QueueItem) {
-        let imp = self.imp();
-        let page = details::build_page(item);
-        imp.details_bin.set_child(Some(&page));
-
-        // Info tab: ime (elipsa; tooltip puno ime + folder — `setup_info_tooltip`),
-        // stanje i statistika izvora.
-        imp.info_title.set_label(&item.title());
-        imp.info_state.set_label(item.state().label());
-        queue_row::fill_stats(&imp.info_grid, item);
-        imp.info_stack.set_visible_child_name("item");
+        self.fill_info(item);
+        self.imp().info_stack.set_visible_child_name("item");
     }
 
     // ------------------------------------------------------------ kadrovi i crop

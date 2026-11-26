@@ -53,6 +53,7 @@ impl Window {
                 ("Add Files", "<Control>o"),
                 ("Add Folders", "<Control><Shift>o"),
                 ("Clear Queue", "<Control><Shift>Delete"),
+                ("Recent", "<Control><Shift>r"),
                 ("System Check", "<Control>i"),
                 ("Preferences", "<Control>comma"),
                 ("Keyboard Shortcuts", "<Control>question"),

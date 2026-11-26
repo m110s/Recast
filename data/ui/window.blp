@@ -91,176 +91,34 @@ template $RecastWindow: Adw.ApplicationWindow {
                 child: Stack info_stack {
                   transition-type: crossfade;
 
-                  // Bez izabranog posla: Recent + System (privremeno, do Recent ▾ i
-                  // dugmeta stanja u headeru sadržaja — korak 2).
                   StackPage {
                     name: "empty";
 
-                    child: ScrolledWindow {
-                      hscrollbar-policy: never;
+                    child: Adw.StatusPage {
+                      icon-name: "document-properties-symbolic";
+                      title: _("No Video Open");
+                      description: _("Double-click a video in Files or drop it on the window");
 
-                      child: Box {
-                        orientation: vertical;
-                        spacing: 18;
-                        margin-bottom: 12;
-                        margin-start: 12;
-                        margin-end: 12;
-
-                        Box {
-                          orientation: vertical;
-                          spacing: 8;
-
-                          Box {
-                            styles [
-                              "sidebar-heading",
-                            ]
-
-                            Label {
-                              label: _("Recent");
-                              xalign: 0;
-                              hexpand: true;
-
-                              styles [
-                                "heading",
-                              ]
-                            }
-
-                            Button recent_clear {
-                              label: _("Clear");
-                              tooltip-text: _("Clear Recent");
-                              valign: center;
-
-                              styles [
-                                "flat",
-                                "clear-button",
-                              ]
-                            }
-                          }
-
-                          Frame {
-                            overflow: hidden;
-
-                            styles [
-                              "view",
-                              "card",
-                              "sidebar-card",
-                            ]
-
-                            child: ListBox recent_list {
-                              selection-mode: none;
-                              show-separators: true;
-                            };
-                          }
-                        }
-
-                        Separator {
-                          styles [
-                            "sidebar-separator",
-                          ]
-                        }
-
-                        Box {
-                          orientation: vertical;
-                          spacing: 8;
-
-                          Box {
-                            styles [
-                              "sidebar-heading",
-                            ]
-
-                            tooltip-text: _("What this machine's FFmpeg can do");
-
-                            Label {
-                              label: _("System");
-                              xalign: 0;
-                              hexpand: true;
-
-                              styles [
-                                "heading",
-                              ]
-                            }
-
-                            Label system_summary {
-                              styles [
-                                "caption",
-                              ]
-                            }
-                          }
-
-                          Frame {
-                            overflow: hidden;
-
-                            styles [
-                              "view",
-                              "card",
-                              "sidebar-card",
-                            ]
-
-                            child: ListBox system_list {
-                              selection-mode: none;
-                              show-separators: true;
-                            };
-                          }
-                        }
-                      };
+                      styles [
+                        "compact",
+                      ]
                     };
                   }
 
-                  // Izabran posao: činjenice o izvoru (sadašnja statistika; ulepšava se u koraku 2).
+                  // Izabran posao: činjenice o izvoru (src/window/info_tab.rs).
                   StackPage {
                     name: "item";
 
                     child: ScrolledWindow {
                       hscrollbar-policy: never;
 
-                      child: Box {
+                      child: Box info_content {
                         orientation: vertical;
-                        spacing: 8;
+                        spacing: 12;
+                        margin-top: 6;
                         margin-bottom: 12;
                         margin-start: 12;
                         margin-end: 12;
-
-                        Box info_heading {
-                          styles [
-                            "sidebar-heading",
-                          ]
-
-                          Label info_title {
-                            xalign: 0;
-                            hexpand: true;
-                            ellipsize: end;
-
-                            styles [
-                              "heading",
-                            ]
-                          }
-
-                          Label info_state {
-                            styles [
-                              "caption",
-                              "dim-label",
-                            ]
-                          }
-                        }
-
-                        Frame {
-                          overflow: hidden;
-
-                          styles [
-                            "view",
-                            "card",
-                            "sidebar-card",
-                          ]
-
-                          child: Grid info_grid {
-                            column-spacing: 12;
-                            row-spacing: 4;
-                            margin-top: 12;
-                            margin-bottom: 12;
-                            margin-start: 12;
-                            margin-end: 12;
-                          };
-                        }
                       };
                     };
                   }
@@ -272,59 +130,74 @@ template $RecastWindow: Adw.ApplicationWindow {
                 title: _("Queue");
                 icon-name: "view-dual-symbolic";
 
-                child: Box {
-                  orientation: vertical;
-                  spacing: 8;
+                // Kartica sa zaglavljem u kartici — isti stil kao Files tab (Flacsmith).
+                child: Frame queue_card {
+                  vexpand: true;
+                  margin-top: 6;
                   margin-bottom: 12;
                   margin-start: 12;
                   margin-end: 12;
 
-                  Box {
-                    styles [
-                      "sidebar-heading",
-                    ]
+                  styles [
+                    "view",
+                    "card",
+                    "queue-card",
+                  ]
 
-                    Label {
-                      label: _("Queue");
-                      xalign: 0;
-                      hexpand: true;
+                  child: Box {
+                    orientation: vertical;
 
-                      styles [
-                        "heading",
-                      ]
+                    Box {
+                      spacing: 8;
+                      margin-top: 6;
+                      margin-bottom: 6;
+                      margin-start: 10;
+                      margin-end: 8;
+                      height-request: 34;
+
+                      Image {
+                        icon-name: "view-dual-symbolic";
+
+                        styles [
+                          "accent",
+                        ]
+                      }
+
+                      Label {
+                        label: _("Queue");
+                        xalign: 0;
+                        hexpand: true;
+
+                        styles [
+                          "heading",
+                        ]
+                      }
+
+                      Label queue_count {
+                        styles [
+                          "caption",
+                          "dim-label",
+                          "numeric",
+                        ]
+                      }
                     }
 
-                    Label queue_count {
-                      styles [
-                        "caption",
-                        "dim-label",
-                        "numeric",
-                      ]
-                    }
-                  }
+                    Separator {}
 
-                  Frame queue_card {
-                    overflow: hidden;
-                    vexpand: true;
-
-                    styles [
-                      "view",
-                      "card",
-                      "sidebar-card",
-                    ]
-
-                    child: ScrolledWindow {
+                    ScrolledWindow {
                       hscrollbar-policy: never;
+                      vexpand: true;
 
                       child: ListBox queue_list {
                         selection-mode: single;
 
                         styles [
                           "navigation-sidebar",
+                          "card-list",
                         ]
                       };
-                    };
-                  }
+                    }
+                  };
                 };
               }
             }
@@ -339,6 +212,82 @@ template $RecastWindow: Adw.ApplicationWindow {
         child: Adw.ToolbarView {
           [top]
           Adw.HeaderBar {
+            // Recent ▾ (kao u mkv-processor-u): pretraga, lista, Clear; desni klik na red.
+            [start]
+            MenuButton recent_button {
+              label: _("Recent");
+              always-show-arrow: true;
+              tooltip-text: _("Recently Opened (Ctrl+Shift+R)");
+
+              popover: Popover recent_popover {
+                child: Box {
+                  orientation: vertical;
+                  width-request: 420;
+
+                  SearchEntry recent_search {
+                    placeholder-text: _("Search recent");
+                    margin-top: 12;
+                    margin-bottom: 8;
+                    margin-start: 12;
+                    margin-end: 12;
+                  }
+
+                  ScrolledWindow {
+                    hscrollbar-policy: never;
+                    propagate-natural-height: true;
+                    max-content-height: 460;
+                    margin-start: 12;
+                    margin-end: 12;
+
+                    child: ListBox recent_list {
+                      selection-mode: none;
+
+                      styles [
+                        "boxed-list",
+                      ]
+                    };
+                  }
+
+                  Button recent_clear {
+                    label: _("Clear Recent");
+                    halign: center;
+                    margin-top: 8;
+                    margin-bottom: 12;
+
+                    styles [
+                      "flat",
+                      "clear-button",
+                    ]
+                  }
+                };
+              };
+            }
+
+            // Stanje sistema (kao „FFmpeg“ oznaka u mkv-processor-u); klik = System Check.
+            [end]
+            Button system_button {
+              action-name: "win.system-check";
+              tooltip-text: _("System Check (Ctrl+I)");
+              valign: center;
+
+              styles [
+                "flat",
+                "system-status",
+              ]
+
+              child: Box {
+                spacing: 6;
+
+                Image system_icon {
+                  icon-name: "content-loading-symbolic";
+                }
+
+                Label system_summary {
+                  label: _("Checking…");
+                }
+              };
+            }
+
             title-widget: Adw.ViewSwitcher view_switcher {
               stack: view_stack;
               policy: wide;
@@ -479,14 +428,6 @@ template $RecastWindow: Adw.ApplicationWindow {
                   icon-name: "image-x-generic-symbolic";
 
                   child: $RecastPreview preview {};
-                }
-
-                Adw.ViewStackPage {
-                  name: "details";
-                  title: _("Details");
-                  icon-name: "view-list-symbolic";
-
-                  child: Adw.Bin details_bin {};
                 }
               };
             }

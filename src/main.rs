@@ -35,6 +35,7 @@ fn main() -> glib::ExitCode {
         app.set_accels_for_action("win.add-folder", &["<Control><Shift>o"]);
         app.set_accels_for_action("win.clear-queue", &["<Control><Shift>Delete"]);
         app.set_accels_for_action("win.system-check", &["<Control>i"]);
+        app.set_accels_for_action("win.recent", &["<Control><Shift>r"]);
         app.set_accels_for_action("win.preferences", &["<Control>comma"]);
         app.set_accels_for_action("win.shortcuts", &["<Control>question"]);
         app.set_accels_for_action("win.sidebar-tab::files", &["<Alt>1"]);

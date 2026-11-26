@@ -1,4 +1,4 @@
-//! Redovi za prikaz provere sistema (sidebar na početnom ekranu i dijalog „System Check“).
+//! Provera sistema: redovi za dijalog „System Check“ i stanje za dugme u headeru sadržaja.
 
 use adw::prelude::*;
 
@@ -38,4 +38,22 @@ pub fn summary(info: &SystemInfo) -> (String, &'static str) {
     } else {
         ("All good".into(), "success")
     }
+}
+
+/// Kratko za tooltip dugmeta u headeru: „FFmpeg n8.0 · SVT-AV1 3.1 · VMAF ✓ · …“.
+pub fn tooltip(info: &SystemInfo) -> String {
+    info.checks()
+        .iter()
+        .take(4)
+        .map(|c| {
+            let mark = match c.severity {
+                Severity::Ok => "✓",
+                Severity::Warn => "⚠",
+                Severity::Missing => "✗",
+                Severity::Info => "·",
+            };
+            format!("{} {mark}", c.name)
+        })
+        .collect::<Vec<_>>()
+        .join("  ")
 }

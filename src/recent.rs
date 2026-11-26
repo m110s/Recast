@@ -9,7 +9,8 @@ use std::{
 use gtk::glib;
 use serde::{Deserialize, Serialize};
 
-const MAX_ENTRIES: usize = 10;
+/// Recent ▾ ima pretragu, pa lista može da bude duža.
+const MAX_ENTRIES: usize = 20;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecentEntry {

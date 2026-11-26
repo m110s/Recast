@@ -25,6 +25,10 @@ pub struct MediaInfo {
     pub video: Vec<VideoStream>,
     pub audio: Vec<AudioStream>,
     pub subtitles: Vec<SubtitleStream>,
+    /// Trake koje nisu video/audio/titl (attachment — fontovi, data) + omoti (attached_pic).
+    pub other_streams: usize,
+    /// Ceo ffprobe JSON (Info tab → „Copy ffprobe JSON“).
+    pub raw_json: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -158,6 +162,7 @@ pub fn probe(path: &Path) -> Result<MediaInfo, ProbeError> {
     let raw: RawOutput =
         serde_json::from_slice(&json).map_err(|e| ProbeError::Parse(e.to_string()))?;
     let mut info = MediaInfo::from_raw(path, raw);
+    info.raw_json = String::from_utf8_lossy(&json).into_owned();
 
     // HDR10 statički metapodaci (mastering display, MaxCLL) i HDR10+ žive u side data prvog frejma.
     if let Some(v) = info.video.iter_mut().find(|v| !v.attached_pic) {
@@ -298,9 +303,10 @@ impl MediaInfo {
                 Some("video") => info.video.push(VideoStream::from_raw(s)),
                 Some("audio") => info.audio.push(AudioStream::from_raw(s)),
                 Some("subtitle") => info.subtitles.push(SubtitleStream::from_raw(s)),
-                _ => {}
+                _ => info.other_streams += 1,
             }
         }
+        info.other_streams += info.video.iter().filter(|v| v.attached_pic).count();
         info
     }
 
