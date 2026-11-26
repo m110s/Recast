@@ -40,6 +40,8 @@ mod imp {
         #[template_child]
         pub player_button: TemplateChild<gtk::Button>,
         #[template_child]
+        pub thumbs_scroller: TemplateChild<gtk::ScrolledWindow>,
+        #[template_child]
         pub thumbs_box: TemplateChild<gtk::Box>,
         #[template_child]
         pub info_grid: TemplateChild<gtk::Grid>,
@@ -85,6 +87,34 @@ glib::wrapper! {
 }
 
 impl Preview {
+    /// Traka sličica nema vertikalni skrol, pa GTK točkić pretvara u horizontalno
+    /// pomeranje samo iznad klizača. Ovde: vertikalni točkić bilo gde iznad trake
+    /// pomera je levo/desno (jedan zubac ≈ jedna sličica; touchpad u pikselima).
+    fn setup_thumbs_scroll(&self) {
+        let scroller = self.imp().thumbs_scroller.get();
+        let controller = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+        controller.connect_scroll(clone!(
+            #[weak]
+            scroller,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |c, _dx, dy| {
+                let adj = scroller.hadjustment();
+                if adj.upper() - adj.page_size() <= 0.0 {
+                    return glib::Propagation::Proceed;
+                }
+                let step = match c.unit() {
+                    gtk::gdk::ScrollUnit::Wheel => 176.0,
+                    _ => 1.0,
+                };
+                adj.set_value(adj.value() + dy * step);
+                glib::Propagation::Stop
+            }
+        ));
+        scroller.add_controller(controller);
+    }
+
     fn setup(&self) {
         let imp = self.imp();
         imp.crop_area.set_draw_func(clone!(
@@ -108,6 +138,7 @@ impl Preview {
             move |_| this.open_in_player()
         ));
         self.set_zoom(false);
+        self.setup_thumbs_scroll();
     }
 
     /// Prikazuje stavku (ili ništa). Poziva se i kad stigne novi deo analize.

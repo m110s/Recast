@@ -313,6 +313,12 @@ impl Window {
     ///
     /// Do modela posla (korak 3 plana) oba režima pune isti red.
     pub fn add_paths_as(&self, paths: Vec<PathBuf>, mode: AddMode) {
+        self.add_paths_inner(paths, mode, true);
+    }
+
+    /// `record_recent = false`: ne upisuj u Recent (fajl otvoren iz spiska foldera u
+    /// Recent-u — pamti se folder, ne svaka epizoda posebno).
+    pub(super) fn add_paths_inner(&self, paths: Vec<PathBuf>, mode: AddMode, record_recent: bool) {
         if paths.is_empty() {
             return;
         }
@@ -326,11 +332,12 @@ impl Window {
                     let mut counts = Vec::new();
                     for p in paths {
                         let found = scan::collect_videos(vec![p.clone()]);
-                        let size = found.iter().filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum();
-                        counts.push((p, found.len(), size));
+                        counts.push((p, recent_items(&found)));
                         files.extend(found);
                     }
-                    recent::record(&counts);
+                    if record_recent {
+                        recent::record(&counts);
+                    }
                     files
                 })
                 .await
@@ -623,6 +630,14 @@ impl Window {
             .build()
             .present(Some(self));
     }
+}
+
+/// Video fajlovi sa veličinom (za Recent: spisak u folderu, ukupna veličina).
+pub(super) fn recent_items(files: &[PathBuf]) -> Vec<recent::RecentItem> {
+    files
+        .iter()
+        .map(|f| recent::RecentItem { path: f.clone(), size: f.metadata().map(|m| m.len()).unwrap_or(0) })
+        .collect()
 }
 
 /// Red „ništa još“ u kartici sidebara (nije aktivan, samo dim tekst).

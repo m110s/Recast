@@ -69,8 +69,12 @@ pub struct Window {
     pub info_key: RefCell<String>,
     /// „ffprobe Details“ u Info tabu je otvoren (pamti se dok aplikacija radi).
     pub info_details_open: Cell<bool>,
-    /// Stavke Recent popover-a koje se trenutno prikazuju (indeks reda → putanja; None = ne postoji).
-    pub recent_rows: RefCell<Vec<Option<std::path::PathBuf>>>,
+    /// Redovi Recent popover-a (indeks reda → šta otvara; None = ne može da se otvori).
+    pub recent_rows: RefCell<Vec<Option<super::recent_popover::RecentTarget>>>,
+    /// Folderi u Recent-u čiji je spisak videa skupljen (pamti se dok aplikacija radi).
+    pub recent_collapsed: RefCell<std::collections::HashSet<std::path::PathBuf>>,
+    /// Stari zapisi foldera (bez spiska videa) koji su već skenirani u ovoj sesiji.
+    pub recent_scanned: RefCell<std::collections::HashSet<std::path::PathBuf>>,
 }
 
 #[glib::object_subclass]

@@ -22,6 +22,22 @@ pub struct RecentEntry {
     pub size: u64,
     /// Unix vreme poslednjeg otvaranja.
     pub used: i64,
+    /// Folder: video fajlovi nađeni pri dodavanju (Recent ▾ ih prikazuje uvučeno ispod
+    /// foldera). Prazno za fajl i za stare zapise (oni se skeniraju jednom, `set_items`).
+    #[serde(default)]
+    pub items: Vec<RecentItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecentItem {
+    pub path: PathBuf,
+    pub size: u64,
+}
+
+impl RecentItem {
+    pub fn name(&self) -> String {
+        self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    }
 }
 
 impl RecentEntry {
@@ -67,20 +83,51 @@ pub fn load() -> Vec<RecentEntry> {
         .unwrap_or_default()
 }
 
-/// Upisuje putanje (broj i ukupna veličina nađenih video fajlova) na vrh liste i vraća novu listu.
-pub fn record(paths: &[(PathBuf, usize, u64)]) -> Vec<RecentEntry> {
+/// Upisuje putanje (sa video fajlovima nađenim u njima: putanja, veličina) na vrh
+/// liste. Putanje bez ijednog videa se ne pamte.
+pub fn record(paths: &[(PathBuf, Vec<RecentItem>)]) {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     let mut list = load();
-    for (path, videos, size) in paths.iter().filter(|(_, n, _)| *n > 0) {
+    for (path, found) in paths.iter().filter(|(_, f)| !f.is_empty()) {
         list.retain(|e| &e.path != path);
+        let folder = path.is_dir();
         list.insert(
             0,
-            RecentEntry { path: path.clone(), folder: path.is_dir(), videos: *videos, size: *size, used: now },
+            RecentEntry {
+                path: path.clone(),
+                folder,
+                videos: found.len(),
+                size: found.iter().map(|i| i.size).sum(),
+                used: now,
+                items: if folder { found.clone() } else { Vec::new() },
+            },
         );
     }
     list.truncate(MAX_ENTRIES);
     save(&list);
-    list
+}
+
+/// Folder iz starog zapisa (bez spiska videa): upiši spisak, ostalo ne diraj.
+pub fn set_items(folder: &Path, items: Vec<RecentItem>) {
+    let mut list = load();
+    if let Some(e) = list.iter_mut().find(|e| e.path == folder) {
+        e.videos = items.len();
+        e.size = items.iter().map(|i| i.size).sum();
+        e.items = items;
+        save(&list);
+    }
+}
+
+/// Stavka je ponovo korišćena (npr. otvoren fajl iz spiska foldera): na vrh, novo vreme.
+pub fn touch(path: &Path) {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let mut list = load();
+    if let Some(pos) = list.iter().position(|e| e.path == path) {
+        let mut e = list.remove(pos);
+        e.used = now;
+        list.insert(0, e);
+        save(&list);
+    }
 }
 
 /// Uklanja jednu stavku (desni klik → Remove from Recent) i vraća novu listu.
@@ -123,7 +170,7 @@ fn relative_day(unix: i64) -> String {
 }
 
 /// Kratka veličina za podnaslov: bez decimala od 100 naviše („412 GB“, „4.2 GB“, „850 MB“).
-fn short_size(bytes: u64) -> String {
+pub fn short_size(bytes: u64) -> String {
     let b = bytes as f64;
     let (v, unit) = if b >= 1e12 {
         (b / 1e12, "TB")

@@ -104,7 +104,8 @@ template $RecastPreview: Box {
     }
   }
 
-  ScrolledWindow {
+  // Točkić miša bilo gde iznad trake pomera je horizontalno (Preview::setup_thumbs_scroll).
+  ScrolledWindow thumbs_scroller {
     vscrollbar-policy: never;
     hscrollbar-policy: automatic;
 

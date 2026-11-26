@@ -145,3 +145,8 @@ button.system-status.warning {
 button.system-status.error {
   color: @error_color;
 }
+
+/* Recent ▾: video fajlovi foldera su uvučeni ispod njega. */
+row.recent-child {
+  padding-left: 28px;
+}
