@@ -2,8 +2,8 @@ using Gtk 4.0;
 using Adw 1;
 
 template $RecastWindow: Adw.ApplicationWindow {
-  default-width: 1280;
-  default-height: 820;
+  default-width: 1200;
+  default-height: 860;
   width-request: 360;
   height-request: 300;
   title: _("Recast");
@@ -21,7 +21,8 @@ template $RecastWindow: Adw.ApplicationWindow {
     child: Adw.NavigationSplitView split_view {
       min-sidebar-width: 280;
       max-sidebar-width: 380;
-      sidebar-width-fraction: 0.27;
+      // 0.32: sidebar ostaje 380 px (max) i na užem prozoru (do ~1190 px).
+      sidebar-width-fraction: 0.32;
 
       sidebar: Adw.NavigationPage {
         title: _("Recast");

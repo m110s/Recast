@@ -10,8 +10,9 @@
 //!   klik na uključen ga isključuje.
 //! - Izabrana traka otvara panel ISPOD tabele (naslov sa ikonicom + boxed-list): tabela
 //!   se skrati koliko treba. Skrol tabele se zaključa dok se panel pojavljuje (bez trzaja).
-//! - Panel: Language (katalog iz mkv-processor-a), Title (↶), za audio Conversion
-//!   (`AdwExpanderRow`: format, bitrate, kanali, upozorenja, procena veličine).
+//! - Panel: za audio prvo konverzija (odmah otvorena — kod nas je bitna: Conversion,
+//!   Bitrate, Channels, upozorenja, procena veličine), pa Language (katalog iz
+//!   mkv-processor-a) i Title (↶).
 
 use std::{
     cell::{Cell, RefCell},
@@ -117,8 +118,6 @@ pub struct TracksState {
     pub reset: RefCell<Option<gtk::Button>>,
     /// Izabrana traka (indeks toka).
     pub selected: Cell<Option<u32>>,
-    /// „Conversion“ je raširen (pamti se dok aplikacija radi).
-    pub conversion_open: Cell<bool>,
     /// Zaključana pozicija skrola dok se panel pojavljuje / nestaje.
     pub pinned_scroll: Rc<Cell<Option<f64>>>,
     pub pin_version: Rc<Cell<u32>>,
@@ -605,9 +604,11 @@ impl Window {
             if !a.keep {
                 list.append(&dim_row("Not included — check it in the list to keep this track"));
             } else {
+                for row in self.conversion_rows(a, &e, info.duration) {
+                    list.append(&row);
+                }
                 list.append(&self.language_row(index, &lang_code(&a.stream.language), e.language.as_deref()));
                 list.append(&self.title_row(index, a.stream.title.as_deref().unwrap_or(""), e.title.as_deref()));
-                list.append(&self.conversion_row(a, &e, info.duration));
             }
         } else if let Some(st) = r.subtitles.iter().find(|t| t.stream.index == index) {
             image.set_icon_name(Some("media-view-subtitles-symbolic"));
@@ -719,12 +720,12 @@ impl Window {
         row
     }
 
-    /// Conversion (sklopivo, kao u mkv-processor-u): podnaslov kaže šta će biti
-    /// („Opus 384k · ≈ 960 kB · suggested“), unutra Format / Bitrate / Channels.
-    fn conversion_row(&self, a: &plan::ResolvedAudio, e: &TrackEdit, duration: Option<f64>) -> adw::ExpanderRow {
+    /// Konverzija audija — kod nas je bitna (u mkv-processor-u retka, pa sklopljena),
+    /// zato su redovi odmah otvoreni: Conversion (Copy / Opus / FLAC, u podnaslovu šta
+    /// će biti i procena veličine), Bitrate (Opus), Channels, upozorenja.
+    fn conversion_rows(&self, a: &plan::ResolvedAudio, e: &TrackEdit, duration: Option<f64>) -> Vec<gtk::Widget> {
         let index = a.stream.index;
-        let row = adw::ExpanderRow::new();
-        row.set_title("Conversion");
+        let mut rows: Vec<gtk::Widget> = Vec::new();
         let auto_codec = rules::default_codec(&a.stream);
         let edited = e.codec.is_some() || e.bitrate.is_some() || e.downmix.is_some();
         let mut summary = vec![a.action_label()];
@@ -736,67 +737,71 @@ impl Window {
             if let Some(sz) = size {
                 summary.push(format!("≈ {}", format_size(sz)));
             }
+            if a.codec != AudioCodec::Copy {
+                if let Some(b) = a.stream.bit_rate {
+                    summary.push(format!("original ≈ {}", format_size((b as f64 / 8.0 * d) as u64)));
+                }
+            }
         }
         summary.push(if edited { "changed".into() } else { "suggested".into() });
-        row.set_use_markup(false);
-        row.set_subtitle(&summary.join(" · "));
-        if edited {
-            row.add_css_class("changed-row");
-        }
-        row.set_expanded(self.tracks().conversion_open.get());
-        row.connect_expanded_notify(clone!(
-            #[weak(rename_to = win)]
-            self,
-            move |r| win.tracks().conversion_open.set(r.is_expanded())
-        ));
 
-        // Format
         let codecs = [AudioCodec::Copy, AudioCodec::Opus, AudioCodec::Flac];
         let pos = |c: AudioCodec| codecs.iter().position(|x| *x == c).unwrap_or(0) as u32;
         let format = self.panel_combo(
-            "Format",
+            "Conversion",
             &["Copy original", "Opus", "FLAC (lossless)"],
             pos(auto_codec),
             e.codec.map(pos),
             index,
             move |t, v| t.codec = v.map(|v| codecs[v as usize]),
         );
-        row.add_row(&format);
+        format.set_use_markup(false);
+        format.set_subtitle(&summary.join(" · "));
+        if edited {
+            format.add_css_class("changed-row");
+        }
+        rows.push(format.upcast());
         if a.codec == AudioCodec::Opus {
-            row.add_row(&self.panel_spin(
-                "Bitrate (kb/s)",
-                (32.0, 512.0, 16.0),
-                rules::opus_bitrate(a.out_channels()) as f64,
-                e.bitrate.map(f64::from),
-                index,
-                |t, v| t.bitrate = v.map(|v| v as u32),
-            ));
+            rows.push(
+                self.panel_spin(
+                    "Bitrate (kb/s)",
+                    (32.0, 512.0, 16.0),
+                    rules::opus_bitrate(a.out_channels()) as f64,
+                    e.bitrate.map(f64::from),
+                    index,
+                    |t, v| t.bitrate = v.map(|v| v as u32),
+                )
+                .upcast(),
+            );
         }
         if a.codec != AudioCodec::Copy || e.downmix.is_some() {
             let mixes = [Downmix::Keep, Downmix::Surround51, Downmix::Stereo];
             let mpos = |m: Downmix| mixes.iter().position(|x| *x == m).unwrap_or(0) as u32;
-            row.add_row(&self.panel_combo(
-                "Channels",
-                &["Keep", "Downmix to 5.1", "Downmix to 2.0"],
-                0,
-                e.downmix.map(mpos),
-                index,
-                move |t, v| t.downmix = v.map(|v| mixes[v as usize]),
-            ));
+            rows.push(
+                self.panel_combo(
+                    "Channels",
+                    &["Keep", "Downmix to 5.1", "Downmix to 2.0"],
+                    0,
+                    e.downmix.map(mpos),
+                    index,
+                    move |t, v| t.downmix = v.map(|v| mixes[v as usize]),
+                )
+                .upcast(),
+            );
         }
         if rules::is_atmos(&a.stream) && a.codec != AudioCodec::Copy {
             let w = dim_row("⚠ Atmos objects are lost when converting — Copy original keeps them");
             w.add_css_class("warning");
-            row.add_row(&w);
+            rows.push(w.upcast());
         }
         let layout = a.stream.layout.as_deref().unwrap_or("");
         if a.codec == AudioCodec::Opus
             && a.downmix == Downmix::Keep
             && ((a.stream.channels == Some(6) && layout != "5.1") || (a.stream.channels == Some(8) && layout != "7.1"))
         {
-            row.add_row(&dim_row(&format!("{layout} is remapped to the standard layout for Opus — automatic")));
+            rows.push(dim_row(&format!("{layout} is remapped to the standard layout for Opus — automatic")).upcast());
         }
-        row
+        rows
     }
 
     fn panel_combo(
