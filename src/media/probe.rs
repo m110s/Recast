@@ -515,8 +515,21 @@ impl MasteringDisplay {
         )
     }
 
+    /// x265 `master-display`: hromatske koordinate u jedinicama 0.00002, luminansa 0.0001 cd/m².
+    pub fn x265_param(&self) -> String {
+        let p = |(x, y): (f64, f64)| format!("({},{})", (x * 50000.0).round() as u32, (y * 50000.0).round() as u32);
+        format!(
+            "G{}B{}R{}WP{}L({},{})",
+            p(self.green),
+            p(self.blue),
+            p(self.red),
+            p(self.white),
+            (self.max_lum * 10000.0).round() as u64,
+            (self.min_lum * 10000.0).round() as u64
+        )
+    }
+
     /// Format koji očekuje SVT-AV1 `mastering-display` parametar.
-    #[allow(dead_code)]
     pub fn svt_param(&self) -> String {
         let p = |(x, y): (f64, f64)| format!("({x:.4},{y:.4})");
         format!(

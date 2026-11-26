@@ -79,11 +79,13 @@ pub struct JobSettings {
     pub crop: Crop,
     /// Ručni crop; `None` = Auto (analiza).
     pub crop_choice: Option<CropChoice>,
+    /// Enkoder (AV1 / HEVC). Promena enkodera vraća CRF / preset / tune / grain na Auto.
+    pub encoder: Option<crate::encode::EncoderKind>,
     pub crf: Option<u8>,
     pub preset: Option<u8>,
     /// SVT-AV1 film-grain (0 = isključeno).
     pub film_grain: Option<u8>,
-    /// SVT-AV1 tune: 0 VQ, 1 PSNR, 2 SSIM.
+    /// Indeks u `EncoderKind::tunes()` (SVT: VQ / PSNR / SSIM; x265: None / Grain / Animation).
     pub tune: Option<u8>,
     pub ten_bit: Option<bool>,
     /// Razmak ključnih kadrova u sekundama.

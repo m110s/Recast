@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{Encoder, SvtAv1, VideoParams, rules};
+use super::{EncoderKind, VideoParams, rules};
 use crate::{
     media::{
         MediaInfo,
@@ -17,8 +17,10 @@ use crate::{
     queue::settings::{AudioCodec, Crop, CropChoice, Downmix, JobSettings, TrackEdit},
 };
 
-/// Podrazumevani podfolder za izlaz (skeniranje foldera ga preskače — `media::scan`).
-pub const OUTPUT_DIR: &str = "AV1";
+/// Podfolderi izlaza (po kodeku: `AV1/`, `HEVC/`) — skeniranje foldera ih preskače.
+pub fn is_output_dir_name(name: &str) -> bool {
+    EncoderKind::ALL.iter().any(|e| e.output_dir() == name)
+}
 
 /// Tagovi statistike iz MKV-a (mkvmerge) — posle ponovnog enkoda su netačni.
 const STALE_TAGS: &[&str] = &[
@@ -56,6 +58,7 @@ pub struct EncodePlan {
 #[derive(Debug, Clone)]
 pub struct ResolvedVideo {
     pub stream: VideoStream,
+    pub encoder: EncoderKind,
     pub crf: u8,
     pub preset: u8,
     pub film_grain: u8,
@@ -140,11 +143,13 @@ pub fn resolve(info: &MediaInfo, s: &JobSettings) -> Option<Resolved> {
         Some(CropChoice::Custom(r)) => (!r.is_full(v.width, v.height)).then_some(r),
     };
     let ve = s.track(v.index);
+    let encoder = s.encoder.unwrap_or(rules::DEFAULT_ENCODER);
     let video = ResolvedVideo {
         stream: v.clone(),
-        crf: s.crf.unwrap_or_else(|| rules::default_crf(v)),
-        preset: s.preset.unwrap_or(rules::DEFAULT_PRESET),
-        film_grain: s.film_grain.unwrap_or(rules::DEFAULT_FILM_GRAIN),
+        encoder,
+        crf: s.crf.unwrap_or_else(|| rules::default_crf(encoder, v)).min(encoder.max_crf()),
+        preset: s.preset.unwrap_or_else(|| rules::default_preset(encoder)).min(encoder.max_preset()),
+        film_grain: if encoder.has_film_grain() { s.film_grain.unwrap_or(rules::DEFAULT_FILM_GRAIN) } else { 0 },
         tune: s.tune.unwrap_or(rules::DEFAULT_TUNE),
         ten_bit: s.ten_bit.unwrap_or(rules::DEFAULT_TEN_BIT),
         keyint_secs: s.keyint_secs.unwrap_or(rules::DEFAULT_KEYINT_SECS),
@@ -197,7 +202,7 @@ pub fn resolve(info: &MediaInfo, s: &JobSettings) -> Option<Resolved> {
 pub fn describe(info: &MediaInfo, s: &JobSettings) -> String {
     let Some(r) = resolve(info, s) else { return "No video stream".into() };
     let v = &r.video;
-    let mut parts = vec![format!("AV1 CRF {} · p{}", v.crf, v.preset)];
+    let mut parts = vec![format!("{} CRF {} · {}", v.encoder.codec(), v.crf, v.encoder.preset_label(v.preset))];
     if !v.ten_bit {
         parts.push("8-bit".into());
     }
@@ -234,8 +239,10 @@ fn audio_summary(audio: &[ResolvedAudio]) -> String {
 
 // ---------------------------------------------------------------- izlaz
 
+/// Podrazumevano `AV1/` (ili `HEVC/`) pored izvora.
 pub fn output_dir(input: &Path, s: &JobSettings) -> PathBuf {
-    s.output_dir.clone().unwrap_or_else(|| input.parent().unwrap_or(Path::new(".")).join(OUTPUT_DIR))
+    let codec = s.encoder.unwrap_or(rules::DEFAULT_ENCODER).output_dir();
+    s.output_dir.clone().unwrap_or_else(|| input.parent().unwrap_or(Path::new(".")).join(codec))
 }
 
 /// Ime izlaza bez `.mkv` (podrazumevano kao izvor).
@@ -300,8 +307,7 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
     if params.hdr && !v.ten_bit {
         warnings.push("HDR in 8-bit — banding is likely".into());
     }
-    let encoder = SvtAv1;
-    a.extend(encoder.video_args(&params));
+    a.extend(v.encoder.encoder().video_args(&params));
     // Boje izvora eksplicitno (neki remuxovi ih imaju samo u bitstream-u).
     let known = |v: &Option<String>| v.clone().filter(|s| !s.is_empty() && s != "unknown" && s != "reserved");
     for (flag, value) in [
@@ -317,10 +323,10 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
     clear_stale_tags(&mut a, "v:0");
     track_metadata(&mut a, "v:0", &s.track(src.index), false, false);
     let mut video = format!(
-        "{} CRF {} · preset {} · {}",
-        encoder.label(),
+        "{} CRF {} · {} · {}",
+        v.encoder.label(),
         v.crf,
-        v.preset,
+        v.encoder.preset_label(v.preset),
         if v.ten_bit { "10-bit" } else { "8-bit" }
     );
     if let Some(c) = v.crop {
@@ -520,6 +526,33 @@ mod tests {
         assert!(has(a, &["-disposition:s:0", "forced"]));
         assert!(has(a, &["-metadata", "title=Antz (1998)"]));
         assert_eq!(p.warnings.len(), 1);
+    }
+
+    #[test]
+    fn x265_hdr() {
+        let mut i = info();
+        i.video[0].hdr = HdrInfo {
+            transfer: Some(Transfer::Pq),
+            content_light: Some(ContentLight { max_cll: 1000, max_fall: 400 }),
+            mastering: Some(crate::media::probe::MasteringDisplay {
+                red: (0.68, 0.32),
+                green: (0.265, 0.69),
+                blue: (0.15, 0.06),
+                white: (0.3127, 0.329),
+                max_lum: 1000.0,
+                min_lum: 0.0001,
+            }),
+            ..Default::default()
+        };
+        let s = JobSettings { encoder: Some(EncoderKind::X265), ..Default::default() };
+        let p = build(&i, &s, "/v/HEVC/Film.mkv".into()).unwrap();
+        assert!(has(&p.args, &["-c:v", "libx265", "-preset", "slow", "-crf", "21"]));
+        let params = p.args.iter().position(|x| x == "-x265-params").map(|i| &p.args[i + 1]).unwrap();
+        assert!(params.contains("hdr10=1"));
+        assert!(params.contains("master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)"));
+        assert!(params.contains("max-cll=1000,400"));
+        assert!(!p.args.iter().any(|x| x == "-svtav1-params" || x == "-dolbyvision"));
+        assert_eq!(output_dir(Path::new("/v/Film.mkv"), &s), PathBuf::from("/v/HEVC"));
     }
 
     #[test]

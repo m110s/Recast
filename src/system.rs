@@ -26,6 +26,7 @@ pub struct Check {
 pub struct SystemInfo {
     pub ffmpeg_version: Option<String>,
     pub svtav1: bool,
+    pub x265: bool,
     pub svt_version: Option<String>,
     pub libvmaf: bool,
     pub xpsnr: bool,
@@ -56,6 +57,7 @@ impl SystemInfo {
             let filters = run("ffmpeg", &["-hide_banner", "-filters"]).unwrap_or_default();
             let has = |list: &str, name: &str| list.lines().any(|l| l.split_whitespace().nth(1) == Some(name));
             s.svtav1 = has(&encoders, "libsvtav1");
+            s.x265 = has(&encoders, "libx265");
             s.opus = has(&encoders, "libopus");
             s.vaapi_encoder = has(&encoders, "av1_vaapi");
             s.libvmaf = has(&filters, "libvmaf");

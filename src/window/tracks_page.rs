@@ -1,24 +1,35 @@
-//! Kartica **Tracks**: tabela svih traka (kao „Streams“ u mkv-processor-u) i panel
-//! ispod nje za izabranu traku. Kolone: ✓ (zadrži) · # · Type · Codec · Language ·
-//! Title · Action · Default · Forced. Vrednost iz pravila (Auto) je prigušena,
-//! ručna izmena istaknuta. Video red je na vrhu (ne može da se izbaci); njegova
-//! podešavanja su u kartici Video.
+//! Kartica **Tracks** — prepisana iz mkv-processor-a (`ui/stream_table.rs`,
+//! `app/ui_creation.rs`): iste mere, razmaci, fontovi i princip rada.
+//!
+//! - Kartica „Tracks“ (`view card`, margine 8/8/4/4) zauzima CEO prostor (`vexpand`);
+//!   `GtkColumnView` (`.stream-table`) sa kolonama Select 56 · Index 50 · Type 70 ·
+//!   Codec 80 · Language 80 · Title 120 · Action 100 · Default 50 · Forced 60 (sve
+//!   osim Select / Default / Forced se šire ravnomerno), sadržaj i naslovi centrirani,
+//!   red 36 px, isključene trake prigušene (0.55), prazno = „—“.
+//! - Default (jedna audio + jedan titl) i Forced (jedan titl) su isključivi radio;
+//!   klik na uključen ga isključuje.
+//! - Izabrana traka otvara panel ISPOD tabele (naslov sa ikonicom + boxed-list): tabela
+//!   se skrati koliko treba. Skrol tabele se zaključa dok se panel pojavljuje (bez trzaja).
+//! - Panel: Language (katalog iz mkv-processor-a), Title (↶), za audio Conversion
+//!   (`AdwExpanderRow`: format, bitrate, kanali, upozorenja, procena veličine).
 
-use std::cell::{Cell, RefCell};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 use adw::{prelude::*, subclass::prelude::*};
 use gtk::{gio, glib, glib::clone, pango};
 
-use super::{
-    Window,
-    job_pages::{reset_button, set_auto_subtitle},
-};
+use super::{Window, job_pages::reset_button};
 use crate::{
+    catalog,
     encode::{plan, rules},
     media::{MediaInfo, probe::codec_display},
     queue::{
         JobGroup,
-        settings::{AudioCodec, Downmix, JobSettings},
+        settings::{AudioCodec, Downmix, TrackEdit},
     },
     util::{format_bitrate, format_size},
 };
@@ -43,8 +54,8 @@ pub struct RowData {
     pub action: String,
     pub default: bool,
     pub forced: bool,
-    /// Traka ima ručne izmene (istaknuto).
-    pub edited: bool,
+    /// Akcija se razlikuje od predloga (istaknuto).
+    pub action_edited: bool,
 }
 
 mod imp {
@@ -94,30 +105,48 @@ impl TrackItem {
     }
 }
 
+/// Stanje kartice koje mora da preživi ponovnu gradnju (izbor, skrol, otvoren panel).
+#[derive(Debug, Default)]
+pub struct TracksState {
+    pub store: RefCell<Option<gio::ListStore>>,
+    pub selection: RefCell<Option<gtk::SingleSelection>>,
+    pub scroller: RefCell<Option<gtk::ScrolledWindow>>,
+    pub panel: RefCell<Option<gtk::Box>>,
+    pub panel_title: RefCell<Option<(gtk::Image, gtk::Label)>>,
+    pub panel_list: RefCell<Option<gtk::ListBox>>,
+    pub reset: RefCell<Option<gtk::Button>>,
+    /// Izabrana traka (indeks toka).
+    pub selected: Cell<Option<u32>>,
+    /// „Conversion“ je raširen (pamti se dok aplikacija radi).
+    pub conversion_open: Cell<bool>,
+    /// Zaključana pozicija skrola dok se panel pojavljuje / nestaje.
+    pub pinned_scroll: Rc<Cell<Option<f64>>>,
+    pub pin_version: Rc<Cell<u32>>,
+}
+
 /// Redovi tabele iz izvora + podešavanja.
-fn rows(info: &MediaInfo, s: &JobSettings) -> Vec<RowData> {
+fn rows(info: &MediaInfo, s: &crate::queue::settings::JobSettings) -> Vec<RowData> {
     let Some(r) = plan::resolve(info, s) else { return Vec::new() };
-    let lang = |l: &Option<String>| l.clone().unwrap_or_else(|| "und".into());
+    let lang = |l: &Option<String>| match l.as_deref() {
+        None | Some("") | Some("und") => "Undetermined".to_string(),
+        Some(code) => catalog::language_name(code),
+    };
     let mut out = Vec::new();
     let v = &r.video;
     out.push(RowData {
         index: v.stream.index,
         kind: Kind::Video,
         keep: true,
-        codec: format!(
-            "{} {}{}",
-            v.stream.codec_label(),
-            v.stream.bit_depth.map(|d| format!("{d}-bit ")).unwrap_or_default(),
-            v.stream.hdr.label()
-        ),
+        codec: codec_display(&v.stream.codec),
         language: lang(&v.language),
         title: v.title.clone().unwrap_or_default(),
-        action: format!("AV1 · CRF {}", v.crf),
+        action: format!("{} · CRF {}", v.encoder.codec(), v.crf),
+        action_edited: s.encoder.is_some() || s.crf.is_some(),
         default: false,
         forced: false,
-        edited: !s.track(v.stream.index).is_empty(),
     });
     for a in &r.audio {
+        let e = s.track(a.stream.index);
         out.push(RowData {
             index: a.stream.index,
             kind: Kind::Audio,
@@ -126,30 +155,29 @@ fn rows(info: &MediaInfo, s: &JobSettings) -> Vec<RowData> {
             language: lang(&a.language),
             title: a.title.clone().unwrap_or_default(),
             action: a.action_label(),
+            action_edited: e.codec.is_some() || e.bitrate.is_some() || e.downmix.is_some(),
             default: a.default,
             forced: a.forced,
-            edited: !s.track(a.stream.index).is_empty(),
         });
     }
     for t in &r.subtitles {
-        let image = is_image_subtitle(&t.stream.codec);
         out.push(RowData {
             index: t.stream.index,
             kind: Kind::Subtitle,
             keep: t.keep,
-            codec: format!("{}{}", codec_display(&t.stream.codec), if image { " (image)" } else { "" }),
+            codec: codec_display(&t.stream.codec),
             language: lang(&t.language),
             title: t.title.clone().unwrap_or_default(),
             action: if !t.keep {
                 "Drop".into()
             } else if t.stream.codec == "mov_text" {
-                "Convert to SRT".into()
+                "To SRT".into()
             } else {
                 "Copy".into()
             },
+            action_edited: false,
             default: t.default,
             forced: t.forced,
-            edited: !s.track(t.stream.index).is_empty(),
         });
     }
     out
@@ -160,443 +188,635 @@ fn is_image_subtitle(codec: &str) -> bool {
 }
 
 impl Window {
+    fn tracks(&self) -> &TracksState {
+        &self.imp().tracks
+    }
+
     pub(super) fn tracks_page(&self, group: &JobGroup, info: &MediaInfo) -> gtk::Widget {
-        let imp = self.imp();
+        let t = self.tracks();
         let store = gio::ListStore::new::<TrackItem>();
         for d in rows(info, &group.settings()) {
             store.append(&TrackItem::new(d));
         }
-        imp.tracks_store.replace(Some(store.clone()));
+        t.store.replace(Some(store.clone()));
 
         let selection = gtk::SingleSelection::new(Some(store.clone()));
         selection.set_autoselect(false);
         selection.set_can_unselect(true);
+        t.selection.replace(Some(selection.clone()));
         let view = gtk::ColumnView::new(Some(selection.clone()));
         view.add_css_class("stream-table");
         view.set_reorderable(false);
+        view.set_show_column_separators(false);
         self.build_track_columns(&view);
 
-        let scroller = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .min_content_height(120)
-            .max_content_height(300)
-            .propagate_natural_height(true)
-            .child(&view)
-            .build();
+        let scroller = gtk::ScrolledWindow::new();
+        scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scroller.set_vexpand(true);
+        scroller.set_min_content_height(180);
+        scroller.set_child(Some(&view));
+        t.scroller.replace(Some(scroller.clone()));
+        self.setup_tracks_scroll_pin(&scroller);
 
-        // Kartica sa zaglavljem (kao u sidebaru): „Tracks“ + Reset to Auto.
-        let header = gtk::Box::builder().spacing(8).margin_top(6).margin_bottom(6).margin_start(10).margin_end(8).build();
-        let icon = gtk::Image::from_icon_name("view-list-symbolic");
-        icon.add_css_class("accent");
-        header.append(&icon);
-        header.append(&gtk::Label::builder().label("Tracks").hexpand(true).xalign(0.0).css_classes(["heading"]).build());
-        let reset = gtk::Button::builder()
-            .label("Reset to Auto")
-            .tooltip_text("Every track back to the suggestion (rules)")
-            .css_classes(["flat"])
-            .build();
+        // Zaglavlje liste (kao „Streams“ u mkv-processor-u): naslov + Reset to Auto.
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        header.set_margin_top(8);
+        header.set_margin_bottom(4);
+        header.set_margin_start(12);
+        header.set_margin_end(8);
+        let title = gtk::Label::new(Some("Tracks"));
+        title.add_css_class("heading");
+        title.set_halign(gtk::Align::Start);
+        title.set_hexpand(true);
+        let reset = gtk::Button::with_label("Reset to Auto");
+        reset.add_css_class("flat");
+        reset.set_tooltip_text(Some("Every track back to the suggestion (rules)"));
+        reset.set_sensitive(!group.settings().tracks.is_empty());
         reset.connect_clicked(clone!(
             #[weak(rename_to = win)]
             self,
             move |_| {
                 win.edit_settings(|s| s.tracks.clear());
-                win.refresh_job_pages(true);
+                win.refresh_track_rows();
+                win.fill_track_panel();
             }
         ));
+        t.reset.replace(Some(reset.clone()));
+        header.append(&title);
         header.append(&reset);
-        let card_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        card_box.append(&header);
-        card_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        card_box.append(&scroller);
-        let card = gtk::Frame::builder().child(&card_box).css_classes(["view", "card"]).build();
 
-        let panel = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).build();
-        imp.tracks_panel.replace(Some(panel.clone()));
+        let streams_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        streams_box.append(&header);
+        streams_box.append(&scroller);
+        let frame = gtk::Frame::new(None);
+        frame.add_css_class("view");
+        frame.add_css_class("card");
+        frame.set_margin_start(8);
+        frame.set_margin_end(8);
+        frame.set_margin_top(4);
+        frame.set_margin_bottom(4);
+        frame.set_vexpand(true);
+        frame.set_child(Some(&streams_box));
+
+        // Panel izabrane trake (ispod; vidljiv samo dok je traka izabrana).
+        let panel_header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        panel_header.set_margin_start(12);
+        panel_header.set_margin_end(12);
+        panel_header.set_margin_bottom(6);
+        let image = gtk::Image::new();
+        image.add_css_class("accent");
+        let label = gtk::Label::new(None);
+        label.add_css_class("heading");
+        label.set_halign(gtk::Align::Start);
+        label.set_hexpand(true);
+        label.set_ellipsize(pango::EllipsizeMode::Middle);
+        panel_header.append(&image);
+        panel_header.append(&label);
+        let list = gtk::ListBox::new();
+        list.set_selection_mode(gtk::SelectionMode::None);
+        list.add_css_class("boxed-list");
+        list.add_css_class("frame");
+        let list_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .max_content_height(420)
+            .child(&list)
+            .build();
+        let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        panel.set_margin_start(8);
+        panel.set_margin_end(8);
+        panel.set_margin_top(4);
+        panel.append(&panel_header);
+        panel.append(&list_scroll);
+        panel.set_visible(false);
+        t.panel.replace(Some(panel.clone()));
+        t.panel_title.replace(Some((image, label)));
+        t.panel_list.replace(Some(list));
 
         selection.connect_selected_item_notify(clone!(
             #[weak(rename_to = win)]
             self,
             move |sel| {
                 let index = sel.selected_item().and_downcast::<TrackItem>().map(|i| i.data().index);
-                win.imp().tracks_selected.set(index);
+                let t = win.tracks();
+                if t.selected.get() == index {
+                    return;
+                }
+                t.selected.set(index);
+                // Skrol se zaključa PRE nego što se pojavi panel (tabela se skrati).
+                win.pin_tracks_scroll(sel.selected());
                 win.fill_track_panel();
             }
         ));
         // Ista traka ostaje izabrana posle ponovne gradnje kartice.
-        let selected = imp.tracks_selected.get();
+        let selected = t.selected.get();
         let pos = store.iter::<TrackItem>().position(|i| i.is_ok_and(|i| Some(i.data().index) == selected));
-        selection.set_selected(pos.map(|p| p as u32).unwrap_or(gtk::INVALID_LIST_POSITION));
+        match pos {
+            Some(p) => selection.set_selected(p as u32),
+            None => {
+                t.selected.set(None);
+                selection.set_selected(gtk::INVALID_LIST_POSITION);
+            }
+        }
         self.fill_track_panel();
 
-        let content = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(12)
-            .margin_top(12)
-            .margin_bottom(24)
-            .margin_start(12)
-            .margin_end(12)
-            .build();
-        content.append(&card);
-        content.append(&panel);
-        let clamp = adw::Clamp::builder().maximum_size(1100).child(&content).build();
-        gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&clamp).build().upcast()
+        let page = gtk::Box::new(gtk::Orientation::Vertical, 16);
+        page.set_margin_top(16);
+        page.set_margin_bottom(16);
+        page.set_margin_start(16);
+        page.set_margin_end(16);
+        page.append(&frame);
+        page.append(&panel);
+
+        // Naslovi kolona centrirani kao sadržaj (GTK ih poravnava levo).
+        glib::idle_add_local_once(clone!(
+            #[weak]
+            view,
+            move || center_header_labels(view.upcast_ref())
+        ));
+        page.upcast()
     }
 
-    /// Posle izmene: novi sadržaj redova (bez ponovne gradnje tabele — izbor i skrol ostaju).
+    /// Posle izmene: novi sadržaj redova (izbor, fokus i skrol ostaju).
     fn refresh_track_rows(&self) {
-        let Some(store) = self.imp().tracks_store.borrow().clone() else { return };
+        let t = self.tracks();
+        let Some(store) = t.store.borrow().clone() else { return };
         let Some(group) = self.work() else { return };
         let Some(info) = group.template().and_then(|t| t.info()) else { return };
-        let data = rows(&info, &group.settings());
-        for item in store.iter::<TrackItem>().filter_map(Result::ok) {
-            if let Some(d) = data.iter().find(|d| d.index == item.data().index) {
-                item.set_data(d.clone());
+        let s = group.settings();
+        for d in rows(&info, &s) {
+            if let Some(item) = store.iter::<TrackItem>().filter_map(Result::ok).find(|i| i.data().index == d.index) {
+                item.set_data(d);
             }
+        }
+        if let Some(reset) = t.reset.borrow().as_ref() {
+            reset.set_sensitive(!s.tracks.is_empty());
         }
     }
 
-    fn edit_track(&self, index: u32, f: impl FnOnce(&mut crate::queue::settings::TrackEdit)) {
+    fn edit_track(&self, index: u32, f: impl FnOnce(&mut TrackEdit)) {
         self.edit_settings(|s| s.edit_track(index, f));
         self.refresh_track_rows();
     }
 
-    /// Default za ovu traku; ostale trake iste vrste gube default (jedna po vrsti).
-    fn set_track_default(&self, index: u32, kind: Kind, on: bool) {
-        let Some(store) = self.imp().tracks_store.borrow().clone() else { return };
+    /// Default / Forced su isključivi: uključen na ovoj traci isključuje ostale iste
+    /// vrste (Default: audio i titl posebno; Forced: samo titlovi).
+    fn set_track_flag(&self, index: u32, kind: Kind, forced: bool, on: bool) {
+        let Some(store) = self.tracks().store.borrow().clone() else { return };
         let others: Vec<u32> = store
             .iter::<TrackItem>()
             .filter_map(Result::ok)
             .map(|i| i.data())
-            .filter(|d| d.kind == kind && d.index != index && d.default)
+            .filter(|d| d.kind == kind && d.index != index && if forced { d.forced } else { d.default })
             .map(|d| d.index)
             .collect();
+        let set = move |t: &mut TrackEdit, v: bool| {
+            if forced {
+                t.forced = Some(v)
+            } else {
+                t.default = Some(v)
+            }
+        };
         self.edit_settings(|s| {
-            s.edit_track(index, |t| t.default = Some(on));
+            s.edit_track(index, |t| set(t, on));
             if on {
                 for o in others {
-                    s.edit_track(o, |t| t.default = Some(false));
+                    s.edit_track(o, |t| set(t, false));
                 }
             }
         });
         self.refresh_track_rows();
+    }
+
+    // ------------------------------------------------------------ skrol (kao mkv-processor)
+
+    /// Kad se pojavi / nestane panel, tabela se skrati i GTK pomeri skrol da zadrži
+    /// kliknuti red — ovde se svaki takav pokušaj odmah vraća.
+    fn setup_tracks_scroll_pin(&self, scroller: &gtk::ScrolledWindow) {
+        let adj = scroller.vadjustment();
+        let pin = |pinned: Rc<Cell<Option<f64>>>| {
+            move |adj: &gtk::Adjustment| {
+                let Some(v) = pinned.get() else { return };
+                let target = v.min((adj.upper() - adj.page_size()).max(0.0));
+                if (adj.value() - target).abs() > 0.5 {
+                    adj.set_value(target);
+                }
+            }
+        };
+        adj.connect_value_changed(pin(self.tracks().pinned_scroll.clone()));
+        adj.connect_changed(pin(self.tracks().pinned_scroll.clone()));
+    }
+
+    /// Zaključaj skrol; posle 150 ms otključaj i pomeri najmanje što treba da izabrani
+    /// red bude vidljiv (redovi su iste visine — pozicija iz `upper / n`).
+    fn pin_tracks_scroll(&self, pos: u32) {
+        let t = self.tracks();
+        let Some(scroller) = t.scroller.borrow().clone() else { return };
+        let Some(store) = t.store.borrow().clone() else { return };
+        let n = store.n_items();
+        let adj = scroller.vadjustment();
+        if t.pinned_scroll.get().is_none() {
+            t.pinned_scroll.set(Some(adj.value()));
+        }
+        let version = t.pin_version.get().wrapping_add(1);
+        t.pin_version.set(version);
+        let (pinned, pin_version) = (t.pinned_scroll.clone(), t.pin_version.clone());
+        glib::timeout_add_local_once(Duration::from_millis(150), move || {
+            if pin_version.get() != version {
+                return;
+            }
+            pinned.set(None);
+            if n == 0 || pos == gtk::INVALID_LIST_POSITION || adj.upper() <= 0.0 {
+                return;
+            }
+            let row_h = adj.upper() / n as f64;
+            let (top, bottom) = (pos as f64 * row_h, (pos + 1) as f64 * row_h);
+            if top < adj.value() {
+                adj.set_value(top);
+            } else if bottom > adj.value() + adj.page_size() {
+                adj.set_value(bottom - adj.page_size());
+            }
+        });
     }
 
     // ------------------------------------------------------------ kolone
 
     fn build_track_columns(&self, view: &gtk::ColumnView) {
-        // ✓ zadrži
-        self.add_check_column(view, "✓", "Keep this track", |d| d.kind != Kind::Video, |d| d.keep, |win, d, on| {
-            win.edit_track(d.index, |t| t.keep = Some(on));
-            win.fill_track_panel();
-        });
-        add_label_column(view, "#", 40, false, |d| (d.index.to_string(), false));
-        add_label_column(view, "Type", 80, false, |d| {
-            (match d.kind {
-                Kind::Video => "Video",
-                Kind::Audio => "Audio",
-                Kind::Subtitle => "Subtitle",
-            }
-            .into(), false)
-        });
-        add_label_column(view, "Codec", 170, true, |d| (d.codec.clone(), false));
-        add_label_column(view, "Language", 80, false, |d| (d.language.clone(), false));
-        add_label_column(view, "Title", 150, true, |d| (d.title.clone(), false));
-        add_label_column(view, "Action", 130, true, |d| (d.action.clone(), true));
-        self.add_check_column(
+        self.add_select_column(view);
+        add_label_column(view, "Index", 50, |d| d.index.to_string(), false);
+        add_label_column(
             view,
-            "Default",
-            "Default track — players pick it first (one per type)",
-            |d| d.kind != Kind::Video && d.keep,
-            |d| d.default,
-            |win, d, on| {
-                win.set_track_default(d.index, d.kind, on);
-                win.fill_track_panel();
+            "Type",
+            70,
+            |d| {
+                match d.kind {
+                    Kind::Video => "Video",
+                    Kind::Audio => "Audio",
+                    Kind::Subtitle => "Subtitle",
+                }
+                .into()
             },
+            false,
         );
-        self.add_check_column(
-            view,
-            "Forced",
-            "Forced — shown even when subtitles are off",
-            |d| d.kind == Kind::Subtitle && d.keep,
-            |d| d.forced,
-            |win, d, on| {
-                win.edit_track(d.index, |t| t.forced = Some(on));
-                win.fill_track_panel();
-            },
-        );
+        add_label_column(view, "Codec", 80, |d| d.codec.clone(), false);
+        add_label_column(view, "Language", 80, |d| d.language.clone(), false);
+        add_label_column(view, "Title", 120, |d| d.title.clone(), false);
+        add_label_column(view, "Action", 100, |d| d.action.clone(), true);
+        self.add_radio_column(view, "Default", "Default track — one audio and one subtitle", false);
+        self.add_radio_column(view, "Forced", "Forced subtitle — shown even when subtitles are off (one subtitle)", true);
     }
 
-    fn add_check_column(
-        &self,
-        view: &gtk::ColumnView,
-        title: &str,
-        tooltip: &str,
-        sensitive: impl Fn(&RowData) -> bool + 'static,
-        value: impl Fn(&RowData) -> bool + 'static,
-        apply: impl Fn(&Window, &RowData, bool) + 'static,
-    ) {
+    /// Select: checkbox (video je uvek uključen). Visinu reda (36 px) drži 28×28 ćelija.
+    fn add_select_column(&self, view: &gtk::ColumnView) {
         let factory = gtk::SignalListItemFactory::new();
-        let tooltip = tooltip.to_owned();
-        let apply = std::rc::Rc::new(apply);
         let win = self.downgrade();
         factory.connect_setup(move |_, obj| {
             let cell = obj.downcast_ref::<gtk::ColumnViewCell>().unwrap();
-            let check = gtk::CheckButton::builder().halign(gtk::Align::Center).tooltip_text(&tooltip).build();
-            let updating = std::rc::Rc::new(Cell::new(false));
-            let (apply, win, cell_weak, upd) = (apply.clone(), win.clone(), cell.downgrade(), updating.clone());
+            let check = gtk::CheckButton::new();
+            check.set_halign(gtk::Align::Center);
+            check.set_valign(gtk::Align::Center);
+            check.set_size_request(28, 28);
+            check.set_tooltip_text(Some("Include in output"));
+            let (win, cell_weak) = (win.clone(), cell.downgrade());
             check.connect_toggled(move |c| {
-                if upd.get() {
+                let (Some(win), Some(cell)) = (win.upgrade(), cell_weak.upgrade()) else { return };
+                let Some(item) = cell.item().and_downcast::<TrackItem>() else { return };
+                let d = item.data();
+                if d.kind == Kind::Video || d.keep == c.is_active() {
                     return;
                 }
-                let (Some(win), Some(cell)) = (win.upgrade(), cell_weak.upgrade()) else { return };
-                if let Some(item) = cell.item().and_downcast::<TrackItem>() {
-                    apply(&win, &item.data(), c.is_active());
-                }
+                let on = c.is_active();
+                win.edit_track(d.index, |t| {
+                    t.keep = (!on).then_some(false);
+                    // Isključena traka ne može biti default / forced.
+                    if !on {
+                        t.default = None;
+                        t.forced = None;
+                    }
+                });
+                win.fill_track_panel();
             });
-            unsafe { check.set_data("recast-updating", updating) };
             cell.set_child(Some(&check));
         });
-        let sensitive = std::rc::Rc::new(sensitive);
-        let value = std::rc::Rc::new(value);
-        bind_cell(&factory, move |w: &gtk::CheckButton, d: &RowData| {
-            let updating: Option<std::ptr::NonNull<std::rc::Rc<Cell<bool>>>> = unsafe { w.data("recast-updating") };
-            let updating = updating.map(|p| unsafe { p.as_ref().clone() });
-            if let Some(u) = &updating {
-                u.set(true);
+        bind_cell(&factory, |c: &gtk::CheckButton, d: &RowData| {
+            if c.is_active() != d.keep {
+                c.set_active(d.keep);
             }
-            w.set_active(value(d));
-            w.set_sensitive(sensitive(d));
-            w.set_opacity(if sensitive(d) || d.kind != Kind::Video { 1.0 } else { 0.0 });
-            if let Some(u) = &updating {
-                u.set(false);
+            c.set_sensitive(d.kind != Kind::Video);
+            c.set_tooltip_text(Some(if d.kind == Kind::Video { "Video is always included" } else { "Include in output" }));
+        });
+        add_column(view, "Select", 56, false, factory);
+    }
+
+    /// Radio kolona (isključiva): Default (jedan audio + jedan titl) i Forced (jedan
+    /// titl). Klik na uključeno dugme ga isključuje.
+    fn add_radio_column(&self, view: &gtk::ColumnView, title: &str, tooltip: &str, forced: bool) {
+        let factory = gtk::SignalListItemFactory::new();
+        let win = self.downgrade();
+        let tooltip = tooltip.to_owned();
+        factory.connect_setup(move |_, obj| {
+            let cell = obj.downcast_ref::<gtk::ColumnViewCell>().unwrap();
+            let radio = gtk::CheckButton::new();
+            radio.set_halign(gtk::Align::Center);
+            radio.set_tooltip_text(Some(&tooltip));
+            // Grupa sa skrivenim dugmetom → izgled radio dugmeta.
+            let anchor = gtk::CheckButton::new();
+            radio.set_group(Some(&anchor));
+            unsafe { radio.set_data("recast-radio-anchor", anchor) };
+            // Radio u grupi se klikom ne isključuje — ovde da.
+            let click = gtk::GestureClick::new();
+            click.set_propagation_phase(gtk::PropagationPhase::Capture);
+            click.connect_released(|gesture, _, _, _| {
+                let Some(radio) = gesture.widget().and_downcast::<gtk::CheckButton>() else { return };
+                if radio.is_active() {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    radio_off(&radio);
+                }
+            });
+            radio.add_controller(click);
+            let (win, cell_weak) = (win.clone(), cell.downgrade());
+            radio.connect_toggled(move |r| {
+                let (Some(win), Some(cell)) = (win.upgrade(), cell_weak.upgrade()) else { return };
+                let Some(item) = cell.item().and_downcast::<TrackItem>() else { return };
+                let d = item.data();
+                let current = if forced { d.forced } else { d.default };
+                if current == r.is_active() {
+                    return;
+                }
+                win.set_track_flag(d.index, d.kind, forced, r.is_active());
+            });
+            cell.set_child(Some(&radio));
+        });
+        bind_cell(&factory, move |r: &gtk::CheckButton, d: &RowData| {
+            let applies = if forced { d.kind == Kind::Subtitle } else { d.kind != Kind::Video };
+            r.set_visible(applies);
+            r.set_sensitive(d.keep);
+            let value = if forced { d.forced } else { d.default };
+            if r.is_active() != value {
+                if value {
+                    r.set_active(true);
+                } else {
+                    radio_off(r);
+                }
             }
         });
-        let column = gtk::ColumnViewColumn::new(Some(title), Some(factory));
-        column.set_fixed_width(if title == "✓" { 36 } else { 64 });
-        view.append_column(&column);
+        // Default uži; Forced je poslednja kolona — 60 px da naslov ne pređe kraj linije.
+        add_column(view, title, if forced { 60 } else { 50 }, false, factory);
     }
 
     // ------------------------------------------------------------ panel ispod tabele
 
-    fn fill_track_panel(&self) {
-        let imp = self.imp();
-        let Some(panel) = imp.tracks_panel.borrow().clone() else { return };
-        while let Some(c) = panel.first_child() {
-            panel.remove(&c);
-        }
+    pub(super) fn fill_track_panel(&self) {
+        let t = self.tracks();
+        let (Some(panel), Some(list)) = (t.panel.borrow().clone(), t.panel_list.borrow().clone()) else { return };
+        let Some((image, label)) = t.panel_title.borrow().clone() else { return };
+        list.remove_all();
         let Some(group) = self.work() else { return };
         let Some(info) = group.template().and_then(|t| t.info()) else { return };
-        let Some(index) = imp.tracks_selected.get() else {
-            let hint = gtk::Label::builder()
-                .label("Select a track to change its conversion, language, title and flags")
-                .css_classes(["dim-label"])
-                .margin_top(12)
-                .build();
-            panel.append(&hint);
+        let Some(index) = t.selected.get() else {
+            panel.set_visible(false);
             return;
         };
         let s = group.settings();
         let Some(r) = plan::resolve(&info, &s) else { return };
         let e = s.track(index);
+        let lang_code = |l: &Option<String>| l.clone().unwrap_or_else(|| "und".into());
 
-        let pref = adw::PreferencesGroup::new();
         if r.video.stream.index == index {
-            pref.set_title("Video");
-            pref.set_description(Some(&format!("{} · {}×{}", r.video.stream.codec_label(), r.video.stream.width, r.video.stream.height)));
-            let open = adw::ButtonRow::builder().title("Open Video Settings").end_icon_name("go-next-symbolic").build();
+            let v = &r.video.stream;
+            image.set_icon_name(Some("video-x-generic-symbolic"));
+            label.set_text(&format!("Video · {} · {}×{}", v.codec_label(), v.width, v.height));
+            list.append(&self.language_row(index, &lang_code(&v.language), e.language.as_deref()));
+            list.append(&self.title_row(index, v.title.as_deref().unwrap_or(""), e.title.as_deref()));
+            let open = adw::ButtonRow::builder().title("Video Settings").end_icon_name("go-next-symbolic").build();
             open.connect_activated(clone!(
                 #[weak(rename_to = win)]
                 self,
                 move |_| win.imp().view_stack.set_visible_child_name("video")
             ));
-            self.add_meta_rows(&pref, index, r.video.stream.language.clone(), r.video.stream.title.clone(), &e);
-            pref.add(&open);
+            list.append(&open);
         } else if let Some(a) = r.audio.iter().find(|a| a.stream.index == index) {
-            pref.set_title(&format!("Audio · {} {}", a.stream.codec_label(), a.stream.channels_label()));
-            let mut desc = vec![a.stream.language.clone().unwrap_or_else(|| "und".into())];
+            image.set_icon_name(Some("audio-x-generic-symbolic"));
+            let mut name = vec![format!("{} {}", a.stream.codec_label(), a.stream.channels_label())];
             if let Some(b) = a.stream.bit_rate {
-                desc.push(format_bitrate(b));
+                name.push(format_bitrate(b));
             }
-            if let Some(t) = &a.stream.title {
-                desc.push(t.clone());
+            label.set_text(&format!("Audio · {}", name.join(" · ")));
+            if !a.keep {
+                list.append(&dim_row("Not included — check it in the list to keep this track"));
+            } else {
+                list.append(&self.language_row(index, &lang_code(&a.stream.language), e.language.as_deref()));
+                list.append(&self.title_row(index, a.stream.title.as_deref().unwrap_or(""), e.title.as_deref()));
+                list.append(&self.conversion_row(a, &e, info.duration));
             }
-            pref.add(&source_row(&desc.join(" · ")));
-            self.add_keep_row(&pref, index, a.keep);
-            if a.keep {
-                let auto_codec = rules::default_codec(&a.stream);
-                let codecs = [AudioCodec::Copy, AudioCodec::Opus, AudioCodec::Flac];
-                let pos = |c: AudioCodec| codecs.iter().position(|x| *x == c).unwrap_or(0) as u32;
-                let conv = self.track_combo(
-                    "Conversion",
-                    "Copy keeps the original (Atmos objects, lossless) · Opus is small · FLAC is lossless",
-                    &["Copy original", "Opus", "FLAC (lossless)"],
-                    pos(auto_codec),
-                    e.codec.map(pos),
-                    index,
-                    move |t, v| t.codec = v.map(|v| codecs[v as usize]),
-                );
-                pref.add(&conv);
-                if a.codec == AudioCodec::Opus {
-                    let auto_br = rules::opus_bitrate(a.out_channels());
-                    pref.add(&self.track_spin(
-                        "Bitrate (kb/s)",
-                        "Opus: 192 for 2.0, 384 for 5.1, 512 for 7.1 is transparent for most people",
-                        (32.0, 512.0, 16.0),
-                        auto_br as f64,
-                        e.bitrate.map(f64::from),
-                        index,
-                        |t, v| t.bitrate = v.map(|v| v as u32),
-                    ));
-                }
-                if a.codec != AudioCodec::Copy || e.downmix.is_some() {
-                    let mixes = [Downmix::Keep, Downmix::Surround51, Downmix::Stereo];
-                    let mpos = |m: Downmix| mixes.iter().position(|x| *x == m).unwrap_or(0) as u32;
-                    pref.add(&self.track_combo(
-                        "Channels",
-                        "Downmix uses FFmpeg's standard matrix",
-                        &["Keep", "Downmix to 5.1", "Downmix to 2.0"],
-                        0,
-                        e.downmix.map(mpos),
-                        index,
-                        move |t, v| t.downmix = v.map(|v| mixes[v as usize]),
-                    ));
-                }
-                if rules::is_atmos(&a.stream) && a.codec != AudioCodec::Copy {
-                    pref.add(&warning_row("Atmos objects are lost when converting — choose Copy original to keep them"));
-                }
-                if a.codec == AudioCodec::Opus && a.downmix == Downmix::Keep {
-                    let layout = a.stream.layout.as_deref().unwrap_or("");
-                    if matches!((a.stream.channels, layout), (Some(6), l) if l != "5.1") || matches!((a.stream.channels, layout), (Some(8), l) if l != "7.1") {
-                        pref.add(&info_row(&format!("{layout} is remapped to the standard layout for Opus — handled automatically")));
+        } else if let Some(st) = r.subtitles.iter().find(|t| t.stream.index == index) {
+            image.set_icon_name(Some("media-view-subtitles-symbolic"));
+            let image_based = is_image_subtitle(&st.stream.codec);
+            label.set_text(&format!(
+                "Subtitle · {} · {}",
+                codec_display(&st.stream.codec),
+                if image_based { "image, copied as is" } else { "text" }
+            ));
+            if !st.keep {
+                list.append(&dim_row("Not included — check it in the list to keep this track"));
+            } else {
+                list.append(&self.language_row(index, &lang_code(&st.stream.language), e.language.as_deref()));
+                list.append(&self.title_row(index, st.stream.title.as_deref().unwrap_or(""), e.title.as_deref()));
+            }
+        }
+        panel.set_visible(true);
+    }
+
+    /// Language: katalog iz mkv-processor-a („Serbian — sr“); u fajl ide ISO 639-2/B.
+    fn language_row(&self, index: u32, source: &str, edited: Option<&str>) -> adw::ComboRow {
+        let source_tag = catalog::normalize_language(source).unwrap_or_else(|| source.to_string());
+        let current_tag =
+            edited.map(|c| catalog::normalize_language(c).unwrap_or_else(|| c.to_string())).unwrap_or(source_tag.clone());
+        let mut ids: Vec<String> = vec![current_tag.clone(), source_tag.clone()];
+        for d in ["sr", "hr", "bs", "en", "de", "fr", "it", "es", "ru", "ja", "und"] {
+            ids.push(d.to_string());
+        }
+        let mut unique: Vec<String> = Vec::new();
+        for id in ids {
+            if !unique.iter().any(|u| u.eq_ignore_ascii_case(&id)) {
+                unique.push(id);
+            }
+        }
+        let refs: Vec<&str> = unique.iter().map(String::as_str).collect();
+        let row = adw::ComboRow::new();
+        row.set_title("Language");
+        row.set_model(Some(&gtk::StringList::new(&refs)));
+        set_combo_factories(&row, |id| if id == "und" { "Undetermined — und".into() } else { catalog::language_label(id) });
+        row.set_selected(0);
+        let reset = reset_button(&format!("Back to the source: {}", catalog::language_name(&source_tag)));
+        reset.set_visible(!current_tag.eq_ignore_ascii_case(&source_tag));
+        row.add_suffix(&reset);
+        let source_code = catalog::legacy_code(&source_tag);
+        row.connect_selected_notify(clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[weak]
+            reset,
+            #[strong]
+            source_tag,
+            move |r| {
+                let Some(id) = r.selected_item().and_downcast::<gtk::StringObject>().map(|s| s.string().to_string()) else {
+                    return;
+                };
+                let changed = !id.eq_ignore_ascii_case(&source_tag);
+                reset.set_visible(changed);
+                let code = catalog::legacy_code(&id);
+                let code = if id == "und" { "und".to_string() } else { code };
+                win.edit_track(index, |t| t.language = (code != source_code).then_some(code));
+            }
+        ));
+        reset.connect_clicked(clone!(
+            #[weak]
+            row,
+            #[strong]
+            source_tag,
+            move |_| {
+                if let Some(model) = row.model().and_downcast::<gtk::StringList>() {
+                    if let Some(p) = (0..model.n_items()).find(|&i| model.string(i).is_some_and(|s| s.eq_ignore_ascii_case(&source_tag))) {
+                        row.set_selected(p);
                     }
                 }
-                // Procena veličine po izboru.
-                if let Some(d) = info.duration {
-                    let opus = (a.bitrate as f64 * 1000.0 / 8.0 * d) as u64;
-                    let copy = a.stream.bit_rate.map(|b| format_size((b as f64 / 8.0 * d) as u64)).unwrap_or_else(|| "?".into());
-                    pref.add(&info_row(&format!("Size: Opus {}k ≈ {} · Copy ≈ {copy}", a.bitrate, format_size(opus))));
-                }
-                self.add_meta_rows(&pref, index, a.stream.language.clone(), a.stream.title.clone(), &e);
-                self.add_flag_row(&pref, index, Kind::Audio, "Default", "Players pick this audio track first", a.default, a.stream.default, true);
-            }
-        } else if let Some(t) = r.subtitles.iter().find(|t| t.stream.index == index) {
-            let image = is_image_subtitle(&t.stream.codec);
-            pref.set_title(&format!("Subtitle · {}", codec_display(&t.stream.codec)));
-            let mut desc = vec![t.stream.language.clone().unwrap_or_else(|| "und".into())];
-            if let Some(title) = &t.stream.title {
-                desc.push(title.clone());
-            }
-            desc.push(
-                if image { "image-based — copied as is (no OCR)" } else { "text — copied (MP4 text becomes SRT)" }.into(),
-            );
-            pref.add(&source_row(&desc.join(" · ")));
-            self.add_keep_row(&pref, index, t.keep);
-            if t.keep {
-                self.add_meta_rows(&pref, index, t.stream.language.clone(), t.stream.title.clone(), &e);
-                self.add_flag_row(&pref, index, Kind::Subtitle, "Default", "Players show this subtitle first", t.default, t.stream.default, true);
-                self.add_flag_row(&pref, index, Kind::Subtitle, "Forced", "Shown even when subtitles are off", t.forced, t.stream.forced, false);
-            }
-        }
-        panel.append(&pref);
-    }
-
-    fn add_keep_row(&self, pref: &adw::PreferencesGroup, index: u32, keep: bool) {
-        let row = adw::SwitchRow::builder().title("Keep Track").active(keep).build();
-        set_auto_subtitle(row.upcast_ref(), !keep, "keep", "turn off to leave this track out of the output");
-        row.connect_active_notify(clone!(
-            #[weak(rename_to = win)]
-            self,
-            move |r| {
-                let on = r.is_active();
-                win.edit_track(index, |t| t.keep = (!on).then_some(false));
-                win.fill_track_panel();
             }
         ));
-        pref.add(&row);
+        row
     }
 
-    fn add_meta_rows(&self, pref: &adw::PreferencesGroup, index: u32, lang: Option<String>, title: Option<String>, e: &crate::queue::settings::TrackEdit) {
-        for (name, source, current, is_lang) in [
-            ("Language", lang.unwrap_or_default(), e.language.clone(), true),
-            ("Title", title.unwrap_or_default(), e.title.clone(), false),
-        ] {
-            let row = adw::EntryRow::builder().title(name).build();
-            row.set_text(current.as_deref().unwrap_or(&source));
-            let reset = reset_button(&if source.is_empty() { "Back to the source (empty)".to_string() } else { format!("Back to the source: {source}") });
-            reset.set_visible(current.as_deref().is_some_and(|c| c != source));
-            row.add_suffix(&reset);
-            row.connect_changed(clone!(
-                #[weak(rename_to = win)]
-                self,
-                #[weak]
-                reset,
-                #[strong]
-                source,
-                move |r| {
-                    let text = r.text().to_string();
-                    let changed = text != source;
-                    reset.set_visible(changed);
-                    win.edit_track(index, |t| {
-                        let v = changed.then_some(text);
-                        if is_lang { t.language = v } else { t.title = v }
-                    });
-                }
-            ));
-            reset.connect_clicked(clone!(
-                #[weak]
-                row,
-                #[strong]
-                source,
-                move |_| row.set_text(&source)
-            ));
-            if is_lang {
-                row.set_tooltip_text(Some("ISO 639-2 code, e.g. eng, srp, hrv, ger"));
-            }
-            pref.add(&row);
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn add_flag_row(&self, pref: &adw::PreferencesGroup, index: u32, kind: Kind, title: &str, hint: &str, value: bool, source: bool, exclusive: bool) {
-        let row = adw::SwitchRow::builder().title(title).active(value).build();
-        set_auto_subtitle(row.upcast_ref(), value != source, if source { "on" } else { "off" }, hint);
-        row.connect_active_notify(clone!(
+    /// Title: `AdwEntryRow`, izmena odmah; ↶ vraća naslov iz izvora (kao u mkv-processor-u).
+    fn title_row(&self, index: u32, source: &str, edited: Option<&str>) -> adw::EntryRow {
+        let row = adw::EntryRow::new();
+        row.set_title("Title");
+        row.set_text(edited.unwrap_or(source));
+        let reset = reset_button(&if source.is_empty() { "Back to the source (no title)".to_string() } else { format!("Back to the source: {source}") });
+        reset.set_visible(edited.is_some_and(|e| e != source));
+        row.add_suffix(&reset);
+        let source = source.to_owned();
+        row.connect_changed(clone!(
             #[weak(rename_to = win)]
             self,
+            #[weak]
+            reset,
+            #[strong]
+            source,
             move |r| {
-                let on = r.is_active();
-                if exclusive {
-                    win.set_track_default(index, kind, on);
-                } else {
-                    win.edit_track(index, |t| t.forced = Some(on));
-                }
-                win.fill_track_panel();
+                let text = r.text().to_string();
+                let changed = text != source;
+                reset.set_visible(changed);
+                win.edit_track(index, |t| t.title = changed.then_some(text));
             }
         ));
-        pref.add(&row);
+        reset.connect_clicked(clone!(
+            #[weak]
+            row,
+            #[strong]
+            source,
+            move |_| row.set_text(&source)
+        ));
+        row
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn track_combo(
+    /// Conversion (sklopivo, kao u mkv-processor-u): podnaslov kaže šta će biti
+    /// („Opus 384k · ≈ 960 kB · suggested“), unutra Format / Bitrate / Channels.
+    fn conversion_row(&self, a: &plan::ResolvedAudio, e: &TrackEdit, duration: Option<f64>) -> adw::ExpanderRow {
+        let index = a.stream.index;
+        let row = adw::ExpanderRow::new();
+        row.set_title("Conversion");
+        let auto_codec = rules::default_codec(&a.stream);
+        let edited = e.codec.is_some() || e.bitrate.is_some() || e.downmix.is_some();
+        let mut summary = vec![a.action_label()];
+        if let Some(d) = duration {
+            let size = match a.codec {
+                AudioCodec::Opus => Some((a.bitrate as f64 * 1000.0 / 8.0 * d) as u64),
+                _ => a.stream.bit_rate.map(|b| (b as f64 / 8.0 * d) as u64),
+            };
+            if let Some(sz) = size {
+                summary.push(format!("≈ {}", format_size(sz)));
+            }
+        }
+        summary.push(if edited { "changed".into() } else { "suggested".into() });
+        row.set_use_markup(false);
+        row.set_subtitle(&summary.join(" · "));
+        if edited {
+            row.add_css_class("changed-row");
+        }
+        row.set_expanded(self.tracks().conversion_open.get());
+        row.connect_expanded_notify(clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |r| win.tracks().conversion_open.set(r.is_expanded())
+        ));
+
+        // Format
+        let codecs = [AudioCodec::Copy, AudioCodec::Opus, AudioCodec::Flac];
+        let pos = |c: AudioCodec| codecs.iter().position(|x| *x == c).unwrap_or(0) as u32;
+        let format = self.panel_combo(
+            "Format",
+            &["Copy original", "Opus", "FLAC (lossless)"],
+            pos(auto_codec),
+            e.codec.map(pos),
+            index,
+            move |t, v| t.codec = v.map(|v| codecs[v as usize]),
+        );
+        row.add_row(&format);
+        if a.codec == AudioCodec::Opus {
+            row.add_row(&self.panel_spin(
+                "Bitrate (kb/s)",
+                (32.0, 512.0, 16.0),
+                rules::opus_bitrate(a.out_channels()) as f64,
+                e.bitrate.map(f64::from),
+                index,
+                |t, v| t.bitrate = v.map(|v| v as u32),
+            ));
+        }
+        if a.codec != AudioCodec::Copy || e.downmix.is_some() {
+            let mixes = [Downmix::Keep, Downmix::Surround51, Downmix::Stereo];
+            let mpos = |m: Downmix| mixes.iter().position(|x| *x == m).unwrap_or(0) as u32;
+            row.add_row(&self.panel_combo(
+                "Channels",
+                &["Keep", "Downmix to 5.1", "Downmix to 2.0"],
+                0,
+                e.downmix.map(mpos),
+                index,
+                move |t, v| t.downmix = v.map(|v| mixes[v as usize]),
+            ));
+        }
+        if rules::is_atmos(&a.stream) && a.codec != AudioCodec::Copy {
+            let w = dim_row("⚠ Atmos objects are lost when converting — Copy original keeps them");
+            w.add_css_class("warning");
+            row.add_row(&w);
+        }
+        let layout = a.stream.layout.as_deref().unwrap_or("");
+        if a.codec == AudioCodec::Opus
+            && a.downmix == Downmix::Keep
+            && ((a.stream.channels == Some(6) && layout != "5.1") || (a.stream.channels == Some(8) && layout != "7.1"))
+        {
+            row.add_row(&dim_row(&format!("{layout} is remapped to the standard layout for Opus — automatic")));
+        }
+        row
+    }
+
+    fn panel_combo(
         &self,
         title: &str,
-        hint: &str,
         items: &[&str],
         auto: u32,
         current: Option<u32>,
         index: u32,
-        apply: impl Fn(&mut crate::queue::settings::TrackEdit, Option<u32>) + Clone + 'static,
+        apply: impl Fn(&mut TrackEdit, Option<u32>) + Clone + 'static,
     ) -> adw::ComboRow {
-        let row = adw::ComboRow::builder()
-            .title(title)
-            .model(&gtk::StringList::new(items))
-            .selected(current.unwrap_or(auto))
-            .use_subtitle(false)
-            .build();
-        let reset = reset_button(&format!("Back to the suggestion ({})", items[auto as usize]));
+        let row = adw::ComboRow::new();
+        row.set_title(title);
+        row.set_model(Some(&gtk::StringList::new(items)));
+        let labels: Vec<String> = items.iter().map(|s| s.to_string()).collect();
+        set_combo_factories(&row, move |s| s.to_string());
+        row.set_selected(current.unwrap_or(auto));
+        let reset = reset_button(&format!("Back to the suggestion ({})", labels[auto as usize]));
         reset.set_visible(row.selected() != auto);
         row.add_suffix(&reset);
-        set_auto_subtitle(row.upcast_ref(), row.selected() != auto, items[auto as usize], hint);
         row.connect_selected_notify(clone!(
             #[weak(rename_to = win)]
             self,
@@ -604,7 +824,7 @@ impl Window {
                 let v = r.selected();
                 let apply = apply.clone();
                 win.edit_track(index, move |t| apply(t, (v != auto).then_some(v)));
-                // Konverzija menja koji redovi postoje (bitrate, kanali) — panel iznova, posle popover-a.
+                // Format menja koji redovi postoje — panel iznova, posle zatvaranja popover-a.
                 glib::idle_add_local_once(clone!(
                     #[weak]
                     win,
@@ -620,37 +840,29 @@ impl Window {
         row
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn track_spin(
+    fn panel_spin(
         &self,
         title: &str,
-        hint: &str,
         (min, max, step): (f64, f64, f64),
         auto: f64,
         current: Option<f64>,
         index: u32,
-        apply: impl Fn(&mut crate::queue::settings::TrackEdit, Option<f64>) + Clone + 'static,
+        apply: impl Fn(&mut TrackEdit, Option<f64>) + Clone + 'static,
     ) -> adw::SpinRow {
         let row = adw::SpinRow::with_range(min, max, step);
         row.set_title(title);
         row.set_value(current.unwrap_or(auto));
         let reset = reset_button(&format!("Back to the suggestion ({auto})"));
+        reset.set_visible(row.value() != auto);
         row.add_suffix(&reset);
-        let hint = hint.to_owned();
-        let update = move |row: &adw::SpinRow, reset: &gtk::Button| {
-            let changed = row.value() != auto;
-            reset.set_visible(changed);
-            set_auto_subtitle(row.upcast_ref(), changed, &format!("{auto}"), &hint);
-        };
-        update(&row, &reset);
         row.connect_value_notify(clone!(
             #[weak(rename_to = win)]
             self,
             #[weak]
             reset,
             move |r| {
-                update(r, &reset);
                 let v = r.value();
+                reset.set_visible(v != auto);
                 let apply = apply.clone();
                 win.edit_track(index, move |t| apply(t, (v != auto).then_some(v)));
             }
@@ -664,69 +876,87 @@ impl Window {
     }
 }
 
-/// „Source: eng · 4.2 Mb/s · naslov“ — bez markup-a (naslovi traka imaju `&`, `'`).
-fn source_row(text: &str) -> adw::ActionRow {
-    plain_row("Source", text)
-}
-
-/// Red bez markup-a; podnaslov POSLE `use_markup(false)` (u builder-u redosled nije zagarantovan).
-fn plain_row(title: &str, subtitle: &str) -> adw::ActionRow {
-    let row = adw::ActionRow::builder().use_markup(false).build();
-    row.set_title(title);
-    row.set_subtitle(subtitle);
-    row
-}
-
-fn warning_row(text: &str) -> adw::ActionRow {
-    let row = plain_row("⚠ Warning", text);
-    row.add_css_class("warning");
-    row
-}
-
-fn info_row(text: &str) -> adw::ActionRow {
-    let row = plain_row("", text);
+/// Red sa prigušenim tekstom (napomena u panelu); bez markup-a.
+fn dim_row(text: &str) -> adw::ActionRow {
+    let row = adw::ActionRow::builder().use_markup(false).activatable(false).build();
+    row.set_title(text);
     row.add_css_class("dim-label");
     row
 }
 
-/// Kolona sa tekstom; `accent_if_edited`: kolona Action — ručna izmena istaknuta.
-fn add_label_column(
-    view: &gtk::ColumnView,
-    title: &str,
-    width: i32,
-    expand: bool,
-    text: impl Fn(&RowData) -> (String, bool) + 'static,
-) {
-    let factory = gtk::SignalListItemFactory::new();
-    factory.connect_setup(|_, obj| {
-        let cell = obj.downcast_ref::<gtk::ColumnViewCell>().unwrap();
-        let label = gtk::Label::builder().xalign(0.0).ellipsize(pango::EllipsizeMode::End).build();
-        cell.set_child(Some(&label));
-    });
-    bind_cell(&factory, move |l: &gtk::Label, d: &RowData| {
-        let (t, is_action) = text(d);
-        // use-markup je isključen (podrazumevano) — `&` u naslovu traka je bezbedan.
-        l.set_text(&t);
-        l.set_tooltip_text((!t.is_empty()).then_some(t.as_str()));
-        for c in ["dim-label", "accent"] {
-            l.remove_css_class(c);
-        }
-        if !d.keep {
-            l.add_css_class("dim-label");
-        } else if is_action {
-            l.add_css_class(if d.edited { "accent" } else { "dim-label" });
-        }
-    });
+/// Factory za ComboRow (kao `setup_combo_row_factory` u mkv-processor-u): izabrana
+/// vrednost i stavke u meniju bez skraćivanja, stavke sa razmakom.
+pub(super) fn set_combo_factories(row: &adw::ComboRow, text: impl Fn(&str) -> String + Clone + 'static) {
+    let make = |padded: bool, text: Rc<dyn Fn(&str) -> String>| {
+        let factory = gtk::SignalListItemFactory::new();
+        factory.connect_setup(move |_, obj| {
+            let item = obj.downcast_ref::<gtk::ListItem>().unwrap();
+            let label = gtk::Label::new(None);
+            label.set_ellipsize(pango::EllipsizeMode::None);
+            if padded {
+                label.set_halign(gtk::Align::Start);
+                label.set_margin_start(8);
+                label.set_margin_end(8);
+                label.set_margin_top(6);
+                label.set_margin_bottom(6);
+            }
+            item.set_child(Some(&label));
+        });
+        factory.connect_bind(move |_, obj| {
+            let item = obj.downcast_ref::<gtk::ListItem>().unwrap();
+            if let (Some(s), Some(label)) = (item.item().and_downcast::<gtk::StringObject>(), item.child().and_downcast::<gtk::Label>()) {
+                label.set_text(&text(&s.string()));
+            }
+        });
+        factory
+    };
+    let text: Rc<dyn Fn(&str) -> String> = Rc::new(text);
+    row.set_factory(Some(&make(false, text.clone())));
+    row.set_list_factory(Some(&make(true, text)));
+}
+
+fn add_column(view: &gtk::ColumnView, title: &str, width: i32, expand: bool, factory: gtk::SignalListItemFactory) {
     let column = gtk::ColumnViewColumn::new(Some(title), Some(factory));
     column.set_fixed_width(width);
     column.set_expand(expand);
-    column.set_resizable(true);
     view.append_column(&column);
+}
+
+/// Tekst centriran, jedan red, „—“ za prazno; isključena traka prigušena (0.55);
+/// `action`: ručna izmena u accent boji.
+fn add_label_column(view: &gtk::ColumnView, title: &str, width: i32, text: fn(&RowData) -> String, action: bool) {
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(|_, obj| {
+        let cell = obj.downcast_ref::<gtk::ColumnViewCell>().unwrap();
+        let label = gtk::Label::new(None);
+        label.set_xalign(0.5);
+        label.set_ellipsize(pango::EllipsizeMode::End);
+        label.set_single_line_mode(true);
+        cell.set_child(Some(&label));
+    });
+    bind_cell(&factory, move |l: &gtk::Label, d: &RowData| {
+        let t = text(d);
+        let empty = t.is_empty();
+        l.set_text(if empty { "—" } else { &t });
+        l.set_tooltip_text((!empty).then_some(t.as_str()));
+        if empty {
+            l.add_css_class("dim-label");
+        } else {
+            l.remove_css_class("dim-label");
+        }
+        if action && d.action_edited && d.keep {
+            l.add_css_class("accent");
+        } else {
+            l.remove_css_class("accent");
+        }
+        l.set_opacity(if d.keep { 1.0 } else { 0.55 });
+    });
+    add_column(view, title, width, true, factory);
 }
 
 /// `bind` puni ćeliju i prati „changed“ signal stavke; `unbind` ga skida.
 fn bind_cell<W: IsA<gtk::Widget>>(factory: &gtk::SignalListItemFactory, update: impl Fn(&W, &RowData) + 'static) {
-    let update = std::rc::Rc::new(update);
+    let update = Rc::new(update);
     factory.connect_bind(move |_, obj| {
         let cell = obj.downcast_ref::<gtk::ColumnViewCell>().unwrap();
         let (Some(item), Some(widget)) = (cell.item().and_downcast::<TrackItem>(), cell.child().and_downcast::<W>()) else {
@@ -754,4 +984,32 @@ fn bind_cell<W: IsA<gtk::Widget>>(factory: &gtk::SignalListItemFactory, update: 
             }
         }
     });
+}
+
+/// Naslovi kolona centrirani (samo zaglavlje — ne ćelije u listview-u).
+fn center_header_labels(w: &gtk::Widget) {
+    if let Some(label) = w.downcast_ref::<gtk::Label>() {
+        label.set_xalign(0.5);
+        label.set_hexpand(true);
+        return;
+    }
+    if w.css_name() == "listview" {
+        return;
+    }
+    let mut child = w.first_child();
+    while let Some(c) = child {
+        center_header_labels(&c);
+        child = c.next_sibling();
+    }
+}
+
+/// Isključi radio dugme iz grupe: aktiviraj skriveni „anchor“ iste grupe.
+fn radio_off(radio: &gtk::CheckButton) {
+    radio.set_active(false);
+    if radio.is_active() {
+        let anchor: Option<std::ptr::NonNull<gtk::CheckButton>> = unsafe { radio.data("recast-radio-anchor") };
+        if let Some(anchor) = anchor {
+            unsafe { anchor.as_ref().set_active(true) };
+        }
+    }
 }

@@ -1,3 +1,7 @@
+// Katalog jezika iz mkv-processor-a (doslovna kopija; encoding deo se ne koristi).
+#[allow(dead_code)]
+mod catalog;
+mod catalog_iso639_3;
 mod config;
 mod encode;
 mod media;

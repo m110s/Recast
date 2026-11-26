@@ -108,10 +108,8 @@ pub struct Window {
     pub inhibit_cookie: Cell<u32>,
     /// Kartice Video / Tracks / Output su izgrađene za ovo stanje posla (vidi `refresh_job_pages`).
     pub pages_key: RefCell<String>,
-    /// Tracks: lista traka (tabela) i izabrana traka (indeks toka).
-    pub tracks_store: RefCell<Option<gio::ListStore>>,
-    pub tracks_selected: Cell<Option<u32>>,
-    pub tracks_panel: RefCell<Option<gtk::Box>>,
+    /// Tracks: tabela, izbor, panel, zaključan skrol (`tracks_page.rs`).
+    pub tracks: super::tracks_page::TracksState,
     /// Output: red sa punom putanjom izlaza (osvežava se pri izmeni).
     pub output_preview: RefCell<Option<adw::ActionRow>>,
     /// Zatvaranje posle potvrde „Stop and Quit“.

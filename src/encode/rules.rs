@@ -2,24 +2,37 @@
 //! trakama. Kartice Video / Tracks prikazuju ove vrednosti kao predlog i dozvoljavaju
 //! izmenu; kasnije ih menjaju i Preferences (profili, Tracks rules).
 
+use super::EncoderKind;
 use crate::{
     media::probe::{AudioStream, VideoStream},
     queue::settings::AudioCodec,
 };
 
-pub const DEFAULT_PRESET: u8 = 5;
+pub const DEFAULT_ENCODER: EncoderKind = EncoderKind::SvtAv1;
 pub const DEFAULT_TUNE: u8 = 0;
 /// Isključeno dok ne stigne merenje šuma.
 pub const DEFAULT_FILM_GRAIN: u8 = 0;
 pub const DEFAULT_KEYINT_SECS: u32 = 10;
 pub const DEFAULT_TEN_BIT: bool = true;
 
-/// CRF po visini slike: ≤720p 26, ≤1080p 28, veće (4K) 30.
-pub fn default_crf(v: &VideoStream) -> u8 {
-    match v.height {
-        0..=720 => 26,
-        721..=1200 => 28,
-        _ => 30,
+/// SVT-AV1 preset 5; x265 „slow“.
+pub fn default_preset(e: EncoderKind) -> u8 {
+    match e {
+        EncoderKind::SvtAv1 => 5,
+        EncoderKind::X265 => 6,
+    }
+}
+
+/// CRF po visini slike. SVT-AV1: ≤720p 26, ≤1080p 28, 4K 30. x265: 20 / 21 / 22.
+pub fn default_crf(e: EncoderKind, v: &VideoStream) -> u8 {
+    let tier = match v.height {
+        0..=720 => 0,
+        721..=1200 => 1,
+        _ => 2,
+    };
+    match e {
+        EncoderKind::SvtAv1 => [26, 28, 30][tier],
+        EncoderKind::X265 => [20, 21, 22][tier],
     }
 }
 
@@ -64,8 +77,9 @@ mod tests {
     #[test]
     fn crf_by_height() {
         let v = |h| VideoStream { height: h, ..Default::default() };
-        assert_eq!(default_crf(&v(720)), 26);
-        assert_eq!(default_crf(&v(1080)), 28);
-        assert_eq!(default_crf(&v(2160)), 30);
+        assert_eq!(default_crf(EncoderKind::SvtAv1, &v(720)), 26);
+        assert_eq!(default_crf(EncoderKind::SvtAv1, &v(1080)), 28);
+        assert_eq!(default_crf(EncoderKind::SvtAv1, &v(2160)), 30);
+        assert_eq!(default_crf(EncoderKind::X265, &v(1080)), 21);
     }
 }

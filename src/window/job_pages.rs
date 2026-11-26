@@ -39,8 +39,8 @@ impl Window {
             imp.video_bin.set_child(None::<&gtk::Widget>);
             imp.tracks_bin.set_child(None::<&gtk::Widget>);
             imp.output_bin.set_child(None::<&gtk::Widget>);
-            imp.tracks_store.replace(None);
-            imp.tracks_panel.replace(None);
+            imp.tracks.store.replace(None);
+            imp.tracks.panel.replace(None);
             imp.output_preview.replace(None);
             return;
         };
@@ -86,41 +86,106 @@ impl Window {
             return adw::StatusPage::builder().title("No Video Stream").build().upcast();
         };
         let v = &r.video.stream;
+        let enc = r.video.encoder;
         let page = adw::PreferencesPage::new();
 
-        let quality = adw::PreferencesGroup::builder()
-            .title("Quality")
+        // Prvo enkoder — od njega zavisi kodek (AV1 / HEVC) i sve ispod.
+        let encoder = adw::PreferencesGroup::builder()
+            .title("Encoder")
             .description("Every value starts as a suggestion (Auto). Change anything — ↶ brings the suggestion back.")
             .build();
+        let system = self.imp().system.get().cloned();
+        let names: Vec<String> = crate::encode::EncoderKind::ALL
+            .iter()
+            .map(|e| {
+                let installed = system.as_ref().is_none_or(|s| match e {
+                    crate::encode::EncoderKind::SvtAv1 => s.svtav1,
+                    crate::encode::EncoderKind::X265 => s.x265,
+                });
+                let what = match e {
+                    crate::encode::EncoderKind::SvtAv1 => "SVT-AV1 — AV1",
+                    crate::encode::EncoderKind::X265 => "x265 — HEVC (H.265)",
+                };
+                if installed { what.to_string() } else { format!("{what} (not installed)") }
+            })
+            .collect();
+        let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let pos = |e: crate::encode::EncoderKind| crate::encode::EncoderKind::ALL.iter().position(|x| *x == e).unwrap_or(0) as u32;
+        let encoder_row = self.combo_row(
+            "Encoder",
+            "AV1: smallest files, newer players · HEVC: plays almost everywhere",
+            &name_refs,
+            pos(rules::DEFAULT_ENCODER),
+            s.encoder.map(pos),
+            |s, v| {
+                s.encoder = v.map(|v| crate::encode::EncoderKind::ALL[v as usize]);
+                // Vrednosti zavise od enkodera — nazad na predlog novog enkodera.
+                s.crf = None;
+                s.preset = None;
+                s.tune = None;
+                s.film_grain = None;
+            },
+        );
+        // Redovi ispod zavise od enkodera — kartica iznova, posle zatvaranja popover-a.
+        encoder_row.connect_selected_notify(clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |_| {
+                glib::idle_add_local_once(clone!(
+                    #[weak]
+                    win,
+                    move || win.refresh_job_pages(true)
+                ));
+            }
+        ));
+        encoder.add(&encoder_row);
+        page.add(&encoder);
+
+        let quality = adw::PreferencesGroup::builder().title("Quality").build();
         let res = format!("{}p", v.height);
         quality.add(&self.spin_row(
             "CRF",
             &format!("Lower = better quality, bigger file · suggested for {res}"),
-            (0.0, 63.0, 1.0),
-            rules::default_crf(v) as f64,
+            (0.0, enc.max_crf() as f64, 1.0),
+            rules::default_crf(enc, v) as f64,
             s.crf.map(f64::from),
             |s, v| s.crf = v.map(|v| v as u8),
         ));
-        quality.add(&self.spin_row(
-            "Preset",
-            "Lower = slower and slightly better · 4–6 is the usual range",
-            (0.0, 13.0, 1.0),
-            rules::DEFAULT_PRESET as f64,
-            s.preset.map(f64::from),
-            |s, v| s.preset = v.map(|v| v as u8),
-        ));
-        quality.add(&self.spin_row(
-            "Film Grain",
-            "Grain synthesis strength, 0 = off · automatic suggestion comes with noise measurement",
-            (0.0, 50.0, 1.0),
-            rules::DEFAULT_FILM_GRAIN as f64,
-            s.film_grain.map(f64::from),
-            |s, v| s.film_grain = v.map(|v| v as u8),
-        ));
+        match enc.preset_names() {
+            None => quality.add(&self.spin_row(
+                "Preset",
+                "Lower = slower and slightly better · 4–6 is the usual range",
+                (0.0, enc.max_preset() as f64, 1.0),
+                rules::default_preset(enc) as f64,
+                s.preset.map(f64::from),
+                |s, v| s.preset = v.map(|v| v as u8),
+            )),
+            Some(names) => quality.add(&self.combo_row(
+                "Preset",
+                "Slower = smaller file at the same quality",
+                names,
+                rules::default_preset(enc) as u32,
+                s.preset.map(u32::from),
+                |s, v| s.preset = v.map(|v| v as u8),
+            )),
+        }
+        if enc.has_film_grain() {
+            quality.add(&self.spin_row(
+                "Film Grain",
+                "Grain synthesis, 0 = off · suggestion comes with noise measurement",
+                (0.0, 50.0, 1.0),
+                rules::DEFAULT_FILM_GRAIN as f64,
+                s.film_grain.map(f64::from),
+                |s, v| s.film_grain = v.map(|v| v as u8),
+            ));
+        }
         quality.add(&self.combo_row(
             "Tune",
-            "VQ looks sharper to the eye; PSNR / SSIM optimize for metrics",
-            &["VQ (visual quality)", "PSNR", "SSIM"],
+            match enc {
+                crate::encode::EncoderKind::SvtAv1 => "VQ looks sharper to the eye; PSNR / SSIM optimize for metrics",
+                crate::encode::EncoderKind::X265 => "Grain keeps film grain; Animation for cartoons",
+            },
+            enc.tunes(),
             rules::DEFAULT_TUNE as u32,
             s.tune.map(u32::from),
             |s, v| s.tune = v.map(|v| v as u8),
@@ -164,14 +229,6 @@ impl Window {
         }
         page.add(&picture);
 
-        let encoder = adw::PreferencesGroup::builder().title("Encoder").build();
-        encoder.add(
-            &adw::ActionRow::builder()
-                .title("SVT-AV1")
-                .subtitle("Software AV1 through FFmpeg (libsvtav1) · hardware AV1 (VAAPI) comes later")
-                .build(),
-        );
-        page.add(&encoder);
         page.upcast()
     }
 
@@ -467,9 +524,11 @@ impl Window {
         let row = adw::ComboRow::builder()
             .title(title)
             .model(&gtk::StringList::new(items))
-            .selected(current.unwrap_or(auto))
             .use_subtitle(false)
             .build();
+        // Izabrana vrednost i meni bez skraćivanja (kao u mkv-processor-u).
+        super::tracks_page::set_combo_factories(&row, |s| s.to_string());
+        row.set_selected(current.unwrap_or(auto));
         let reset = reset_button(&format!("Back to the suggestion ({})", items[auto as usize]));
         row.add_suffix(&reset);
         let (hint, auto_label) = (hint.to_owned(), items[auto as usize].to_owned());

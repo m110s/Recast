@@ -229,7 +229,7 @@ impl Window {
         self.show_sidebar_tab("info");
         imp.split_view.set_show_content(true);
         self.update_episode_marks(&group);
-        self.imp().tracks_selected.set(None);
+        self.imp().tracks.selected.set(None);
         self.show_item(show.or_else(|| group.template()));
         self.refresh_job_pages(true);
         self.ensure_probing();

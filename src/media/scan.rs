@@ -73,8 +73,9 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
             .file_name()
             .and_then(|n| n.to_str())
             .is_some_and(|n| n.starts_with('.'));
-        // Izlaz Recast-a (`AV1/` pored originala) se ne dodaje ponovo kao izvor.
-        let output = path.is_dir() && path.file_name().is_some_and(|n| n == crate::encode::plan::OUTPUT_DIR);
+        // Izlaz Recast-a (`AV1/`, `HEVC/` pored originala) se ne dodaje ponovo kao izvor.
+        let output = path.is_dir()
+            && path.file_name().is_some_and(|n| crate::encode::plan::is_output_dir_name(&n.to_string_lossy()));
         if hidden || output {
             continue;
         }
