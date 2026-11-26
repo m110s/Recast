@@ -1,18 +1,23 @@
 //! Od izvora (`MediaInfo`) + podešavanja posla do ffmpeg komande. Čista funkcija
-//! (bez procesa), da se argumenti testiraju.
+//! (bez procesa), da se argumenti testiraju. `resolve` razrešava Auto vrednosti —
+//! isti rezultat prikazuju kartice Video / Tracks / Output.
 //!
-//! Izlaz: MKV u podfolderu `AV1/` pored originala (isto ime fajla); piše se u
-//! `.part` fajl koji se preimenuje tek kad enkod uspe. Original se ne dira.
+//! Izlaz: MKV (podrazumevano u `AV1/` pored originala, isto ime); piše se u `.part`
+//! koji se preimenuje tek kad enkod uspe. Original se ne dira.
 
 use std::path::{Path, PathBuf};
 
-use super::{AudioAction, Encoder, SvtAv1, VideoParams, rules};
+use super::{Encoder, SvtAv1, VideoParams, rules};
 use crate::{
-    media::{MediaInfo, frames::CropRect, probe::AudioStream},
-    queue::settings::{Crop, JobSettings},
+    media::{
+        MediaInfo,
+        frames::CropRect,
+        probe::{AudioStream, SubtitleStream, VideoStream},
+    },
+    queue::settings::{AudioCodec, Crop, CropChoice, Downmix, JobSettings, TrackEdit},
 };
 
-/// Podfolder za izlaz (skeniranje foldera ga preskače — `media::scan`).
+/// Podrazumevani podfolder za izlaz (skeniranje foldera ga preskače — `media::scan`).
 pub const OUTPUT_DIR: &str = "AV1";
 
 /// Tagovi statistike iz MKV-a (mkvmerge) — posle ponovnog enkoda su netačni.
@@ -41,136 +46,284 @@ pub struct EncodePlan {
     pub duration: f64,
     /// „SVT-AV1 CRF 28 · preset 5 · 10-bit · crop 1920×800“.
     pub video: String,
-    /// „Opus 384k · Copy (TrueHD Atmos)“.
+    /// „Opus 384k + Copy TrueHD Atmos“.
     pub audio: String,
     pub warnings: Vec<String>,
 }
 
-/// Konačne vrednosti za ovaj izvor (Auto razrešen pravilima).
+// ---------------------------------------------------------------- razrešene vrednosti
+
 #[derive(Debug, Clone)]
-pub struct Resolved {
+pub struct ResolvedVideo {
+    pub stream: VideoStream,
     pub crf: u8,
     pub preset: u8,
+    pub film_grain: u8,
+    pub tune: u8,
+    pub ten_bit: bool,
+    pub keyint_secs: u32,
+    /// Crop koji se primenjuje (`None` = bez crop-a).
     pub crop: Option<CropRect>,
-    pub audio: Vec<(AudioStream, AudioAction)>,
-    pub subtitles: Vec<u32>,
+    pub language: Option<String>,
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedAudio {
+    pub stream: AudioStream,
+    pub keep: bool,
+    pub codec: AudioCodec,
+    pub bitrate: u32,
+    pub downmix: Downmix,
+    pub language: Option<String>,
+    pub title: Option<String>,
+    pub default: bool,
+    pub forced: bool,
+}
+
+impl ResolvedAudio {
+    /// Broj kanala izlaza (posle downmix-a).
+    pub fn out_channels(&self) -> u32 {
+        let src = self.stream.channels.unwrap_or(2);
+        self.downmix.channels().map(|c| c.min(src)).unwrap_or(src)
+    }
+
+    /// „Opus 384k“ / „Copy“ / „FLAC 2.0“ / „Drop“.
+    pub fn action_label(&self) -> String {
+        if !self.keep {
+            return "Drop".into();
+        }
+        let mix = match self.downmix {
+            Downmix::Keep => String::new(),
+            Downmix::Surround51 => " → 5.1".into(),
+            Downmix::Stereo => " → 2.0".into(),
+        };
+        match self.codec {
+            AudioCodec::Copy => "Copy".into(),
+            AudioCodec::Opus => format!("Opus {}k{mix}", self.bitrate),
+            AudioCodec::Flac => format!("FLAC{mix}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedSubtitle {
+    pub stream: SubtitleStream,
+    pub keep: bool,
+    pub language: Option<String>,
+    pub title: Option<String>,
+    pub default: bool,
+    pub forced: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Resolved {
+    pub video: ResolvedVideo,
+    pub audio: Vec<ResolvedAudio>,
+    pub subtitles: Vec<ResolvedSubtitle>,
+}
+
+/// Crop koji je analiza našla (bez crnih traka → `None`).
+pub fn auto_crop(v: &VideoStream, s: &JobSettings) -> Option<CropRect> {
+    match s.crop {
+        Crop::Rect(r) if !r.is_full(v.width, v.height) => Some(r),
+        _ => None,
+    }
 }
 
 pub fn resolve(info: &MediaInfo, s: &JobSettings) -> Option<Resolved> {
     let v = info.primary_video()?;
-    let crop = match s.crop {
-        Crop::Rect(r) if !r.is_full(v.width, v.height) => Some(r),
-        _ => None,
+    let auto = auto_crop(v, s);
+    let crop = match s.crop_choice {
+        None => auto,
+        Some(CropChoice::Off) => None,
+        Some(CropChoice::Custom(r)) => (!r.is_full(v.width, v.height)).then_some(r),
+    };
+    let ve = s.track(v.index);
+    let video = ResolvedVideo {
+        stream: v.clone(),
+        crf: s.crf.unwrap_or_else(|| rules::default_crf(v)),
+        preset: s.preset.unwrap_or(rules::DEFAULT_PRESET),
+        film_grain: s.film_grain.unwrap_or(rules::DEFAULT_FILM_GRAIN),
+        tune: s.tune.unwrap_or(rules::DEFAULT_TUNE),
+        ten_bit: s.ten_bit.unwrap_or(rules::DEFAULT_TEN_BIT),
+        keyint_secs: s.keyint_secs.unwrap_or(rules::DEFAULT_KEYINT_SECS),
+        crop,
+        language: ve.language.or_else(|| v.language.clone()),
+        title: ve.title.or_else(|| v.title.clone()),
     };
     let audio = info
         .audio
         .iter()
-        .map(|a| (a.clone(), s.audio.get(&a.index).copied().unwrap_or_else(|| rules::default_audio(a))))
+        .map(|a| {
+            let e = s.track(a.index);
+            let downmix = e.downmix.unwrap_or(Downmix::Keep);
+            let codec = e.codec.unwrap_or_else(|| rules::default_codec(a));
+            let mut r = ResolvedAudio {
+                stream: a.clone(),
+                keep: e.keep.unwrap_or(true),
+                // Downmix traži dekodiranje — kopija se tada pretvara u Opus.
+                codec: if codec == AudioCodec::Copy && downmix != Downmix::Keep { AudioCodec::Opus } else { codec },
+                bitrate: 0,
+                downmix,
+                language: e.language.or_else(|| a.language.clone()),
+                title: e.title.or_else(|| a.title.clone()),
+                default: e.default.unwrap_or(a.default),
+                forced: e.forced.unwrap_or(false),
+            };
+            r.bitrate = e.bitrate.unwrap_or_else(|| rules::opus_bitrate(r.out_channels()));
+            r
+        })
         .collect();
-    let subtitles =
-        info.subtitles.iter().map(|t| t.index).filter(|i| !s.drop_subtitles.contains(i)).collect();
-    Some(Resolved {
-        crf: s.crf.unwrap_or_else(|| rules::default_crf(v)),
-        preset: s.preset.unwrap_or(rules::DEFAULT_PRESET),
-        crop,
-        audio,
-        subtitles,
-    })
+    let subtitles = info
+        .subtitles
+        .iter()
+        .map(|t| {
+            let e = s.track(t.index);
+            ResolvedSubtitle {
+                stream: t.clone(),
+                keep: e.keep.unwrap_or(true),
+                language: e.language.or_else(|| t.language.clone()),
+                title: e.title.or_else(|| t.title.clone()),
+                default: e.default.unwrap_or(t.default),
+                forced: e.forced.unwrap_or(t.forced),
+            }
+        })
+        .collect();
+    Some(Resolved { video, audio, subtitles })
 }
 
 /// Kratak opis za red u Queue tabu i traku posla.
 pub fn describe(info: &MediaInfo, s: &JobSettings) -> String {
     let Some(r) = resolve(info, s) else { return "No video stream".into() };
-    let mut parts = vec![format!("AV1 CRF {} · p{}", r.crf, r.preset)];
-    match s.crop {
-        Crop::Detect => parts.push("crop: auto".into()),
-        Crop::Full => {}
-        Crop::Rect(c) => {
-            if r.crop.is_some() {
-                parts.push(format!("crop {}×{}", c.w, c.h));
-            }
-        }
+    let v = &r.video;
+    let mut parts = vec![format!("AV1 CRF {} · p{}", v.crf, v.preset)];
+    if !v.ten_bit {
+        parts.push("8-bit".into());
+    }
+    if v.film_grain > 0 {
+        parts.push(format!("grain {}", v.film_grain));
+    }
+    match (s.crop, s.crop_choice, v.crop) {
+        (Crop::Detect, None, _) => parts.push("crop: auto".into()),
+        (_, _, Some(c)) => parts.push(format!("crop {}×{}", c.w, c.h)),
+        _ => {}
     }
     let audio = audio_summary(&r.audio);
     if !audio.is_empty() {
         parts.push(audio);
     }
+    let subs = r.subtitles.iter().filter(|t| t.keep).count();
+    if subs > 0 {
+        parts.push(format!("{subs} sub{}", if subs == 1 { "" } else { "s" }));
+    }
     parts.join(" · ")
 }
 
-fn audio_summary(audio: &[(AudioStream, AudioAction)]) -> String {
+fn audio_summary(audio: &[ResolvedAudio]) -> String {
     audio
         .iter()
-        .filter_map(|(a, act)| match act {
-            AudioAction::Copy => Some(format!("Copy {}", a.codec_label())),
-            AudioAction::Opus(b) => Some(format!("Opus {b}k")),
-            AudioAction::Drop => None,
+        .filter(|a| a.keep)
+        .map(|a| match a.codec {
+            AudioCodec::Copy => format!("Copy {}", a.stream.codec_label()),
+            _ => a.action_label(),
         })
         .collect::<Vec<_>>()
         .join(" + ")
 }
 
-/// `film/AV1/film.mkv`; ako već postoji: `film (2).mkv`, `film (3).mkv`…
-pub fn output_path(input: &Path) -> PathBuf {
-    let dir = input.parent().unwrap_or(Path::new(".")).join(OUTPUT_DIR);
-    let stem = input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "output".into());
+// ---------------------------------------------------------------- izlaz
+
+pub fn output_dir(input: &Path, s: &JobSettings) -> PathBuf {
+    s.output_dir.clone().unwrap_or_else(|| input.parent().unwrap_or(Path::new(".")).join(OUTPUT_DIR))
+}
+
+/// Ime izlaza bez `.mkv` (podrazumevano kao izvor).
+pub fn output_name(input: &Path, s: &JobSettings) -> String {
+    s.file_name
+        .clone()
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "output".into()))
+}
+
+/// `dir/ime.mkv`; ako već postoji: `ime (2).mkv`, `ime (3).mkv`… (izvor se nikad ne prepisuje).
+pub fn output_path(input: &Path, s: &JobSettings) -> PathBuf {
+    let dir = output_dir(input, s);
+    let stem = output_name(input, s);
     let mut path = dir.join(format!("{stem}.mkv"));
     let mut n = 2;
-    while path.exists() {
+    while path.exists() || path == input {
         path = dir.join(format!("{stem} ({n}).mkv"));
         n += 1;
     }
     path
 }
 
+// ---------------------------------------------------------------- komanda
+
 pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<EncodePlan, String> {
-    let v = info.primary_video().ok_or("No video stream")?;
     let r = resolve(info, s).ok_or("No video stream")?;
+    let v = &r.video;
+    let src = &v.stream;
     let duration = info.duration.ok_or("Unknown duration")?;
     let part = PathBuf::from(format!("{}.part", output.display()));
     let mut warnings = Vec::new();
 
-    let mut a: Vec<String> = ["-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-progress", "pipe:1", "-nostats", "-stats_period", "0.5"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    let mut a: Vec<String> =
+        ["-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-progress", "pipe:1", "-nostats", "-stats_period", "0.5"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
     a.push("-i".into());
     a.push(info.path.to_string_lossy().into_owned());
 
     // ---- video
-    a.extend(["-map".into(), format!("0:{}", v.index)]);
-    if let Some(c) = r.crop {
+    a.extend(["-map".into(), format!("0:{}", src.index)]);
+    if let Some(c) = v.crop {
         a.extend(["-filter:v:0".into(), c.ffmpeg_filter()]);
     }
-    if v.hdr.dolby_vision.is_some() {
+    if src.hdr.dolby_vision.is_some() {
         warnings.push("Dolby Vision is not carried over — the output is HDR10 (base layer)".into());
     }
-    let keyint = v.fps.map(|f| (f * 10.0).round() as u32).filter(|&k| k > 0).unwrap_or(240);
+    let fps = src.fps.unwrap_or(24.0);
     let params = VideoParams {
-        crf: r.crf,
-        preset: r.preset,
-        keyint,
-        hdr: v.hdr.transfer.is_some(),
-        mastering: v.hdr.mastering.clone(),
-        content_light: v.hdr.content_light,
+        crf: v.crf,
+        preset: v.preset,
+        film_grain: v.film_grain,
+        tune: v.tune,
+        ten_bit: v.ten_bit,
+        keyint: ((fps * v.keyint_secs as f64).round() as u32).max(1),
+        hdr: src.hdr.transfer.is_some(),
+        mastering: src.hdr.mastering.clone(),
+        content_light: src.hdr.content_light,
     };
+    if params.hdr && !v.ten_bit {
+        warnings.push("HDR in 8-bit — banding is likely".into());
+    }
     let encoder = SvtAv1;
     a.extend(encoder.video_args(&params));
     // Boje izvora eksplicitno (neki remuxovi ih imaju samo u bitstream-u).
     let known = |v: &Option<String>| v.clone().filter(|s| !s.is_empty() && s != "unknown" && s != "reserved");
     for (flag, value) in [
-        ("-color_primaries", known(&v.color.primaries)),
-        ("-color_trc", known(&v.color.transfer)),
-        ("-colorspace", known(&v.color.matrix)),
-        ("-color_range", known(&v.color.range)),
+        ("-color_primaries", known(&src.color.primaries)),
+        ("-color_trc", known(&src.color.transfer)),
+        ("-colorspace", known(&src.color.matrix)),
+        ("-color_range", known(&src.color.range)),
     ] {
         if let Some(value) = value {
             a.extend([flag.to_string(), value]);
         }
     }
     clear_stale_tags(&mut a, "v:0");
-    let mut video = format!("{} CRF {} · preset {} · 10-bit", encoder.label(), r.crf, r.preset);
-    if let Some(c) = r.crop {
+    track_metadata(&mut a, "v:0", &s.track(src.index), false, false);
+    let mut video = format!(
+        "{} CRF {} · preset {} · {}",
+        encoder.label(),
+        v.crf,
+        v.preset,
+        if v.ten_bit { "10-bit" } else { "8-bit" }
+    );
+    if let Some(c) = v.crop {
         video.push_str(&format!(" · crop {}×{}", c.w, c.h));
     }
     if params.hdr {
@@ -178,48 +331,63 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
     }
 
     // ---- audio
-    let mut out_audio = 0;
-    for (stream, action) in &r.audio {
-        let spec = format!("a:{out_audio}");
-        match action {
-            AudioAction::Drop => continue,
-            AudioAction::Copy => {
-                a.extend(["-map".into(), format!("0:{}", stream.index), format!("-c:{spec}"), "copy".into()]);
+    for (k, t) in r.audio.iter().filter(|t| t.keep).enumerate() {
+        let spec = format!("a:{k}");
+        a.extend(["-map".into(), format!("0:{}", t.stream.index), format!("-c:{spec}")]);
+        match t.codec {
+            AudioCodec::Copy => a.push("copy".into()),
+            AudioCodec::Opus => {
+                a.extend(["libopus".into(), format!("-b:{spec}"), format!("{}k", t.bitrate)]);
+                if rules::is_atmos(&t.stream) {
+                    warnings.push(format!("Atmos objects are lost in audio track {} (Opus)", k + 1));
+                }
             }
-            AudioAction::Opus(kbps) => {
-                a.extend([
-                    "-map".into(),
-                    format!("0:{}", stream.index),
-                    format!("-c:{spec}"),
-                    "libopus".into(),
-                    format!("-b:{spec}"),
-                    format!("{kbps}k"),
-                ]);
+            AudioCodec::Flac => a.push("flac".into()),
+        }
+        if t.codec != AudioCodec::Copy {
+            if let Some(ch) = t.downmix.channels() {
+                a.extend([format!("-ac:{spec}"), ch.to_string()]);
+            } else if t.codec == AudioCodec::Opus {
                 // libopus ne prima 5.1(side) / 7.1(wide) — preslikaj na standardni raspored.
-                if let Some(layout) = opus_layout(stream) {
+                if let Some(layout) = opus_layout(&t.stream) {
                     a.extend([format!("-filter:{spec}"), format!("aformat=channel_layouts={layout}")]);
                 }
-                if rules::is_atmos(stream) {
-                    warnings.push(format!("Atmos objects are lost in audio track {} (Opus)", out_audio + 1));
-                }
-                clear_stale_tags(&mut a, &spec);
             }
+            clear_stale_tags(&mut a, &spec);
         }
-        out_audio += 1;
+        track_metadata(&mut a, &spec, &s.track(t.stream.index), t.default, t.forced);
     }
 
     // ---- titlovi (mov_text iz MP4 → SRT; ostalo kopija)
-    for (k, idx) in r.subtitles.iter().enumerate() {
-        let codec = info.subtitles.iter().find(|t| t.index == *idx).map(|t| t.codec.as_str()).unwrap_or("");
-        let c = if codec == "mov_text" { "srt" } else { "copy" };
-        a.extend(["-map".into(), format!("0:{idx}"), format!("-c:s:{k}"), c.into()]);
+    for (k, t) in r.subtitles.iter().filter(|t| t.keep).enumerate() {
+        let spec = format!("s:{k}");
+        let c = if t.stream.codec == "mov_text" { "srt" } else { "copy" };
+        a.extend(["-map".into(), format!("0:{}", t.stream.index), format!("-c:{spec}"), c.into()]);
+        track_metadata(&mut a, &spec, &s.track(t.stream.index), t.default, t.forced);
     }
 
     // ---- prilozi (fontovi za ASS), poglavlja, metapodaci
-    a.extend(["-map", "0:t?", "-c:t", "copy", "-map_metadata", "0", "-map_chapters", "0", "-f", "matroska"].map(String::from));
-    a.push(part.to_string_lossy().into_owned());
+    a.extend(["-map", "0:t?", "-c:t", "copy", "-map_metadata", "0", "-map_chapters", "0"].map(String::from));
+    if let Some(title) = &s.container_title {
+        a.extend(["-metadata".into(), format!("title={title}")]);
+    }
+    a.extend(["-f".into(), "matroska".into(), part.to_string_lossy().into_owned()]);
 
     Ok(EncodePlan { args: a, output, part, duration, video, audio: audio_summary(&r.audio), warnings })
+}
+
+/// Ručne izmene jezika, naslova i default/forced oznake (samo ono što je menjano).
+fn track_metadata(a: &mut Vec<String>, spec: &str, e: &TrackEdit, default: bool, forced: bool) {
+    if let Some(l) = &e.language {
+        a.extend([format!("-metadata:s:{spec}"), format!("language={l}")]);
+    }
+    if let Some(t) = &e.title {
+        a.extend([format!("-metadata:s:{spec}"), format!("title={t}")]);
+    }
+    if e.default.is_some() || e.forced.is_some() {
+        let flags: Vec<&str> = [default.then_some("default"), forced.then_some("forced")].into_iter().flatten().collect();
+        a.extend([format!("-disposition:{spec}"), if flags.is_empty() { "0".into() } else { flags.join("+") }]);
+    }
 }
 
 fn clear_stale_tags(a: &mut Vec<String>, spec: &str) {
@@ -241,19 +409,13 @@ fn opus_layout(a: &AudioStream) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::media::probe::{ContentLight, HdrInfo, SubtitleStream, Transfer, VideoStream};
+    use crate::media::probe::{ContentLight, HdrInfo, Transfer};
 
     fn info() -> MediaInfo {
         MediaInfo {
             path: "/v/Film.mkv".into(),
             duration: Some(100.0),
-            video: vec![VideoStream {
-                index: 0,
-                width: 1920,
-                height: 1080,
-                fps: Some(23.976),
-                ..Default::default()
-            }],
+            video: vec![VideoStream { index: 0, width: 1920, height: 1080, fps: Some(23.976), ..Default::default() }],
             audio: vec![
                 AudioStream {
                     index: 1,
@@ -262,7 +424,13 @@ mod tests {
                     profile: Some("Dolby TrueHD + Dolby Atmos".into()),
                     ..Default::default()
                 },
-                AudioStream { index: 2, codec: "ac3".into(), channels: Some(6), layout: Some("5.1(side)".into()), ..Default::default() },
+                AudioStream {
+                    index: 2,
+                    codec: "ac3".into(),
+                    channels: Some(6),
+                    layout: Some("5.1(side)".into()),
+                    ..Default::default()
+                },
             ],
             subtitles: vec![SubtitleStream { index: 3, codec: "hdmv_pgs_subtitle".into(), ..Default::default() }],
             ..Default::default()
@@ -275,10 +443,7 @@ mod tests {
 
     #[test]
     fn sdr_movie() {
-        let s = JobSettings {
-            crop: Crop::Rect(CropRect { w: 1920, h: 800, x: 0, y: 140 }),
-            ..Default::default()
-        };
+        let s = JobSettings { crop: Crop::Rect(CropRect { w: 1920, h: 800, x: 0, y: 140 }), ..Default::default() };
         let p = build(&info(), &s, "/v/AV1/Film.mkv".into()).unwrap();
         let a = &p.args;
         assert!(has(a, &["-map", "0:0"]));
@@ -291,6 +456,7 @@ mod tests {
         assert!(has(a, &["-filter:a:1", "aformat=channel_layouts=5.1"]));
         assert!(has(a, &["-map", "0:3", "-c:s:0", "copy"]));
         assert!(has(a, &["-dolbyvision", "0"]));
+        assert!(!a.iter().any(|x| x.starts_with("-disposition")));
         assert_eq!(a.last().unwrap(), "/v/AV1/Film.mkv.part");
         assert!(!a.iter().any(|x| x.contains("enable-hdr")));
         assert_eq!(p.audio, "Copy TrueHD Atmos + Opus 384k");
@@ -306,8 +472,8 @@ mod tests {
         };
         i.video[0].height = 2160;
         let mut s = JobSettings::default();
-        s.audio.insert(1, AudioAction::Drop);
-        s.drop_subtitles.push(3);
+        s.edit_track(1, |t| t.keep = Some(false));
+        s.edit_track(3, |t| t.keep = Some(false));
         let p = build(&i, &s, "/v/AV1/Film.mkv".into()).unwrap();
         let params = p.args.iter().position(|x| x == "-svtav1-params").map(|i| &p.args[i + 1]).unwrap();
         assert!(params.contains("enable-hdr=1"));
@@ -317,5 +483,56 @@ mod tests {
         assert!(has(&p.args, &["-map", "0:2", "-c:a:0", "libopus"]));
         assert!(!has(&p.args, &["-map", "0:1"]));
         assert!(!has(&p.args, &["-map", "0:3"]));
+    }
+
+    #[test]
+    fn manual_edits() {
+        let mut s = JobSettings {
+            crf: Some(22),
+            preset: Some(3),
+            film_grain: Some(8),
+            ten_bit: Some(false),
+            crop: Crop::Rect(CropRect { w: 1920, h: 800, x: 0, y: 140 }),
+            crop_choice: Some(CropChoice::Off),
+            container_title: Some("Antz (1998)".into()),
+            ..Default::default()
+        };
+        s.edit_track(1, |t| {
+            t.codec = Some(AudioCodec::Opus);
+            t.downmix = Some(Downmix::Stereo);
+            t.language = Some("srp".into());
+            t.title = Some("Glavni & 2.0".into());
+            t.default = Some(true);
+        });
+        s.edit_track(2, |t| t.codec = Some(AudioCodec::Flac));
+        s.edit_track(3, |t| t.forced = Some(true));
+        let p = build(&info(), &s, "/v/AV1/Film.mkv".into()).unwrap();
+        let a = &p.args;
+        assert!(has(a, &["-preset", "3", "-crf", "22", "-pix_fmt", "yuv420p"]));
+        assert!(a.iter().any(|x| x.contains("film-grain=8")));
+        assert!(!a.iter().any(|x| x.starts_with("-filter:v")));
+        // Atmos → Opus 2.0: bitrate po izlaznim kanalima, downmix, upozorenje.
+        assert!(has(a, &["-map", "0:1", "-c:a:0", "libopus", "-b:a:0", "192k", "-ac:a:0", "2"]));
+        assert!(has(a, &["-metadata:s:a:0", "language=srp"]));
+        assert!(has(a, &["-metadata:s:a:0", "title=Glavni & 2.0"]));
+        assert!(has(a, &["-disposition:a:0", "default"]));
+        assert!(has(a, &["-map", "0:2", "-c:a:1", "flac"]));
+        assert!(has(a, &["-disposition:s:0", "forced"]));
+        assert!(has(a, &["-metadata", "title=Antz (1998)"]));
+        assert_eq!(p.warnings.len(), 1);
+    }
+
+    #[test]
+    fn output_paths() {
+        let mut s = JobSettings::default();
+        let input = Path::new("/nonexistent/v/Film.mkv");
+        assert_eq!(output_path(input, &s), PathBuf::from("/nonexistent/v/AV1/Film.mkv"));
+        s.output_dir = Some("/nonexistent/out".into());
+        s.file_name = Some("Antz (1998)".into());
+        assert_eq!(output_path(input, &s), PathBuf::from("/nonexistent/out/Antz (1998).mkv"));
+        // Isti folder i ime kao izvor → nikad preko izvora.
+        s.output_dir = Some("/nonexistent/v".into());
+        s.file_name = Some("Film".into());
+        assert_eq!(output_path(input, &s), PathBuf::from("/nonexistent/v/Film (2).mkv"));
     }
 }

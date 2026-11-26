@@ -207,6 +207,7 @@ impl Window {
         self.action_set_enabled("win.job-add-to-queue", false);
         self.action_set_enabled("win.job-remove", false);
         self.fill_info();
+        self.refresh_job_pages(true);
     }
 
     fn set_work(&self, group: JobGroup, origin: Option<u32>, show: Option<QueueItem>) {
@@ -228,7 +229,9 @@ impl Window {
         self.show_sidebar_tab("info");
         imp.split_view.set_show_content(true);
         self.update_episode_marks(&group);
+        self.imp().tracks_selected.set(None);
         self.show_item(show.or_else(|| group.template()));
+        self.refresh_job_pages(true);
         self.ensure_probing();
         self.ensure_checks();
     }
@@ -290,6 +293,7 @@ impl Window {
             self.update_episode_marks(&group);
             if self.work().as_ref() == Some(&group) {
                 self.update_job_bar();
+                self.refresh_job_pages(false);
                 self.ensure_checks();
             } else {
                 self.update_queue_header();
@@ -310,6 +314,7 @@ impl Window {
         self.update_episode_marks(&group);
         self.fill_info();
         self.update_job_bar();
+        self.refresh_job_pages(true);
         self.ensure_checks();
     }
 
@@ -328,7 +333,7 @@ impl Window {
     }
 
     /// „Template S01E01 · Crop ✓ 3840×1600 · Checked 3/3 · ✓ Episodes match · Quality: not searched“.
-    fn update_job_bar(&self) {
+    pub(super) fn update_job_bar(&self) {
         let imp = self.imp();
         let Some(group) = self.work() else { return };
         let mut parts = Vec::new();

@@ -18,6 +18,8 @@ use crate::util::{format_duration, format_fps, format_size};
 pub struct MediaInfo {
     pub path: PathBuf,
     pub container: String,
+    /// Naslov u kontejneru (MKV „title“).
+    pub title: Option<String>,
     pub duration: Option<f64>,
     pub size: Option<u64>,
     pub bit_rate: Option<u64>,
@@ -233,6 +235,8 @@ struct RawFormat {
     duration: Option<String>,
     size: Option<String>,
     bit_rate: Option<String>,
+    #[serde(default)]
+    tags: HashMap<String, String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -303,6 +307,7 @@ impl MediaInfo {
             info.duration = f.duration.as_deref().and_then(|d| d.parse().ok());
             info.size = f.size.as_deref().and_then(|s| s.parse().ok());
             info.bit_rate = f.bit_rate.as_deref().and_then(|s| s.parse().ok());
+            info.title = tag(&f.tags, "title");
         }
         for s in raw.streams {
             match s.codec_type.as_deref() {

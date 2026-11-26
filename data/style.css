@@ -159,3 +159,55 @@ button.expander-toggle:checked {
 button.expander-toggle:checked:hover {
   background-color: alpha(currentColor, 0.07);
 }
+
+/* Tracks: tabela traka kao u mkv-processor-u (columnview.stream-table). */
+columnview.stream-table {
+  background: transparent;
+}
+
+columnview.stream-table > listview > row > cell {
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+columnview.stream-table > header {
+  background-image: linear-gradient(to right,
+      transparent 1.5%, alpha(@view_fg_color, 0.85) 1.5%,
+      alpha(@view_fg_color, 0.85) 98.5%, transparent 98.5%);
+  background-size: 100% 1px;
+  background-position: bottom;
+  background-repeat: no-repeat;
+  padding-bottom: 3px;
+}
+
+columnview.stream-table > header > button {
+  padding-left: 2px;
+  padding-right: 2px;
+}
+
+columnview.stream-table > header > button,
+columnview.stream-table > header > button label {
+  color: @view_fg_color;
+  font-weight: bold;
+  opacity: 1;
+}
+
+columnview.stream-table checkbutton {
+  padding: 0;
+  min-height: 0;
+}
+
+columnview.stream-table check {
+  min-width: 12px;
+  min-height: 12px;
+  padding: 1px;
+  -gtk-icon-size: 12px;
+  border-radius: 4px;
+}
+
+/* Kartice Video / Tracks / Output: promenjena vrednost (nije predlog) — podnaslov u
+ * accent boji („Changed · suggested: …“). */
+row.changed-row .subtitle {
+  color: @accent_color;
+  opacity: 1;
+}

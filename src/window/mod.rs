@@ -3,10 +3,12 @@ mod dialogs;
 mod encoding;
 mod imp;
 mod info_tab;
+mod job_pages;
 mod preview;
 mod queue_tab;
 mod recent_popover;
 mod system_rows;
+mod tracks_page;
 mod work;
 
 use std::path::PathBuf;

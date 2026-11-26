@@ -1,0 +1,575 @@
+//! Kartice posla u centru: **Video** i **Output** (Tracks je u `tracks_page.rs`).
+//! Svaka vrednost prikazuje predlog (Auto) i može da se promeni; promenjena vrednost
+//! ima „Changed · suggested: …“ u podnaslovu i dugme ↶ koje je vraća na predlog.
+//! Izmene idu u `JobSettings` posla u radu (`edit_settings`) i važe pri enkodu.
+
+use std::path::PathBuf;
+
+use adw::{prelude::*, subclass::prelude::*};
+use gtk::{glib, glib::clone};
+
+use super::Window;
+use crate::{
+    encode::{plan, rules},
+    media::{MediaInfo, frames::CropRect},
+    queue::{
+        ItemState, JobGroup,
+        settings::{Crop, CropChoice, JobSettings},
+    },
+    util::format_size,
+};
+
+impl Window {
+    /// Izmena podešavanja posla u radu (iz kartica). Posao postaje „promenjen“ — zamena
+    /// posla pita šta s tim (Add to Queue / Discard).
+    pub(super) fn edit_settings(&self, f: impl FnOnce(&mut JobSettings)) {
+        let Some(group) = self.work() else { return };
+        group.update_settings(f);
+        self.imp().work_dirty.set(true);
+        self.update_job_bar();
+        self.update_output_preview();
+    }
+
+    /// Kartice Video / Tracks / Output se grade kad se promeni posao ili kad stigne
+    /// ffprobe / analiza crop-a (ne pri svakoj seriji kadrova — gubio bi se fokus).
+    pub(super) fn refresh_job_pages(&self, force: bool) {
+        let imp = self.imp();
+        let Some(group) = self.work() else {
+            imp.pages_key.replace(String::new());
+            imp.video_bin.set_child(None::<&gtk::Widget>);
+            imp.tracks_bin.set_child(None::<&gtk::Widget>);
+            imp.output_bin.set_child(None::<&gtk::Widget>);
+            imp.tracks_store.replace(None);
+            imp.tracks_panel.replace(None);
+            imp.output_preview.replace(None);
+            return;
+        };
+        let template = group.template();
+        let key = format!(
+            "{:?}|{}|{}|{:?}",
+            group.as_ptr(),
+            template.as_ref().is_some_and(|t| t.info().is_some()),
+            template.as_ref().map(|t| t.crop()).unwrap_or_default(),
+            template.as_ref().map(|t| t.state())
+        );
+        if !force && *imp.pages_key.borrow() == key {
+            return;
+        }
+        imp.pages_key.replace(key);
+
+        let Some(info) = template.as_ref().and_then(|t| t.info()) else {
+            let error = template.as_ref().is_some_and(|t| t.state() == ItemState::Error);
+            for bin in [&imp.video_bin, &imp.tracks_bin, &imp.output_bin] {
+                let page = adw::StatusPage::builder()
+                    .title(if error { "File Could Not Be Read" } else { "Reading the File…" })
+                    .icon_name(if error { "dialog-error-symbolic" } else { "content-loading-symbolic" })
+                    .build();
+                page.add_css_class("compact");
+                bin.set_child(Some(&page));
+            }
+            return;
+        };
+        // Crop iz analize (kadrovi) ulazi u podešavanja čim stigne.
+        let settings = group.current_settings();
+        group.update_settings(|s| s.crop = settings.crop);
+
+        imp.video_bin.set_child(Some(&self.video_page(&group, &info)));
+        imp.tracks_bin.set_child(Some(&self.tracks_page(&group, &info)));
+        imp.output_bin.set_child(Some(&self.output_page(&group, &info)));
+    }
+
+    // ------------------------------------------------------------ Video
+
+    fn video_page(&self, group: &JobGroup, info: &MediaInfo) -> gtk::Widget {
+        let s = group.settings();
+        let Some(r) = plan::resolve(info, &s) else {
+            return adw::StatusPage::builder().title("No Video Stream").build().upcast();
+        };
+        let v = &r.video.stream;
+        let page = adw::PreferencesPage::new();
+
+        let quality = adw::PreferencesGroup::builder()
+            .title("Quality")
+            .description("Every value starts as a suggestion (Auto). Change anything — ↶ brings the suggestion back.")
+            .build();
+        let res = format!("{}p", v.height);
+        quality.add(&self.spin_row(
+            "CRF",
+            &format!("Lower = better quality, bigger file · suggested for {res}"),
+            (0.0, 63.0, 1.0),
+            rules::default_crf(v) as f64,
+            s.crf.map(f64::from),
+            |s, v| s.crf = v.map(|v| v as u8),
+        ));
+        quality.add(&self.spin_row(
+            "Preset",
+            "Lower = slower and slightly better · 4–6 is the usual range",
+            (0.0, 13.0, 1.0),
+            rules::DEFAULT_PRESET as f64,
+            s.preset.map(f64::from),
+            |s, v| s.preset = v.map(|v| v as u8),
+        ));
+        quality.add(&self.spin_row(
+            "Film Grain",
+            "Grain synthesis strength, 0 = off · automatic suggestion comes with noise measurement",
+            (0.0, 50.0, 1.0),
+            rules::DEFAULT_FILM_GRAIN as f64,
+            s.film_grain.map(f64::from),
+            |s, v| s.film_grain = v.map(|v| v as u8),
+        ));
+        quality.add(&self.combo_row(
+            "Tune",
+            "VQ looks sharper to the eye; PSNR / SSIM optimize for metrics",
+            &["VQ (visual quality)", "PSNR", "SSIM"],
+            rules::DEFAULT_TUNE as u32,
+            s.tune.map(u32::from),
+            |s, v| s.tune = v.map(|v| v as u8),
+        ));
+        page.add(&quality);
+
+        let picture = adw::PreferencesGroup::builder().title("Picture").build();
+        picture.add(&self.combo_row(
+            "Bit Depth",
+            "10-bit compresses better and avoids banding, also for 8-bit sources",
+            &["10-bit", "8-bit"],
+            if rules::DEFAULT_TEN_BIT { 0 } else { 1 },
+            s.ten_bit.map(|t| if t { 0 } else { 1 }),
+            |s, v| s.ten_bit = v.map(|v| v == 0),
+        ));
+        picture.add(&self.spin_row(
+            "Keyframe Interval",
+            "Seconds between keyframes (seeking precision vs. size)",
+            (1.0, 20.0, 1.0),
+            rules::DEFAULT_KEYINT_SECS as f64,
+            s.keyint_secs.map(f64::from),
+            |s, v| s.keyint_secs = v.map(|v| v as u32),
+        ));
+        self.add_crop_rows(&picture, group, info, &s);
+        let hdr = adw::ActionRow::builder()
+            .title("HDR")
+            .subtitle(if v.hdr.transfer.is_some() {
+                "HDR10 — color, mastering display and MaxCLL are copied to the output"
+            } else {
+                "SDR source"
+            })
+            .build();
+        picture.add(&hdr);
+        if v.hdr.dolby_vision.is_some() {
+            let dv = adw::ActionRow::builder()
+                .title("⚠ Dolby Vision")
+                .subtitle("Not carried over — the output is HDR10 (base layer). Profile 5 sources will show wrong colors.")
+                .build();
+            dv.add_css_class("warning");
+            picture.add(&dv);
+        }
+        page.add(&picture);
+
+        let encoder = adw::PreferencesGroup::builder().title("Encoder").build();
+        encoder.add(
+            &adw::ActionRow::builder()
+                .title("SVT-AV1")
+                .subtitle("Software AV1 through FFmpeg (libsvtav1) · hardware AV1 (VAAPI) comes later")
+                .build(),
+        );
+        page.add(&encoder);
+        page.upcast()
+    }
+
+    /// Crop: Auto (analiza) / None / Custom; za Custom margine u pikselima (parne).
+    fn add_crop_rows(&self, group: &adw::PreferencesGroup, job: &JobGroup, info: &MediaInfo, s: &JobSettings) {
+        let Some(v) = info.primary_video() else { return };
+        let (w, h) = (v.width, v.height);
+        let auto = plan::auto_crop(v, s);
+        let auto_text = match (s.crop, auto) {
+            (Crop::Detect, _) => "Auto: detected before encoding (frames not analyzed yet)".to_string(),
+            (_, Some(c)) => format!("Auto: {}×{} from frame analysis", c.w, c.h),
+            _ => "Auto: no black bars found".to_string(),
+        };
+        let current = match s.crop_choice {
+            None => 0,
+            Some(CropChoice::Off) => 1,
+            Some(CropChoice::Custom(_)) => 2,
+        };
+        let row = adw::ComboRow::builder()
+            .title("Crop")
+            .model(&gtk::StringList::new(&["Auto", "None", "Custom"]))
+            .selected(current)
+            .use_subtitle(false)
+            .build();
+        row.set_use_markup(false);
+        row.set_subtitle(&auto_text);
+
+        // Margine za Custom: polazna vrednost je predlog analize.
+        let start = match s.crop_choice {
+            Some(CropChoice::Custom(c)) => c,
+            _ => auto.unwrap_or(CropRect { w, h, x: 0, y: 0 }),
+        };
+        let (t0, b0, l0, r0) = start.margins(w, h);
+        let margins: Vec<adw::SpinRow> = [("Top", t0, h), ("Bottom", b0, h), ("Left", l0, w), ("Right", r0, w)]
+            .into_iter()
+            .map(|(name, value, max)| {
+                let r = adw::SpinRow::with_range(0.0, (max / 2) as f64, 2.0);
+                r.set_title(&format!("    {name}"));
+                r.set_subtitle("pixels removed");
+                r.set_value(value as f64);
+                r.set_visible(current == 2);
+                r
+            })
+            .collect();
+        let apply_custom = clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[strong]
+            margins,
+            move || {
+                let m: Vec<u32> = margins.iter().map(|r| r.value() as u32).collect();
+                let (t, b, l, r) = (m[0], m[1], m[2], m[3]);
+                if t + b >= h || l + r >= w {
+                    return;
+                }
+                let rect = CropRect { w: w - l - r, h: h - t - b, x: l, y: t };
+                win.edit_settings(|s| s.crop_choice = Some(CropChoice::Custom(rect)));
+            }
+        );
+        for m in &margins {
+            let apply = apply_custom.clone();
+            m.connect_value_notify(move |_| apply());
+        }
+        row.connect_selected_notify(clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[strong]
+            margins,
+            #[strong]
+            apply_custom,
+            move |row| {
+                let sel = row.selected();
+                for m in &margins {
+                    m.set_visible(sel == 2);
+                }
+                match sel {
+                    0 => win.edit_settings(|s| s.crop_choice = None),
+                    1 => win.edit_settings(|s| s.crop_choice = Some(CropChoice::Off)),
+                    _ => apply_custom(),
+                }
+            }
+        ));
+        let _ = job;
+        group.add(&row);
+        for m in &margins {
+            group.add(m);
+        }
+    }
+
+    // ------------------------------------------------------------ Output
+
+    fn output_page(&self, group: &JobGroup, info: &MediaInfo) -> gtk::Widget {
+        let s = group.settings();
+        let input = info.path.clone();
+        let page = adw::PreferencesPage::new();
+
+        let location = adw::PreferencesGroup::builder()
+            .title("Output")
+            .description("The original file is never modified or deleted.")
+            .build();
+
+        // Folder: predlog je AV1/ pored izvora.
+        let auto_dir = plan::output_dir(&input, &JobSettings::default());
+        let folder = adw::ActionRow::builder().title("Folder").subtitle_selectable(true).use_markup(false).build();
+        folder.set_subtitle(&plan::output_dir(&input, &s).to_string_lossy());
+        let choose = gtk::Button::builder().label("Choose…").valign(gtk::Align::Center).build();
+        let reset = reset_button(&format!("Back to the suggestion: {}", auto_dir.display()));
+        reset.set_visible(s.output_dir.is_some());
+        folder.add_suffix(&reset);
+        folder.add_suffix(&choose);
+        choose.connect_clicked(clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[weak]
+            folder,
+            #[weak]
+            reset,
+            #[strong]
+            input,
+            move |_| {
+                glib::spawn_future_local(clone!(
+                    #[weak]
+                    win,
+                    #[weak]
+                    folder,
+                    #[weak]
+                    reset,
+                    #[strong]
+                    input,
+                    async move {
+                        let dialog = gtk::FileDialog::builder().title("Output Folder").modal(true).build();
+                        if let Some(dir) = input.parent() {
+                            dialog.set_initial_folder(Some(&gtk::gio::File::for_path(dir)));
+                        }
+                        if let Ok(f) = dialog.select_folder_future(Some(&win)).await {
+                            if let Some(p) = f.path() {
+                                folder.set_subtitle(&p.to_string_lossy());
+                                reset.set_visible(true);
+                                win.edit_settings(|s| s.output_dir = Some(p));
+                            }
+                        }
+                    }
+                ));
+            }
+        ));
+        reset.connect_clicked(clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[weak]
+            folder,
+            #[strong]
+            auto_dir,
+            move |b| {
+                folder.set_subtitle(&auto_dir.to_string_lossy());
+                b.set_visible(false);
+                win.edit_settings(|s| s.output_dir = None);
+            }
+        ));
+        location.add(&folder);
+
+        // Ime fajla (bez .mkv).
+        let auto_name = plan::output_name(&input, &JobSettings::default());
+        location.add(&self.entry_row(
+            "File Name",
+            &auto_name,
+            s.file_name.clone(),
+            Some(".mkv"),
+            |s, v| s.file_name = v,
+        ));
+
+        let preview = adw::ActionRow::builder().title("Output File").subtitle_selectable(true).use_markup(false).build();
+        preview.add_css_class("property");
+        location.add(&preview);
+        self.imp().output_preview.replace(Some(preview));
+        self.update_output_preview();
+        page.add(&location);
+
+        let container = adw::PreferencesGroup::builder().title("Container").build();
+        container.add(&adw::ActionRow::builder().title("Format").subtitle("Matroska (MKV)").build());
+        container.add(&self.entry_row(
+            "Title",
+            info.title.as_deref().unwrap_or(""),
+            s.container_title.clone(),
+            None,
+            |s, v| s.container_title = v,
+        ));
+        container.add(
+            &adw::ActionRow::builder()
+                .title("Chapters, Attachments, Tags")
+                .subtitle(format!(
+                    "Copied from the source · {} chapter{}",
+                    info.chapters,
+                    if info.chapters == 1 { "" } else { "s" }
+                ))
+                .build(),
+        );
+        page.add(&container);
+
+        // Procena: audio je poznat, video tek posle enkoda (CRF pretraga dolazi kasnije).
+        if let (Some(r), Some(d)) = (plan::resolve(info, &s), info.duration) {
+            let audio: u64 = r
+                .audio
+                .iter()
+                .filter(|a| a.keep)
+                .map(|a| match a.codec {
+                    crate::queue::settings::AudioCodec::Opus => (a.bitrate as f64 * 1000.0 / 8.0 * d) as u64,
+                    _ => a.stream.bit_rate.map(|b| (b as f64 / 8.0 * d) as u64).unwrap_or(0),
+                })
+                .sum();
+            let size = adw::PreferencesGroup::builder().title("Size").build();
+            size.add(
+                &adw::ActionRow::builder()
+                    .title("Source")
+                    .subtitle(info.size.map(format_size).unwrap_or_else(|| "unknown".into()))
+                    .build(),
+            );
+            size.add(
+                &adw::ActionRow::builder()
+                    .title("Audio in the Output")
+                    .subtitle(format!("≈ {} (video size is known after encoding)", format_size(audio)))
+                    .build(),
+            );
+            page.add(&size);
+        }
+        page.upcast()
+    }
+
+    /// Puna putanja izlaza u Output kartici (posle izmene foldera / imena).
+    pub(super) fn update_output_preview(&self) {
+        let Some(row) = self.imp().output_preview.borrow().clone() else { return };
+        let Some(group) = self.work() else { return };
+        let Some(t) = group.template() else { return };
+        let path: PathBuf = plan::output_path(&t.path_buf(), &group.settings());
+        row.set_subtitle(&path.to_string_lossy());
+    }
+
+    // ------------------------------------------------------------ gradivni redovi
+
+    /// Broj sa predlogom: vrednost jednaka predlogu = Auto (`None`).
+    pub(super) fn spin_row(
+        &self,
+        title: &str,
+        hint: &str,
+        (min, max, step): (f64, f64, f64),
+        auto: f64,
+        current: Option<f64>,
+        apply: impl Fn(&mut JobSettings, Option<f64>) + Clone + 'static,
+    ) -> adw::SpinRow {
+        let row = adw::SpinRow::with_range(min, max, step);
+        row.set_title(title);
+        row.set_value(current.unwrap_or(auto));
+        let reset = reset_button(&format!("Back to the suggestion ({auto})"));
+        row.add_suffix(&reset);
+        let hint = hint.to_owned();
+        let update = move |row: &adw::SpinRow, reset: &gtk::Button| {
+            let changed = row.value() != auto;
+            reset.set_visible(changed);
+            set_auto_subtitle(row.upcast_ref(), changed, &format!("{auto}"), &hint);
+        };
+        update(&row, &reset);
+        row.connect_value_notify(clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[weak]
+            reset,
+            #[strong]
+            update,
+            move |row| {
+                update(row, &reset);
+                let v = row.value();
+                let apply = apply.clone();
+                win.edit_settings(move |s| apply(s, (v != auto).then_some(v)));
+            }
+        ));
+        reset.connect_clicked(clone!(
+            #[weak]
+            row,
+            move |_| row.set_value(auto)
+        ));
+        row
+    }
+
+    /// Izbor sa predlogom: izbor jednak predlogu = Auto (`None`).
+    pub(super) fn combo_row(
+        &self,
+        title: &str,
+        hint: &str,
+        items: &[&str],
+        auto: u32,
+        current: Option<u32>,
+        apply: impl Fn(&mut JobSettings, Option<u32>) + Clone + 'static,
+    ) -> adw::ComboRow {
+        let row = adw::ComboRow::builder()
+            .title(title)
+            .model(&gtk::StringList::new(items))
+            .selected(current.unwrap_or(auto))
+            .use_subtitle(false)
+            .build();
+        let reset = reset_button(&format!("Back to the suggestion ({})", items[auto as usize]));
+        row.add_suffix(&reset);
+        let (hint, auto_label) = (hint.to_owned(), items[auto as usize].to_owned());
+        let update = move |row: &adw::ComboRow, reset: &gtk::Button| {
+            let changed = row.selected() != auto;
+            reset.set_visible(changed);
+            set_auto_subtitle(row.upcast_ref(), changed, &auto_label, &hint);
+        };
+        update(&row, &reset);
+        row.connect_selected_notify(clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[weak]
+            reset,
+            #[strong]
+            update,
+            move |row| {
+                update(row, &reset);
+                let v = row.selected();
+                let apply = apply.clone();
+                win.edit_settings(move |s| apply(s, (v != auto).then_some(v)));
+            }
+        ));
+        reset.connect_clicked(clone!(
+            #[weak]
+            row,
+            move |_| row.set_selected(auto)
+        ));
+        row
+    }
+
+    /// Tekst sa predlogom: tekst jednak predlogu (ili prazan) = Auto (`None`).
+    pub(super) fn entry_row(
+        &self,
+        title: &str,
+        auto: &str,
+        current: Option<String>,
+        suffix: Option<&str>,
+        apply: impl Fn(&mut JobSettings, Option<String>) + Clone + 'static,
+    ) -> adw::EntryRow {
+        let row = adw::EntryRow::builder().title(title).build();
+        row.set_text(current.as_deref().unwrap_or(auto));
+        if let Some(sfx) = suffix {
+            row.add_suffix(&gtk::Label::builder().label(sfx).css_classes(["dim-label"]).build());
+        }
+        let reset = reset_button(&if auto.is_empty() {
+            "Back to the source (empty)".to_string()
+        } else {
+            format!("Back to the suggestion: {auto}")
+        });
+        reset.set_visible(current.as_deref().is_some_and(|c| c != auto));
+        row.add_suffix(&reset);
+        let auto = auto.to_owned();
+        row.connect_changed(clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[weak]
+            reset,
+            #[strong]
+            auto,
+            move |row| {
+                let text = row.text().to_string();
+                let changed = text != auto;
+                reset.set_visible(changed);
+                let apply = apply.clone();
+                win.edit_settings(move |s| apply(s, changed.then_some(text)));
+            }
+        ));
+        reset.connect_clicked(clone!(
+            #[weak]
+            row,
+            #[strong]
+            auto,
+            move |_| row.set_text(&auto)
+        ));
+        row
+    }
+}
+
+/// ↶ — vraća vrednost na predlog (vidljivo samo kad je vrednost promenjena).
+pub(super) fn reset_button(tooltip: &str) -> gtk::Button {
+    gtk::Button::builder()
+        .icon_name("edit-undo-symbolic")
+        .tooltip_text(tooltip)
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .build()
+}
+
+/// „Auto · hint“ (prigušeno) ili „Changed · suggested: X · hint“ (istaknuto).
+pub(super) fn set_auto_subtitle(row: &adw::PreferencesRow, changed: bool, auto: &str, hint: &str) {
+    let text = if changed { format!("Changed · suggested: {auto} · {hint}") } else { format!("Auto · {hint}") };
+    if let Some(r) = row.downcast_ref::<adw::ActionRow>() {
+        // Bez markup-a: apostrof i `&` se prikazuju kako jesu.
+        r.set_use_markup(false);
+        r.set_subtitle(&text);
+    }
+    if changed {
+        row.add_css_class("changed-row");
+    } else {
+        row.remove_css_class("changed-row");
+    }
+}

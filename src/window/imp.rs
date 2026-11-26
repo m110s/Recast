@@ -36,6 +36,8 @@ pub struct Window {
     #[template_child]
     pub view_switcher: TemplateChild<adw::ViewSwitcher>,
     #[template_child]
+    pub view_stack: TemplateChild<adw::ViewStack>,
+    #[template_child]
     pub switcher_bar: TemplateChild<adw::ViewSwitcherBar>,
     #[template_child]
     pub recent_button: TemplateChild<gtk::MenuButton>,
@@ -63,6 +65,12 @@ pub struct Window {
     pub queue_start: TemplateChild<gtk::Button>,
     #[template_child]
     pub job_status: TemplateChild<gtk::Label>,
+    #[template_child]
+    pub video_bin: TemplateChild<adw::Bin>,
+    #[template_child]
+    pub tracks_bin: TemplateChild<adw::Bin>,
+    #[template_child]
+    pub output_bin: TemplateChild<adw::Bin>,
     #[template_child]
     pub job_remove: TemplateChild<gtk::Button>,
     #[template_child]
@@ -98,6 +106,14 @@ pub struct Window {
     pub running: RefCell<Option<crate::encode::run::Running>>,
     /// `gtk::Application::inhibit` (suspend) dok red radi; 0 = nema.
     pub inhibit_cookie: Cell<u32>,
+    /// Kartice Video / Tracks / Output su izgrađene za ovo stanje posla (vidi `refresh_job_pages`).
+    pub pages_key: RefCell<String>,
+    /// Tracks: lista traka (tabela) i izabrana traka (indeks toka).
+    pub tracks_store: RefCell<Option<gio::ListStore>>,
+    pub tracks_selected: Cell<Option<u32>>,
+    pub tracks_panel: RefCell<Option<gtk::Box>>,
+    /// Output: red sa punom putanjom izlaza (osvežava se pri izmeni).
+    pub output_preview: RefCell<Option<adw::ActionRow>>,
     /// Zatvaranje posle potvrde „Stop and Quit“.
     pub force_close: Cell<bool>,
     /// Rezultat provere sistema (jednom, pri startu).

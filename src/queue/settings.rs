@@ -1,12 +1,12 @@
-//! Podešavanja posla koja se zamrzavaju pri „Add to Queue“. `None` / `Detect` znači
-//! Auto: vrednost se razrešava pri enkodu iz pravila (`encode::rules`) i analize —
-//! tako i brzi put (Ctrl + dvoklik, pre ffprobe-a) dobija ispravna podešavanja.
-//! Kartice Video / Tracks / Output (sledeći koraci) upisuju ručne vrednosti ovde.
+//! Podešavanja posla. Svaka vrednost je ili **Auto** (`None` — predlog iz pravila
+//! `encode::rules` i analize, razrešava se pri enkodu) ili ručna izmena iz kartica
+//! Video / Tracks / Output. Zamrzavaju se pri „Add to Queue“.
 
 use std::{collections::BTreeMap, path::PathBuf};
 
 use crate::media::frames::CropRect;
 
+/// Rezultat analize crnih traka (zamrznut iz kadrova).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Crop {
     /// Analiza još nije gotova — kadrovi + cropdetect se rade pre enkoda.
@@ -17,26 +17,99 @@ pub enum Crop {
     Rect(CropRect),
 }
 
-/// Šta se radi sa audio trakom.
+/// Ručni izbor crop-a (kartica Video); `None` u `JobSettings` = Auto (analiza).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AudioAction {
+pub enum CropChoice {
+    /// Bez crop-a, i kad analiza nađe crne trake.
+    Off,
+    Custom(CropRect),
+}
+
+/// Šta se radi sa audio trakom koja ostaje.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioCodec {
     Copy,
-    /// Opus sa bitrate-om u kb/s.
-    Opus(u32),
-    Drop,
+    Opus,
+    Flac,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Downmix {
+    Keep,
+    Surround51,
+    Stereo,
+}
+
+impl Downmix {
+    pub fn channels(self) -> Option<u32> {
+        match self {
+            Self::Keep => None,
+            Self::Surround51 => Some(6),
+            Self::Stereo => Some(2),
+        }
+    }
+}
+
+/// Ručne izmene jedne trake (indeks toka u izvoru). `None` = kao predlog / izvor.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TrackEdit {
+    /// Zadrži / izbaci (video se uvek zadržava).
+    pub keep: Option<bool>,
+    pub codec: Option<AudioCodec>,
+    /// Opus kb/s.
+    pub bitrate: Option<u32>,
+    pub downmix: Option<Downmix>,
+    pub language: Option<String>,
+    pub title: Option<String>,
+    pub default: Option<bool>,
+    pub forced: Option<bool>,
+}
+
+impl TrackEdit {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct JobSettings {
     /// Sezona: epizoda čija analiza važi za sve (prva, ili ona koju korisnik izabere).
     pub template: Option<PathBuf>,
+    /// Šta je analiza našla.
     pub crop: Crop,
-    /// `None` = Auto po rezoluciji (`rules::default_crf`).
+    /// Ručni crop; `None` = Auto (analiza).
+    pub crop_choice: Option<CropChoice>,
     pub crf: Option<u8>,
-    /// `None` = podrazumevani preset (`rules::DEFAULT_PRESET`).
     pub preset: Option<u8>,
-    /// Ručni izbor po audio traci (indeks toka u izvoru); ostale idu po pravilima.
-    pub audio: BTreeMap<u32, AudioAction>,
-    /// Titlovi koji se izbacuju (indeks toka); ostali se kopiraju.
-    pub drop_subtitles: Vec<u32>,
+    /// SVT-AV1 film-grain (0 = isključeno).
+    pub film_grain: Option<u8>,
+    /// SVT-AV1 tune: 0 VQ, 1 PSNR, 2 SSIM.
+    pub tune: Option<u8>,
+    pub ten_bit: Option<bool>,
+    /// Razmak ključnih kadrova u sekundama.
+    pub keyint_secs: Option<u32>,
+    pub tracks: BTreeMap<u32, TrackEdit>,
+    /// `None` = `AV1/` pored izvora.
+    pub output_dir: Option<PathBuf>,
+    /// Ime izlaza bez `.mkv`; `None` = kao izvor.
+    pub file_name: Option<String>,
+    /// Naslov u kontejneru; `None` = kao izvor.
+    pub container_title: Option<String>,
+}
+
+impl JobSettings {
+    pub fn track(&self, index: u32) -> TrackEdit {
+        self.tracks.get(&index).cloned().unwrap_or_default()
+    }
+
+    /// Izmeni traku; prazna izmena se briše (traka je opet Auto).
+    pub fn edit_track(&mut self, index: u32, f: impl FnOnce(&mut TrackEdit)) {
+        let mut t = self.track(index);
+        f(&mut t);
+        if t.is_empty() {
+            self.tracks.remove(&index);
+        } else {
+            self.tracks.insert(index, t);
+        }
+    }
 }

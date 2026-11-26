@@ -468,6 +468,32 @@ template $RecastWindow: Adw.ApplicationWindow {
 
                     child: $RecastPreview preview {};
                   }
+
+                  // Podešavanja posla (src/window/job_pages.rs, tracks_page.rs):
+                  // predlog (Auto) + ručna izmena svake vrednosti.
+                  Adw.ViewStackPage {
+                    name: "video";
+                    title: _("Video");
+                    icon-name: "video-x-generic-symbolic";
+
+                    child: Adw.Bin video_bin {};
+                  }
+
+                  Adw.ViewStackPage {
+                    name: "tracks";
+                    title: _("Tracks");
+                    icon-name: "view-list-symbolic";
+
+                    child: Adw.Bin tracks_bin {};
+                  }
+
+                  Adw.ViewStackPage {
+                    name: "output";
+                    title: _("Output");
+                    icon-name: "document-save-symbolic";
+
+                    child: Adw.Bin output_bin {};
+                  }
                 }
 
                 Separator {}

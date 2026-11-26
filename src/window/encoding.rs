@@ -176,7 +176,7 @@ impl Window {
             }
         }
 
-        let output = plan::output_path(&item.path_buf());
+        let output = plan::output_path(&item.path_buf(), &group.settings());
         if let Some(dir) = output.parent() {
             if let Err(e) = std::fs::create_dir_all(dir) {
                 return self.fail(item, &format!("Could not create {}: {e}", dir.display()));

@@ -6,7 +6,6 @@ pub mod plan;
 pub mod rules;
 pub mod run;
 
-pub use crate::queue::settings::AudioAction;
 use crate::media::probe::{ContentLight, MasteringDisplay};
 
 /// Ulaz za video deo komande (već razrešen: CRF, preset, HDR iz izvora).
@@ -14,6 +13,10 @@ use crate::media::probe::{ContentLight, MasteringDisplay};
 pub struct VideoParams {
     pub crf: u8,
     pub preset: u8,
+    pub film_grain: u8,
+    /// 0 VQ, 1 PSNR, 2 SSIM.
+    pub tune: u8,
+    pub ten_bit: bool,
     /// Razmak ključnih kadrova u kadrovima (~10 s).
     pub keyint: u32,
     /// PQ / HLG izvor — upisuju se HDR metapodaci.
@@ -29,7 +32,7 @@ pub trait Encoder {
     fn video_args(&self, p: &VideoParams) -> Vec<String>;
 }
 
-/// libsvtav1 kroz ffmpeg. Uvek 10-bit (bolja efikasnost i za 8-bit izvor).
+/// libsvtav1 kroz ffmpeg. Podrazumevano 10-bit (bolja efikasnost i za 8-bit izvor).
 pub struct SvtAv1;
 
 impl Encoder for SvtAv1 {
@@ -38,8 +41,7 @@ impl Encoder for SvtAv1 {
     }
 
     fn video_args(&self, p: &VideoParams) -> Vec<String> {
-        // tune=0 (VQ): subjektivno oštrije; film-grain=0 dok ne stigne merenje šuma.
-        let mut params = vec!["tune=0".to_string(), "film-grain=0".to_string()];
+        let mut params = vec![format!("tune={}", p.tune), format!("film-grain={}", p.film_grain)];
         if p.hdr {
             params.push("enable-hdr=1".into());
             if let Some(md) = &p.mastering {
@@ -57,7 +59,7 @@ impl Encoder for SvtAv1 {
             "-crf".into(),
             p.crf.to_string(),
             "-pix_fmt".into(),
-            "yuv420p10le".into(),
+            if p.ten_bit { "yuv420p10le" } else { "yuv420p" }.into(),
             "-g".into(),
             p.keyint.to_string(),
             "-svtav1-params".into(),

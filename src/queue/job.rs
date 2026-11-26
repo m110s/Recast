@@ -174,6 +174,12 @@ impl JobGroup {
         }
     }
 
+    /// Ručna izmena iz kartica Video / Tracks / Output.
+    pub fn update_settings(&self, f: impl FnOnce(&mut JobSettings)) {
+        f(&mut self.imp().settings.borrow_mut());
+        self.refresh_summary();
+    }
+
     /// „Add to Queue“: zamrzni podešavanja.
     pub fn freeze(&self) {
         let s = self.current_settings();
