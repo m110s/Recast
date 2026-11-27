@@ -3,7 +3,8 @@ using Adw 1;
 
 // Kartica Overview (src/window/preview.rs):
 //   kadar u kartici koja prati razmeru videa (AspectFrame) — strelice ‹ › u kadru,
-//   dole „3 / 12 · 0:42 ▾“ otvara sličice svih kadrova;
+//   dole „▦ 3 / 12 · 0:42“ zamenjuje kadar mrežom sličica (4 × 3, ista kartica),
+//   klik na sličicu vraća taj kadar;
 //   red alata (crop ovog kadra, Crop Overlay / 1:1 / Open in Player);
 //   kartica Analysis (zaglavlje u kartici, kao u sidebaru).
 template $RecastPreview: Box {
@@ -87,6 +88,22 @@ template $RecastPreview: Box {
               };
             };
           }
+
+          // Sve sličice u istoj kartici (Preview::show_grid).
+          StackPage {
+            name: "grid";
+
+            child: Grid thumbs_grid {
+              row-homogeneous: true;
+              column-homogeneous: true;
+              row-spacing: 4;
+              column-spacing: 4;
+              margin-top: 8;
+              margin-bottom: 8;
+              margin-start: 8;
+              margin-end: 8;
+            };
+          }
         };
 
         [overlay]
@@ -126,34 +143,25 @@ template $RecastPreview: Box {
         }
 
         [overlay]
-        MenuButton position_button {
+        Button position_button {
           halign: center;
           valign: end;
           margin-bottom: 12;
-          always-show-arrow: true;
-          direction: up;
           visible: false;
           tooltip-text: _("All Frames");
 
-          popover: Popover thumbs_popover {
-            child: ScrolledWindow {
-              hscrollbar-policy: never;
-              propagate-natural-height: true;
-              max-content-height: 520;
+          child: Box {
+            spacing: 8;
 
-              child: FlowBox thumbs_box {
-                selection-mode: none;
-                homogeneous: true;
-                min-children-per-line: 4;
-                max-children-per-line: 4;
-                column-spacing: 4;
-                row-spacing: 4;
-                margin-top: 4;
-                margin-bottom: 4;
-                margin-start: 4;
-                margin-end: 4;
-              };
-            };
+            Image {
+              icon-name: "view-grid-symbolic";
+            }
+
+            Label position_label {
+              styles [
+                "numeric",
+              ]
+            }
           };
 
           styles [

@@ -1,9 +1,11 @@
 //! Kartica **Overview**: kadar sa crop okvirom u kartici koja prati razmeru videa
 //! (`AspectFrame`: 2.39:1 širok i nizak, 4:3 uži i centriran). Kadrovi se menjaju
-//! strelicama ‹ › u kadru (vidljive dok je miš iznad), ←/→ i točkićem; „3 / 12 · 0:42 ▾“
-//! dole u kadru otvara sličice svih kadrova (traka sličica ispod kadra je izbačena —
-//! zauzimala je prostor, a retko se gleda). Ispod: red alata (crop ovog kadra, Crop
-//! Overlay / 1:1 / Open in Player) i kartica Analysis.
+//! strelicama ‹ › u kadru (vidljive dok je miš iznad), ←/→ i točkićem. „▦ 3 / 12 · 0:42“
+//! dole u kadru zamenjuje kadar mrežom sličica u ISTOJ kartici (klizi odozdo); klik na
+//! sličicu (ili Escape) vraća kadar. Kartica ima razmeru videa, a sličice istu — mreža
+//! 4 × 3 je zato uvek popunjava isto, za svaki format (ćelija je za četvrtinu niža od
+//! sličice: tu je vreme). Ispod: red alata (crop ovog kadra, Crop Overlay / 1:1 /
+//! Open in Player) i kartica Analysis.
 
 use std::{
     cell::{Cell, RefCell},
@@ -49,9 +51,9 @@ mod imp {
         #[template_child]
         pub next_button: TemplateChild<gtk::Button>,
         #[template_child]
-        pub position_button: TemplateChild<gtk::MenuButton>,
+        pub position_button: TemplateChild<gtk::Button>,
         #[template_child]
-        pub thumbs_popover: TemplateChild<gtk::Popover>,
+        pub position_label: TemplateChild<gtk::Label>,
         #[template_child]
         pub frame_label: TemplateChild<gtk::Label>,
         #[template_child]
@@ -61,7 +63,7 @@ mod imp {
         #[template_child]
         pub player_button: TemplateChild<gtk::Button>,
         #[template_child]
-        pub thumbs_box: TemplateChild<gtk::FlowBox>,
+        pub thumbs_grid: TemplateChild<gtk::Grid>,
         #[template_child]
         pub analysis_state: TemplateChild<gtk::Label>,
         #[template_child]
@@ -73,6 +75,8 @@ mod imp {
         pub thumb_buttons: RefCell<Vec<gtk::ToggleButton>>,
         /// Miš je iznad kadra (strelice vidljive).
         pub hover: Cell<bool>,
+        /// Umesto kadra je prikazana mreža sličica.
+        pub grid_mode: Cell<bool>,
         /// Putanja trenutno učitane teksture (da se ne učitava ponovo).
         pub loaded: RefCell<Option<PathBuf>>,
     }
@@ -142,6 +146,11 @@ impl Preview {
             self,
             move |_| this.step(1)
         ));
+        imp.position_button.connect_clicked(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |_| this.show_grid(true)
+        ));
         self.set_zoom(false);
         self.setup_frame_navigation();
     }
@@ -178,7 +187,7 @@ impl Preview {
             #[upgrade_or]
             glib::Propagation::Proceed,
             move |_, _, dy| {
-                if this.imp().zoom_toggle.is_active() || dy == 0.0 {
+                if this.imp().zoom_toggle.is_active() || this.imp().grid_mode.get() || dy == 0.0 {
                     return glib::Propagation::Proceed;
                 }
                 this.step(if dy > 0.0 { 1 } else { -1 });
@@ -188,6 +197,20 @@ impl Preview {
         imp.frame_card.add_controller(scroll);
 
         let keys = gtk::ShortcutController::new();
+        let back = gtk::CallbackAction::new(clone!(
+            #[weak(rename_to = this)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_, _| {
+                if !this.imp().grid_mode.get() {
+                    return glib::Propagation::Proceed;
+                }
+                this.show_grid(false);
+                glib::Propagation::Stop
+            }
+        ));
+        keys.add_shortcut(gtk::Shortcut::new(gtk::ShortcutTrigger::parse_string("Escape"), Some(back)));
         for (trigger, delta) in [("Left", -1), ("Right", 1)] {
             let action = gtk::CallbackAction::new(clone!(
                 #[weak(rename_to = this)]
@@ -217,6 +240,28 @@ impl Preview {
         let next = (imp.selected.get() as i32 + delta).clamp(0, n as i32 - 1) as usize;
         if next != imp.selected.get() {
             self.select(next);
+        }
+    }
+
+    /// Mreža sličica ↔ kadar, u istoj kartici: mreža klizi odozdo (odakle je dugme),
+    /// kadar se vraća klizanjem nadole.
+    fn show_grid(&self, grid: bool) {
+        let imp = self.imp();
+        if imp.grid_mode.get() == grid {
+            return;
+        }
+        imp.grid_mode.set(grid);
+        imp.stack.set_transition_type(if grid {
+            gtk::StackTransitionType::OverUp
+        } else {
+            gtk::StackTransitionType::UnderDown
+        });
+        self.refresh();
+        imp.stack.set_transition_type(gtk::StackTransitionType::Crossfade);
+        if grid {
+            if let Some(b) = imp.thumb_buttons.borrow().get(imp.selected.get()) {
+                b.grab_focus();
+            }
         }
     }
 
@@ -274,7 +319,10 @@ impl Preview {
             imp.shown_thumbs.set(0);
             imp.loaded.replace(None);
             imp.picture.set_paintable(None::<&gdk::Paintable>);
-            imp.thumbs_box.remove_all();
+            while let Some(c) = imp.thumbs_grid.first_child() {
+                imp.thumbs_grid.remove(&c);
+            }
+            imp.grid_mode.set(false);
             imp.thumb_buttons.borrow_mut().clear();
         }
         self.refresh();
@@ -297,7 +345,10 @@ impl Preview {
                 self.sync_thumbs(&fa);
                 let idx = imp.selected.get().min(fa.samples.len() - 1);
                 self.show_sample(&fa, idx);
-                imp.stack.set_visible_child_name("frame");
+                imp.stack.set_visible_child_name(if imp.grid_mode.get() { "grid" } else { "frame" });
+                if imp.grid_mode.get() {
+                    imp.frame_label.set_label("Click a frame to show it · Esc goes back");
+                }
                 self.fill_info(Some(&fa));
             }
             (Some(fa), _) if fa.is_complete() => {
@@ -320,7 +371,7 @@ impl Preview {
                 self.fill_info(None);
             }
         }
-        imp.position_button.set_visible(imp.stack.visible_child_name().as_deref() == Some("frame"));
+        imp.position_button.set_visible(!imp.grid_mode.get() && imp.stack.visible_child_name().as_deref() == Some("frame"));
         self.update_nav();
     }
 
@@ -333,21 +384,26 @@ impl Preview {
         imp.position_button.set_visible(false);
     }
 
-    /// Sličice u popover-u „3 / 12 ▾“ — dodaju se kako stižu.
+    /// Sličice u mreži 4 × 3 (dodaju se kako stižu). Slika + vreme ispod, na crnom.
     fn sync_thumbs(&self, fa: &FrameAnalysis) {
+        const COLUMNS: usize = 4;
         let imp = self.imp();
         for s in fa.samples.iter().skip(imp.shown_thumbs.get()) {
             let pic = gtk::Picture::for_filename(&s.thumb);
             pic.set_can_shrink(true);
             pic.set_content_fit(gtk::ContentFit::Contain);
-            pic.set_size_request(160, 90);
+            pic.set_vexpand(true);
             let time = gtk::Label::builder().label(format_duration(s.time)).css_classes(["caption", "numeric"]).build();
-            let b = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).build();
+            let b = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).build();
             b.append(&pic);
             b.append(&time);
 
             let pos = imp.thumb_buttons.borrow().len();
-            let button = gtk::ToggleButton::builder().child(&b).css_classes(["flat", "frame-thumb"]).build();
+            let button = gtk::ToggleButton::builder()
+                .child(&b)
+                .css_classes(["flat", "frame-thumb"])
+                .tooltip_text(format!("Frame {} · {}", pos + 1, format_duration(s.time)))
+                .build();
             if let Some(first) = imp.thumb_buttons.borrow().first() {
                 button.set_group(Some(first));
             }
@@ -356,11 +412,11 @@ impl Preview {
                 #[weak(rename_to = this)]
                 self,
                 move |_| {
-                    this.imp().thumbs_popover.popdown();
                     this.select(pos);
+                    this.show_grid(false);
                 }
             ));
-            imp.thumbs_box.append(&button);
+            imp.thumbs_grid.attach(&button, (pos % COLUMNS) as i32, (pos / COLUMNS) as i32, 1, 1);
             imp.thumb_buttons.borrow_mut().push(button);
         }
         imp.shown_thumbs.set(fa.samples.len());
@@ -369,7 +425,7 @@ impl Preview {
     fn show_sample(&self, fa: &FrameAnalysis, idx: usize) {
         let imp = self.imp();
         let s = &fa.samples[idx];
-        imp.position_button.set_label(&format!("{} / {} · {}", idx + 1, fa.total, format_duration(s.time)));
+        imp.position_label.set_label(&format!("{} / {} · {}", idx + 1, fa.total, format_duration(s.time)));
         let summary = fa.crop_summary();
         imp.frame_label.set_label(&match s.crop {
             None => "This frame: black bars not detected".to_string(),
