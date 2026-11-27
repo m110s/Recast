@@ -299,7 +299,7 @@ fn even(v: u32) -> u32 {
 }
 
 /// Ključ keša: putanja + veličina + mtime + verzija (FNV-1a, stabilan između verzija Rust-a).
-fn cache_dir_for(path: &Path) -> PathBuf {
+pub(crate) fn cache_dir_for(path: &Path) -> PathBuf {
     let meta = fs::metadata(path).ok();
     let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
     let mtime = meta

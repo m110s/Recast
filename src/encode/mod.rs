@@ -94,6 +94,14 @@ impl EncoderKind {
         }
     }
 
+    /// Opseg CRF pretrage (puna analiza).
+    pub fn crf_search_range(self) -> (u8, u8) {
+        match self {
+            Self::SvtAv1 => (10, 55),
+            Self::X265 => (10, 35),
+        }
+    }
+
     /// Sinteza film grain-a postoji samo u AV1.
     pub fn has_film_grain(self) -> bool {
         self == Self::SvtAv1

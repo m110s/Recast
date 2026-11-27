@@ -167,9 +167,17 @@ impl JobGroup {
                 Some(if rect.is_full(fa.source_w, fa.source_h) { Crop::Full } else { Crop::Rect(rect) })
             })
             .unwrap_or_default();
+        // Analiza izvora (interlace, šum, CRF iz pune analize) → Auto vrednosti.
+        let analysis = template.as_ref().and_then(|t| t.analysis()).unwrap_or_default();
+        let detected = crate::queue::settings::Detected {
+            interlace: analysis.interlace,
+            noise: analysis.noise.as_ref().map(|n| n.level()),
+            quality: analysis.quality.as_ref().map(|q| (q.encoder, q.crf)),
+        };
         JobSettings {
             template: self.is_season().then(|| template.map(|t| t.path_buf())).flatten(),
             crop,
+            detected,
             ..self.settings()
         }
     }

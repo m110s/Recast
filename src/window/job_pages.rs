@@ -51,7 +51,7 @@ impl Window {
             template.as_ref().is_some_and(|t| t.info().is_some()),
             template.as_ref().map(|t| t.crop()).unwrap_or_default(),
             template.as_ref().map(|t| t.state())
-        );
+        ) + &format!("|{:?}", group.current_settings().detected);
         if !force && *imp.pages_key.borrow() == key {
             return;
         }
@@ -71,7 +71,10 @@ impl Window {
         };
         // Crop iz analize (kadrovi) ulazi u podešavanja čim stigne.
         let settings = group.current_settings();
-        group.update_settings(|s| s.crop = settings.crop);
+        group.update_settings(|s| {
+            s.crop = settings.crop;
+            s.detected = settings.detected.clone();
+        });
 
         imp.video_bin.set_child(Some(&self.video_page(&group, &info)));
         imp.tracks_bin.set_child(Some(&self.tracks_page(&group, &info)));
@@ -143,11 +146,16 @@ impl Window {
 
         let quality = adw::PreferencesGroup::builder().title("Quality").build();
         let res = format!("{}p", v.height);
+        let crf_why = if s.detected.quality.is_some_and(|q| q.0 == enc) {
+            format!("Lower = better quality, bigger file · from full analysis (VMAF {:.0})", rules::TARGET_VMAF)
+        } else {
+            format!("Lower = better quality, bigger file · suggested for {res} (Full Analysis in Overview finds it by quality)")
+        };
         quality.add(&self.spin_row(
             "CRF",
-            &format!("Lower = better quality, bigger file · suggested for {res}"),
+            &crf_why,
             (0.0, enc.max_crf() as f64, 1.0),
-            rules::default_crf(enc, v) as f64,
+            rules::auto_crf(enc, v, &s.detected) as f64,
             s.crf.map(f64::from),
             |s, v| s.crf = v.map(|v| v as u8),
         ));
@@ -170,11 +178,15 @@ impl Window {
             )),
         }
         if enc.has_film_grain() {
+            let grain_why = match s.detected.noise {
+                Some(n) => format!("Grain synthesis, 0 = off · from noise measurement: {}", n.label().to_lowercase()),
+                None => "Grain synthesis, 0 = off · suggestion comes with the noise measurement".to_string(),
+            };
             quality.add(&self.spin_row(
                 "Film Grain",
-                "Grain synthesis, 0 = off · suggestion comes with noise measurement",
+                &grain_why,
                 (0.0, 50.0, 1.0),
-                rules::DEFAULT_FILM_GRAIN as f64,
+                rules::auto_film_grain(&s.detected) as f64,
                 s.film_grain.map(f64::from),
                 |s, v| s.film_grain = v.map(|v| v as u8),
             ));
@@ -186,7 +198,7 @@ impl Window {
                 crate::encode::EncoderKind::X265 => "Grain keeps film grain; Animation for cartoons",
             },
             enc.tunes(),
-            rules::DEFAULT_TUNE as u32,
+            rules::auto_tune(enc, &s.detected) as u32,
             s.tune.map(u32::from),
             |s, v| s.tune = v.map(|v| v as u8),
         ));
@@ -208,6 +220,18 @@ impl Window {
             rules::DEFAULT_KEYINT_SECS as f64,
             s.keyint_secs.map(f64::from),
             |s, v| s.keyint_secs = v.map(|v| v as u32),
+        ));
+        let deint_why = match s.detected.interlace {
+            Some(i) => format!("bwdif · source: {}", i.label().to_lowercase()),
+            None => "bwdif · suggestion comes with the interlace check".to_string(),
+        };
+        picture.add(&self.combo_row(
+            "Deinterlace",
+            &deint_why,
+            &["Off", "On"],
+            u32::from(rules::auto_deinterlace(&s.detected)),
+            s.deinterlace.map(u32::from),
+            |s, v| s.deinterlace = v.map(|v| v == 1),
         ));
         self.add_crop_rows(&picture, group, info, &s);
         let hdr = adw::ActionRow::builder()

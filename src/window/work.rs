@@ -350,6 +350,27 @@ impl Window {
             Some(t) if !t.crop().is_empty() => format!("Crop ✓ {}", t.crop()),
             _ => "Crop: waiting".into(),
         });
+        // Analiza izvora: „Interlace ✓ · Noise ✓ clean · Quality: not searched“.
+        if let Some(t) = template.as_ref().filter(|t| t.state() == ItemState::Ready) {
+            let a = t.analysis().unwrap_or_default();
+            let busy = t.analysis_stage().starts_with("Checking");
+            parts.push(match a.interlace {
+                Some(i) if i.is_interlaced() => "Interlace ✓ interlaced → deinterlace".into(),
+                Some(_) => "Interlace ✓".into(),
+                None if busy => "Interlace …".into(),
+                None => "Interlace: waiting".into(),
+            });
+            parts.push(match &a.noise {
+                Some(n) => format!("Noise ✓ {}", n.level().label().to_lowercase()),
+                None if busy => "Noise …".into(),
+                None => "Noise: waiting".into(),
+            });
+            parts.push(match (&a.quality, t.quality_run()) {
+                (_, Some(_)) => "Quality …".into(),
+                (Some(q), None) => format!("Quality ✓ CRF {} · VMAF {:.1}", q.crf, q.vmaf),
+                (None, None) => "Quality: not searched".into(),
+            });
+        }
         if group.is_season() {
             let analysed = group.analysed();
             let done = analysed.iter().filter(|i| i.frames().is_some_and(|f| f.is_complete())).count();
@@ -372,6 +393,7 @@ impl Window {
             }
         }
         imp.job_status.set_label(&parts.join(" · "));
+        self.update_analysis_actions();
         let readable = group.items().iter().any(|i| i.state() != ItemState::Error);
         imp.job_queue.set_sensitive(readable);
     }

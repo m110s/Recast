@@ -6,10 +6,16 @@
 use super::EncoderKind;
 use crate::{
     catalog,
-    media::probe::{AudioStream, SubtitleStream, VideoStream},
-    queue::settings::AudioCodec,
+    media::{
+        analysis::NoiseLevel,
+        probe::{AudioStream, SubtitleStream, VideoStream},
+    },
+    queue::settings::{AudioCodec, Detected},
     settings::{self, Settings},
 };
+
+/// Ciljni VMAF pune analize (CRF pretraga).
+pub const TARGET_VMAF: f64 = 95.0;
 
 /// Preferences › Processing › Engine.
 pub fn default_encoder() -> EncoderKind {
@@ -41,6 +47,28 @@ pub fn default_crf(e: EncoderKind, v: &VideoStream) -> u8 {
         EncoderKind::SvtAv1 => [26, 28, 30][tier],
         EncoderKind::X265 => [20, 21, 22][tier],
     }
+}
+
+// ---------------------------------------------------------------- iz analize
+
+/// CRF: iz pune analize (ako je tražen za ovaj enkoder), inače po rezoluciji.
+pub fn auto_crf(e: EncoderKind, v: &VideoStream, d: &Detected) -> u8 {
+    d.quality.filter(|q| q.0 == e).map(|q| q.1).unwrap_or_else(|| default_crf(e, v))
+}
+
+/// SVT-AV1 film-grain iz izmerenog šuma (0 dok merenje ne stigne).
+pub fn auto_film_grain(d: &Detected) -> u8 {
+    d.noise.map(NoiseLevel::svt_film_grain).unwrap_or(DEFAULT_FILM_GRAIN)
+}
+
+/// x265: `tune grain` za izvor sa srednjim ili jačim zrnom; SVT: VQ.
+pub fn auto_tune(e: EncoderKind, d: &Detected) -> u8 {
+    if e == EncoderKind::X265 && d.noise.is_some_and(|n| n >= NoiseLevel::Moderate) { 1 } else { DEFAULT_TUNE }
+}
+
+/// Deinterlace kad je izvor interlaced.
+pub fn auto_deinterlace(d: &Detected) -> bool {
+    d.interlace.is_some_and(|i| i.is_interlaced())
 }
 
 /// Atmos (TrueHD / E-AC-3 JOC) se kopira — Opus gubi objekte. Opus ostaje Opus.

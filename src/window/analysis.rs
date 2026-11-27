@@ -1,0 +1,227 @@
+//! Analiza izvora u prozoru (merenja su u `media::analysis`):
+//!
+//! - **Brza** — sama kreće kad se posao prikaže, posle kadrova i crop-a: interlace +
+//!   šum (paralelno), pa probni enkod (procena veličine i vremena). Pre enkoda posla
+//!   iz brzog puta radi se bez probnog enkoda (`light_analysis(.., false)`).
+//! - **Puna** — `win.full-analysis` (dugme u Overview-u): CRF pretraga do VMAF cilja;
+//!   `win.cancel-analysis` je prekida. Posle nje procena se računa ponovo (novi CRF).
+//!
+//! Rezultati idu u `QueueItem.analysis` i keš (`analysis.json`); `JobGroup::
+//! current_settings` ih prevodi u `Detected` → Auto vrednosti (`encode::rules`).
+
+use adw::{prelude::*, subclass::prelude::*};
+use gtk::{gio, glib, glib::clone};
+
+use super::Window;
+use crate::{
+    encode::{plan, rules},
+    media::analysis::{self, Analysis, Cancel, QualityEvent},
+    queue::{ItemState, QualityRun, QueueItem},
+};
+
+enum QualityMsg {
+    Event(QualityEvent),
+    Done(Result<analysis::Quality, String>),
+}
+
+impl Window {
+    /// Izmeni analizu stavke i sačuvaj je (keš pored kadrova).
+    fn update_analysis(&self, item: &QueueItem, f: impl FnOnce(&mut Analysis)) {
+        let mut a = item.analysis().unwrap_or_default();
+        f(&mut a);
+        analysis::save(&item.path_buf(), &a);
+        item.set_analysis(Some(a));
+    }
+
+    /// Brza analiza jedne stavke (ne radi ništa ako je u toku ili je gotova).
+    pub(super) async fn light_analysis(&self, item: &QueueItem, with_estimate: bool) {
+        if item.state() != ItemState::Ready || !item.analysis_stage().is_empty() {
+            return;
+        }
+        let Some(info) = item.info() else { return };
+        if item.analysis().is_none() {
+            let p = item.path_buf();
+            let cached = gio::spawn_blocking(move || analysis::load(&p)).await.ok().flatten();
+            item.set_analysis(Some(cached.unwrap_or_default()));
+            self.item_updated(item);
+        }
+
+        if !item.analysis().is_some_and(|a| a.has_light()) {
+            item.set_analysis_stage("Checking interlacing and measuring noise…");
+            self.item_updated(item);
+            let (i1, i2) = (info.clone(), info.clone());
+            let interlace = gio::spawn_blocking(move || analysis::detect_interlace(&i1));
+            let noise = gio::spawn_blocking(move || analysis::measure_noise(&i2));
+            let (interlace, noise) = (interlace.await, noise.await);
+            self.update_analysis(item, |a| {
+                a.errors.clear();
+                match interlace {
+                    Ok(Ok(r)) => a.interlace = Some(r),
+                    Ok(Err(e)) => a.errors.push(format!("Interlace: {e}")),
+                    Err(_) => a.errors.push("Interlace: thread was interrupted".into()),
+                }
+                match noise {
+                    Ok(Ok(r)) => a.noise = Some(r),
+                    Ok(Err(e)) => a.errors.push(format!("Noise: {e}")),
+                    Err(_) => a.errors.push("Noise: thread was interrupted".into()),
+                }
+            });
+            item.set_analysis_stage("");
+            self.refresh_group_settings(item);
+            self.item_updated(item);
+        }
+
+        // Probni enkod tek kad je crop poznat (utiče na veličinu).
+        if with_estimate
+            && item.frames().is_some_and(|f| f.is_complete())
+            && item.analysis().is_some_and(|a| a.estimate.is_none())
+        {
+            self.run_estimate(item).await;
+        }
+    }
+
+    /// Analiza je promenila predlog: zamrznuta podešavanja posla u radu prate je.
+    fn refresh_group_settings(&self, item: &QueueItem) {
+        if let Some(group) = item.group() {
+            if self.work().as_ref() == Some(&group) {
+                let detected = group.current_settings().detected;
+                group.update_settings(|s| s.detected = detected);
+            }
+        }
+    }
+
+    /// Probni enkod sa trenutnim podešavanjima posla (procena veličine i vremena).
+    async fn run_estimate(&self, item: &QueueItem) {
+        let (Some(info), Some(group)) = (item.info(), item.group()) else { return };
+        let Some(r) = plan::resolve(&info, &group.current_settings()) else { return };
+        let job = plan::video_job(&r.video);
+        item.set_analysis_stage("Test encode for size and speed…");
+        self.item_updated(item);
+        let result = gio::spawn_blocking(move || analysis::estimate(&info, &job, &Cancel::default())).await;
+        self.update_analysis(item, |a| match result {
+            Ok(Ok(e)) => a.estimate = Some(e),
+            Ok(Err(e)) => a.errors.push(format!("Test encode: {e}")),
+            Err(_) => a.errors.push("Test encode: thread was interrupted".into()),
+        });
+        item.set_analysis_stage("");
+        self.item_updated(item);
+    }
+
+    /// Stavka posla u radu koja se analizira (šablon).
+    fn analysed_item(&self) -> Option<QueueItem> {
+        self.work().and_then(|g| g.template())
+    }
+
+    /// `win.re-estimate`: podešavanja su promenjena — nova procena.
+    pub(super) fn re_estimate(&self) {
+        let Some(item) = self.analysed_item() else { return };
+        if !item.analysis_stage().is_empty() {
+            return;
+        }
+        glib::spawn_future_local(clone!(
+            #[weak(rename_to = win)]
+            self,
+            async move { win.run_estimate(&item).await }
+        ));
+    }
+
+    /// `win.full-analysis`: CRF pretraga (test enkodi + VMAF) za posao u radu.
+    pub(super) fn full_analysis(&self) {
+        let Some(item) = self.analysed_item() else { return };
+        let (Some(info), Some(group)) = (item.info(), item.group()) else { return };
+        if item.quality_run().is_some() {
+            return;
+        }
+        if self.imp().system.get().is_some_and(|s| !s.libvmaf) {
+            self.toast("Full analysis needs ffmpeg with libvmaf");
+            return;
+        }
+        let Some(r) = plan::resolve(&info, &group.current_settings()) else { return };
+        let job = plan::video_job(&r.video);
+        let (encoder, preset, start) = (r.video.encoder, r.video.preset, r.video.crf);
+        let run = QualityRun { text: "Starting…".into(), ..Default::default() };
+        let cancel = run.cancel.clone();
+        item.set_quality_run(Some(run));
+        self.item_updated(&item);
+
+        let (tx, rx) = async_channel::unbounded::<QualityMsg>();
+        std::thread::spawn(move || {
+            let progress = |e: QualityEvent| {
+                let _ = tx.send_blocking(QualityMsg::Event(e));
+            };
+            let search = analysis::QualitySearch { encoder, preset, start_crf: start, target: rules::TARGET_VMAF };
+            let result = analysis::find_quality(&info, &job, search, &cancel, &progress);
+            let _ = tx.send_blocking(QualityMsg::Done(result));
+        });
+
+        glib::spawn_future_local(clone!(
+            #[weak(rename_to = win)]
+            self,
+            async move {
+                while let Ok(msg) = rx.recv().await {
+                    match msg {
+                        QualityMsg::Event(e) => {
+                            let mut run = item.quality_run().unwrap_or_default();
+                            match e {
+                                QualityEvent::Step(text, fraction) => {
+                                    run.text = text;
+                                    run.fraction = fraction;
+                                }
+                                QualityEvent::Measured(crf, vmaf) => run.measured.push((crf, vmaf)),
+                            }
+                            item.set_quality_run(Some(run));
+                            win.refresh_if_selected(&item);
+                        }
+                        QualityMsg::Done(result) => {
+                            item.set_quality_run(None);
+                            match result {
+                                Ok(q) => {
+                                    win.toast(&format!(
+                                        "Full analysis: CRF {} reaches VMAF {:.1} (target {:.0})",
+                                        q.crf, q.vmaf, q.target
+                                    ));
+                                    // Nov CRF → stara procena ne važi.
+                                    win.update_analysis(&item, |a| {
+                                        a.quality = Some(q);
+                                        a.estimate = None;
+                                    });
+                                    win.refresh_group_settings(&item);
+                                    win.item_updated(&item);
+                                    win.light_analysis(&item, true).await;
+                                }
+                                Err(e) if e == "Cancelled" => {
+                                    win.toast("Full analysis cancelled");
+                                    win.item_updated(&item);
+                                }
+                                Err(e) => {
+                                    win.toast(&format!("Full analysis failed: {}", e.lines().last().unwrap_or(&e)));
+                                    win.item_updated(&item);
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        ));
+    }
+
+    /// `win.cancel-analysis`: prekid pune analize (ffmpeg se ubija).
+    pub(super) fn cancel_analysis(&self) {
+        if let Some(run) = self.analysed_item().and_then(|i| i.quality_run()) {
+            run.cancel.cancel();
+        }
+    }
+
+    /// Dugmad analize prate stanje posla u radu.
+    pub(super) fn update_analysis_actions(&self) {
+        let item = self.analysed_item();
+        let ready = item.as_ref().is_some_and(|i| i.info().is_some() && i.frames().is_some_and(|f| f.is_complete()));
+        let running = item.as_ref().is_some_and(|i| i.quality_run().is_some());
+        let idle = item.as_ref().is_some_and(|i| i.analysis_stage().is_empty());
+        let vmaf = self.imp().system.get().is_none_or(|s| s.libvmaf);
+        self.action_set_enabled("win.full-analysis", ready && !running && vmaf);
+        self.action_set_enabled("win.cancel-analysis", running);
+        self.action_set_enabled("win.re-estimate", ready && idle && !running);
+    }
+}

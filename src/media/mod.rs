@@ -1,3 +1,4 @@
+pub mod analysis;
 pub mod frames;
 pub mod probe;
 pub mod scan;

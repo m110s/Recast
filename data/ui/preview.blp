@@ -250,6 +250,12 @@ template $RecastPreview: Box {
           ]
         }
 
+        Adw.Spinner analysis_spinner {
+          visible: false;
+          width-request: 16;
+          height-request: 16;
+        }
+
         Label analysis_state {
           styles [
             "dim-label",
@@ -262,8 +268,8 @@ template $RecastPreview: Box {
       Separator {}
 
       Grid info_grid {
-        column-spacing: 24;
-        row-spacing: 4;
+        column-spacing: 12;
+        row-spacing: 8;
         margin-top: 10;
         margin-bottom: 12;
         margin-start: 12;

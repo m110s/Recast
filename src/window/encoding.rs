@@ -176,6 +176,25 @@ impl Window {
             }
         }
 
+        // Interlace + šum (bez probnog enkoda) ako još nisu izmereni — od njih zavise
+        // deinterlace, film grain i tune. Analiza koja je već u toku se sačeka.
+        if !item.analysis().is_some_and(|a| a.has_light()) {
+            item.set_encode_state(EncodeState::Analyzing);
+            item.set_encode_text("Checking interlacing and measuring noise…");
+            while !item.analysis_stage().is_empty() {
+                glib::timeout_future(Duration::from_millis(250)).await;
+            }
+            self.light_analysis(item, false).await;
+            if imp.stop_requested.get() {
+                item.set_encode_state(EncodeState::Stopped);
+                item.set_encode_text("Stopped");
+                return Outcome::Stopped;
+            }
+        }
+        // Rezultati analize (i oni koji su stigli posle Add to Queue) ulaze u podešavanja.
+        let detected = group.current_settings().detected;
+        group.update_settings(|s| s.detected = detected);
+
         let output = plan::output_path(&item.path_buf(), &group.settings());
         if let Some(dir) = output.parent() {
             if let Err(e) = std::fs::create_dir_all(dir) {

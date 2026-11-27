@@ -1,3 +1,4 @@
+mod analysis;
 mod details;
 mod dialogs;
 mod prefs_lists;
@@ -428,7 +429,11 @@ impl Window {
             self,
             #[strong]
             item,
-            async move { win.extract_frames(&item).await }
+            async move {
+                win.extract_frames(&item).await;
+                // Brza analiza (interlace, šum, probni enkod) posle kadrova i crop-a.
+                win.light_analysis(&item, true).await;
+            }
         ));
     }
 

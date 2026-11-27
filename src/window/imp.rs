@@ -195,6 +195,9 @@ impl ObjectSubclass for Window {
         });
         klass.install_action("win.recent", None, |win, _, _| win.imp().recent_button.popup());
         klass.install_action("win.preferences", None, |win, _, _| win.show_preferences());
+        klass.install_action("win.full-analysis", None, |win, _, _| win.full_analysis());
+        klass.install_action("win.cancel-analysis", None, |win, _, _| win.cancel_analysis());
+        klass.install_action("win.re-estimate", None, |win, _, _| win.re_estimate());
         klass.install_action("win.shortcuts", None, |win, _, _| win.show_shortcuts());
     }
 

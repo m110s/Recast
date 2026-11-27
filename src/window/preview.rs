@@ -15,10 +15,84 @@ use std::{
 use gtk::{gdk, gio, glib, glib::clone, pango, prelude::*, subclass::prelude::*};
 
 use crate::{
-    media::frames::{CropRect, FrameAnalysis},
+    encode::{EncoderKind, plan, rules},
+    media::{
+        MediaInfo,
+        analysis::{Estimate, NoiseLevel},
+        frames::{CropRect, FrameAnalysis},
+    },
     queue::{ItemState, QueueItem},
-    util::format_duration,
+    util::{format_duration, format_size},
 };
+
+/// Stanje reda u kartici Analysis.
+#[derive(Clone, Copy)]
+enum Status {
+    Waiting,
+    Busy,
+    Done,
+    Warning,
+    Info,
+}
+
+impl Status {
+    fn widget(self) -> gtk::Widget {
+        let icon = |name: &str, class: &str| {
+            let i = gtk::Image::from_icon_name(name);
+            i.add_css_class(class);
+            i.set_valign(gtk::Align::Start);
+            i.set_margin_top(2);
+            i.upcast::<gtk::Widget>()
+        };
+        match self {
+            Self::Busy => {
+                let s = adw::Spinner::new();
+                s.set_size_request(16, 16);
+                s.set_valign(gtk::Align::Start);
+                s.set_margin_top(2);
+                s.upcast()
+            }
+            Self::Done => icon("emblem-ok-symbolic", "success"),
+            Self::Warning => icon("dialog-warning-symbolic", "warning"),
+            Self::Waiting => icon("content-loading-symbolic", "dim-label"),
+            Self::Info => icon("dialog-information-symbolic", "dim-label"),
+        }
+    }
+}
+
+fn action_button(label: &str, action: &str, tooltip: &str) -> gtk::Button {
+    gtk::Button::builder().label(label).action_name(action).tooltip_text(tooltip).width_request(130).build()
+}
+
+/// „≈ 2.1 GB (video 1.6 GB + audio 0.5 GB) · −68% · encode ≈ 25 min (14 fps)“.
+fn estimate_text(e: &Estimate, info: &MediaInfo, r: &plan::Resolved) -> String {
+    let Some(d) = info.duration else { return "unknown duration".into() };
+    let video = e.bytes_per_sec * d;
+    let audio: f64 = r
+        .audio
+        .iter()
+        .filter(|a| a.keep)
+        .map(|a| match a.codec {
+            crate::queue::settings::AudioCodec::Opus => a.bitrate as f64 * 1000.0 / 8.0 * d,
+            _ => a.stream.bit_rate.unwrap_or(0) as f64 / 8.0 * d,
+        })
+        .sum();
+    let total = video + audio;
+    let mut parts = vec![if audio > 0.0 {
+        format!("≈ {} (video {} + audio {})", format_size(total as u64), format_size(video as u64), format_size(audio as u64))
+    } else {
+        format!("≈ {} (video)", format_size(total as u64))
+    }];
+    if let Some(src) = info.size.filter(|s| *s > 0) {
+        let pct = (total / src as f64 - 1.0) * 100.0;
+        parts.push(format!("{}{:.0}% vs. source", if pct < 0.0 { "−" } else { "+" }, pct.abs()));
+    }
+    let fps = r.video.stream.fps.unwrap_or(24.0);
+    if e.fps > 0.0 {
+        parts.push(format!("encode ≈ {} ({:.1} fps)", format_duration(d * fps / e.fps), e.fps));
+    }
+    parts.join(" · ")
+}
 
 mod imp {
     use super::*;
@@ -64,6 +138,8 @@ mod imp {
         pub player_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub thumbs_grid: TemplateChild<gtk::Grid>,
+        #[template_child]
+        pub analysis_spinner: TemplateChild<adw::Spinner>,
         #[template_child]
         pub analysis_state: TemplateChild<gtk::Label>,
         #[template_child]
@@ -554,68 +630,212 @@ impl Preview {
         }
     }
 
-    // ------------------------------------------------------------ informacije
+    // ------------------------------------------------------------ analiza
 
+    /// Kartica **Analysis**: red po merenju — stanje (spinner / ✓ / ⚠), šta je
+    /// izmereno i šta to znači za enkod („→ film-grain 4“). Dole puna analiza
+    /// (CRF pretraga): dugme, napredak + Cancel ili rezultat.
     fn fill_info(&self, fa: Option<&FrameAnalysis>) {
         let imp = self.imp();
-        imp.analysis_state.set_label(&match fa {
-            None => String::new(),
-            Some(fa) if fa.is_complete() => format!("{} frames", fa.total),
-            Some(fa) => format!("{}/{} frames", fa.samples.len(), fa.total),
-        });
         let grid = &imp.info_grid;
         while let Some(c) = grid.first_child() {
             grid.remove(&c);
         }
-        let mut rows: Vec<(&str, String)> = Vec::new();
-        match fa {
-            None => rows.push(("Crop", "waiting for the frames…".into())),
-            Some(fa) => {
-                let s = fa.crop_summary();
-                let crop = match s.mode {
-                    None => "not detected".to_string(),
-                    Some(m) if m.is_full(fa.source_w, fa.source_h) => "no black bars — no crop needed".into(),
-                    Some(m) => {
-                        let (t, b, l, r) = m.margins(fa.source_w, fa.source_h);
-                        format!("{} (removes top {t}, bottom {b}, left {l}, right {r} px)", m.label())
-                    }
-                };
-                rows.push(("Crop", crop));
-                let progress = if fa.is_complete() { String::new() } else { " · analysis in progress".into() };
-                rows.push(("Agreement", format!("{}/{} frames agree{progress}", s.agree, s.detected)));
-                if s.variable {
-                    let safe = s.safe.map(|c| c.label()).unwrap_or_default();
-                    rows.push((
-                        "⚠ Aspect ratio",
-                        format!("variable (e.g. IMAX scenes) — safe crop that cuts no frame: {safe}"),
-                    ));
-                }
-                let disp = if (fa.display_w, fa.display_h) != (fa.source_w, fa.source_h) {
-                    format!(" (displayed {}×{}, anamorphic)", fa.display_w, fa.display_h)
-                } else {
-                    String::new()
-                };
-                rows.push(("Source", format!("{}×{}{disp}", fa.source_w, fa.source_h)));
-                rows.push(("Display", fa.tonemap.clone().unwrap_or_else(|| "SDR".into())));
-                if !fa.errors.is_empty() {
-                    rows.push(("Errors", fa.errors.join(" · ")));
-                }
-            }
-        }
-        for (i, (k, v)) in rows.into_iter().enumerate() {
-            let k = gtk::Label::builder().label(k).xalign(0.0).valign(gtk::Align::Start).css_classes(["dim-label"]).build();
+        let item = imp.item.borrow().clone();
+        let info = item.as_ref().and_then(|i| i.info());
+        let analysis = item.as_ref().and_then(|i| i.analysis()).unwrap_or_default();
+        let stage = item.as_ref().map(|i| i.analysis_stage()).unwrap_or_default();
+        let run = item.as_ref().and_then(|i| i.quality_run());
+        let frames_busy = item.as_ref().is_some_and(|i| i.frames_busy());
+        let group = item.as_ref().and_then(|i| i.group());
+        let settings = group.as_ref().map(|g| g.current_settings());
+        let resolved = match (&info, &settings) {
+            (Some(i), Some(s)) => plan::resolve(i, s),
+            _ => None,
+        };
+        let light_busy = stage.starts_with("Checking");
+        let estimate_busy = stage.starts_with("Test encode");
+
+        // Zaglavlje: spinner dok bilo šta radi.
+        let busy = frames_busy || !stage.is_empty() || run.is_some();
+        imp.analysis_spinner.set_visible(busy);
+        imp.analysis_state.set_label(&if run.is_some() {
+            "Full analysis…".to_string()
+        } else if busy {
+            "Quick analysis…".to_string()
+        } else if analysis.quality.is_some() {
+            "Full analysis done".to_string()
+        } else if analysis.has_light() {
+            "Quick analysis done".to_string()
+        } else {
+            String::new()
+        });
+
+        let row = Cell::new(0);
+        let add = |status: Status, key: &str, value: &str, extra: Option<gtk::Widget>| {
+            let r = row.get();
+            grid.attach(&status.widget(), 0, r, 1, 1);
+            let k = gtk::Label::builder().label(key).xalign(0.0).valign(gtk::Align::Start).css_classes(["dim-label"]).build();
+            grid.attach(&k, 1, r, 1, 1);
             let v = gtk::Label::builder()
-                .label(v)
+                .label(value)
                 .xalign(0.0)
                 .hexpand(true)
                 .wrap(true)
                 .wrap_mode(pango::WrapMode::WordChar)
                 // Bez ovoga je minimalna širina jedna reč, pa minimalna visina naraste preko visine prozora.
-                .width_chars(40)
+                .width_chars(30)
                 .selectable(true)
                 .build();
-            grid.attach(&k, 0, i as i32, 1, 1);
-            grid.attach(&v, 1, i as i32, 1, 1);
+            grid.attach(&v, 2, r, 1, 1);
+            if let Some(w) = extra {
+                w.set_valign(gtk::Align::Center);
+                grid.attach(&w, 3, r, 1, 1);
+            }
+            row.set(r + 1);
+        };
+
+        // ---- Crop
+        match fa {
+            None if frames_busy => add(Status::Busy, "Crop", "extracting frames and detecting black bars…", None),
+            None => add(Status::Waiting, "Crop", "waiting for the frames…", None),
+            Some(fa) => {
+                let s = fa.crop_summary();
+                let value = match s.mode {
+                    None => "black bars not detected".to_string(),
+                    Some(m) if m.is_full(fa.source_w, fa.source_h) => "no black bars — no crop needed".into(),
+                    Some(m) => {
+                        let (t, b, l, r) = m.margins(fa.source_w, fa.source_h);
+                        format!("{} — removes top {t}, bottom {b}, left {l}, right {r} px", m.label())
+                    }
+                };
+                let agree = format!("{value} · {}/{} frames agree", s.agree, s.detected);
+                add(if fa.is_complete() { Status::Done } else { Status::Busy }, "Crop", &agree, None);
+                if s.variable {
+                    let safe = s.safe.map(|c| c.label()).unwrap_or_default();
+                    add(Status::Warning, "Aspect ratio", &format!("variable (e.g. IMAX scenes) — safe crop that cuts no frame: {safe}"), None);
+                }
+            }
+        }
+
+        // ---- Interlace
+        match analysis.interlace {
+            Some(i) => {
+                let action = if i.is_interlaced() { " → deinterlace (bwdif)" } else { "" };
+                add(Status::Done, "Interlace", &format!("{}{action}", i.label()), None);
+            }
+            None if light_busy => add(Status::Busy, "Interlace", "checking…", None),
+            None => add(Status::Waiting, "Interlace", "waiting…", None),
+        }
+
+        // ---- Šum
+        match &analysis.noise {
+            Some(n) => {
+                let level = n.level();
+                let action = match resolved.as_ref().map(|r| r.video.encoder) {
+                    Some(EncoderKind::SvtAv1) if level.svt_film_grain() > 0 => format!(" → film-grain {}", level.svt_film_grain()),
+                    Some(EncoderKind::SvtAv1) => " → no film grain".into(),
+                    Some(EncoderKind::X265) if level >= NoiseLevel::Moderate => " → tune grain".into(),
+                    _ => String::new(),
+                };
+                add(Status::Done, "Noise", &format!("{} (σ {:.2}){action}", level.label(), n.sigma), None);
+            }
+            None if light_busy => add(Status::Busy, "Noise", "measuring…", None),
+            None => add(Status::Waiting, "Noise", "waiting…", None),
+        }
+
+        // ---- Procena (probni enkod)
+        match (&analysis.estimate, &info, &resolved) {
+            (Some(e), Some(info), Some(r)) => {
+                let mut text = estimate_text(e, info, r);
+                let stale = e.key != plan::video_key(&r.video);
+                let button = stale.then(|| {
+                    text.push_str(" · settings changed since the test encode");
+                    action_button("Re-estimate", "win.re-estimate", "Run the test encode again with the current settings").upcast()
+                });
+                add(
+                    if estimate_busy { Status::Busy } else if stale { Status::Warning } else { Status::Done },
+                    "Estimate",
+                    &text,
+                    button,
+                );
+            }
+            _ if estimate_busy => add(Status::Busy, "Estimate", "test encode of 3 short clips…", None),
+            _ => add(Status::Waiting, "Estimate", "after crop, interlace and noise", None),
+        }
+
+        // ---- Puna analiza (CRF pretraga)
+        if let Some(run) = &run {
+            let bar = gtk::ProgressBar::builder().fraction(run.fraction).hexpand(true).build();
+            bar.add_css_class("osd");
+            let measured: Vec<String> = run.measured.iter().map(|(c, v)| format!("CRF {c} → {v:.1}")).collect();
+            let text = if measured.is_empty() { run.text.clone() } else { format!("{} · {}", run.text, measured.join(" · ")) };
+            add(
+                Status::Busy,
+                "Quality",
+                &format!("Finding the CRF for VMAF {:.0} — {text}", rules::TARGET_VMAF),
+                Some(action_button("Cancel", "win.cancel-analysis", "Stop the full analysis").upcast()),
+            );
+            grid.attach(&bar, 1, row.get(), 3, 1);
+            row.set(row.get() + 1);
+        } else {
+            let (status, text, label) = match (&analysis.quality, &resolved) {
+                (Some(q), Some(r)) if q.encoder != r.video.encoder => (
+                    Status::Warning,
+                    format!("searched for {} (CRF {}) — the encoder has changed", q.encoder.label(), q.crf),
+                    "Full Analysis",
+                ),
+                (Some(q), _) if q.capped => (
+                    Status::Warning,
+                    format!(
+                        "CRF {} · VMAF {:.1} — VMAF {:.0} would need more than {:.0}% of the source video size (the source is already compressed), so the best CRF below that is used · {} test encodes",
+                        q.crf,
+                        q.vmaf,
+                        q.target,
+                        crate::media::analysis::MAX_SIZE_SHARE * 100.0,
+                        q.steps.len()
+                    ),
+                    "Run Again",
+                ),
+                (Some(q), _) => (
+                    Status::Done,
+                    format!(
+                        "CRF {} reaches VMAF {:.1} (target {:.0}) · {} test encodes",
+                        q.crf,
+                        q.vmaf,
+                        q.target,
+                        q.steps.len()
+                    ),
+                    "Run Again",
+                ),
+                (None, Some(r)) => (
+                    Status::Waiting,
+                    format!(
+                        "not searched — CRF {} is the default for {}p. Full analysis finds the CRF that reaches VMAF {:.0} (test encodes, about 2–10 min).",
+                        rules::default_crf(r.video.encoder, &r.video.stream),
+                        r.video.stream.height,
+                        rules::TARGET_VMAF
+                    ),
+                    "Full Analysis",
+                ),
+                (None, None) => (Status::Waiting, "not searched".into(), "Full Analysis"),
+            };
+            let button = action_button(label, "win.full-analysis", "Test encodes + VMAF: the highest CRF that reaches the quality target");
+            if analysis.quality.is_none() {
+                button.add_css_class("suggested-action");
+            }
+            add(status, "Quality", &text, Some(button.upcast()));
+        }
+
+        if let Some(t) = fa.and_then(|f| f.tonemap.clone()) {
+            add(Status::Info, "Preview", &t, None);
+        }
+        let mut errors = analysis.errors.clone();
+        if let Some(fa) = fa {
+            errors.extend(fa.errors.iter().cloned());
+        }
+        if !errors.is_empty() {
+            add(Status::Warning, "Errors", &errors.join(" · "), None);
         }
     }
 

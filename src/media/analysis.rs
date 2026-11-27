@@ -1,0 +1,822 @@
+//! Analiza izvora koja predlaže podešavanja (Auto vrednosti u karticama Video / Tracks):
+//!
+//! - **Brza** (sama kreće kad se posao otvori, ~10–60 s): interlace (`idet`), šum
+//!   (Immerkær procena po blokovima), probni enkod (procena veličine i vremena).
+//! - **Puna** (dugme „Full Analysis“, ~2–10 min): CRF pretraga — test enkodi isečaka i
+//!   VMAF, najveći CRF koji dostiže ciljni kvalitet (princip `ab-av1 crf-search`).
+//!
+//! Sve funkcije ovde su blokirajuće (pozivaju se iz `gio::spawn_blocking` / niti).
+//! Rezultat se čuva pored keša kadrova (`analysis.json`), pa ponovno otvaranje istog
+//! fajla ne meri ponovo.
+
+use std::{
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use serde::{Deserialize, Serialize};
+
+use super::{MediaInfo, frames};
+use crate::encode::EncoderKind;
+
+/// Povećati kad se promeni način merenja (poništava sačuvane rezultate).
+const VERSION: u32 = 1;
+
+// ---------------------------------------------------------------- rezultati
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FieldOrder {
+    Progressive,
+    /// Interlaced, gornje polje prvo.
+    Tff,
+    /// Interlaced, donje polje prvo.
+    Bff,
+}
+
+/// `idet` (višeframe detekcija) zbirno sa svih tačaka.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Interlace {
+    pub order: FieldOrder,
+    pub tff: u32,
+    pub bff: u32,
+    pub progressive: u32,
+    pub undetermined: u32,
+}
+
+impl Interlace {
+    /// Udeo interlaced kadrova među odlučenim (0–100).
+    pub fn interlaced_percent(&self) -> u32 {
+        let decided = self.tff + self.bff + self.progressive;
+        ((self.tff + self.bff) * 100).checked_div(decided).unwrap_or(0)
+    }
+
+    pub fn frames(&self) -> u32 {
+        self.tff + self.bff + self.progressive + self.undetermined
+    }
+
+    pub fn is_interlaced(&self) -> bool {
+        self.order != FieldOrder::Progressive
+    }
+
+    /// „Progressive (750 frames)“ / „Interlaced, top field first (98%)“.
+    pub fn label(&self) -> String {
+        match self.order {
+            FieldOrder::Progressive => format!("Progressive ({} frames checked)", self.frames()),
+            FieldOrder::Tff => format!("Interlaced, top field first ({}% of frames)", self.interlaced_percent()),
+            FieldOrder::Bff => format!("Interlaced, bottom field first ({}% of frames)", self.interlaced_percent()),
+        }
+    }
+}
+
+/// Procena šuma / zrna: σ na skali 8-bit, nizak percentil blokova (ravne površine).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Noise {
+    pub sigma: f64,
+    /// Po tački u filmu (za prikaz raspona).
+    pub points: Vec<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum NoiseLevel {
+    Clean,
+    Light,
+    Moderate,
+    Strong,
+    Heavy,
+}
+
+impl NoiseLevel {
+    /// Pragovi kalibrisani na sintetičkom zrnu (ffmpeg `noise`, jačina 3/6/10/16 →
+    /// σ 0.65 / 1.46 / 2.73 / 4.58) i pravim izvorima: UHD BD remux (Rings of Power)
+    /// 0.23, WEB-DL / BD enkodi 0.0–0.35.
+    pub fn from_sigma(sigma: f64) -> Self {
+        match sigma {
+            s if s < 0.6 => Self::Clean,
+            s if s < 1.2 => Self::Light,
+            s if s < 2.2 => Self::Moderate,
+            s if s < 3.5 => Self::Strong,
+            _ => Self::Heavy,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Clean => "Clean",
+            Self::Light => "Light grain",
+            Self::Moderate => "Moderate grain",
+            Self::Strong => "Strong grain",
+            Self::Heavy => "Heavy grain",
+        }
+    }
+
+    /// SVT-AV1 `film-grain` (sinteza zrna).
+    pub fn svt_film_grain(self) -> u8 {
+        match self {
+            Self::Clean => 0,
+            Self::Light => 4,
+            Self::Moderate => 8,
+            Self::Strong => 12,
+            Self::Heavy => 16,
+        }
+    }
+}
+
+impl Noise {
+    pub fn level(&self) -> NoiseLevel {
+        NoiseLevel::from_sigma(self.sigma)
+    }
+}
+
+/// Probni enkod: veličina i brzina sa podešavanjima opisanim u `key`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Estimate {
+    /// Opis video podešavanja (`plan::video_key`) — kad se razlikuje, procena je zastarela.
+    pub key: String,
+    /// Bajtova videa po sekundi izvora.
+    pub bytes_per_sec: f64,
+    /// Brzina enkoda (kadrova u sekundi).
+    pub fps: f64,
+    pub seconds: f64,
+}
+
+/// Rezultat CRF pretrage.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Quality {
+    pub encoder: EncoderKind,
+    pub preset: u8,
+    pub target: f64,
+    pub crf: u8,
+    pub vmaf: f64,
+    /// Svi probani CRF-ovi i njihov VMAF, redom.
+    pub steps: Vec<(u8, f64)>,
+    pub bytes_per_sec: f64,
+    /// Cilj bi tražio više od `MAX_SIZE_SHARE` videa izvora (već kompresovan izvor) —
+    /// izabran je najbolji probani CRF ispod te granice.
+    #[serde(default)]
+    pub capped: bool,
+}
+
+/// Najviše ovoliki deo bitrate-a videa izvora (kao `ab-av1 --max-encoded-percent 80`).
+pub const MAX_SIZE_SHARE: f64 = 0.8;
+
+/// Bajtova videa izvora u sekundi: bitrate video toka, inače ukupno minus audio.
+pub fn source_video_bytes_per_sec(info: &MediaInfo) -> Option<f64> {
+    if let Some(b) = info.primary_video().and_then(|v| v.bit_rate).filter(|b| *b > 0) {
+        return Some(b as f64 / 8.0);
+    }
+    let d = info.duration.filter(|d| *d > 0.0)?;
+    let total = info.size? as f64 / d;
+    let audio: f64 = info.audio.iter().filter_map(|a| a.bit_rate).map(|b| b as f64 / 8.0).sum();
+    Some((total - audio).max(total * 0.5))
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Analysis {
+    pub version: u32,
+    pub interlace: Option<Interlace>,
+    pub noise: Option<Noise>,
+    pub estimate: Option<Estimate>,
+    pub quality: Option<Quality>,
+    /// Šta nije uspelo pri poslednjem merenju (prikaz u Overview-u).
+    pub errors: Vec<String>,
+}
+
+impl Analysis {
+    /// Brza analiza (interlace + šum) je gotova — dovoljno za predlog podešavanja.
+    pub fn has_light(&self) -> bool {
+        self.interlace.is_some() && self.noise.is_some()
+    }
+}
+
+// ---------------------------------------------------------------- keš
+
+fn cache_file(path: &Path) -> PathBuf {
+    frames::cache_dir_for(path).join("analysis.json")
+}
+
+pub fn load(path: &Path) -> Option<Analysis> {
+    let a: Analysis = serde_json::from_slice(&fs::read(cache_file(path)).ok()?).ok()?;
+    (a.version == VERSION).then_some(a)
+}
+
+pub fn save(path: &Path, a: &Analysis) {
+    let file = cache_file(path);
+    if let Some(dir) = file.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let a = Analysis { version: VERSION, ..a.clone() };
+    if let Ok(json) = serde_json::to_vec_pretty(&a) {
+        let _ = fs::write(file, json);
+    }
+}
+
+// ---------------------------------------------------------------- prekid i ffmpeg
+
+/// Prekid duge analize (UI nit postavlja, radna nit proverava i ubija ffmpeg).
+#[derive(Debug, Clone, Default)]
+pub struct Cancel(Arc<AtomicBool>);
+
+impl Cancel {
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+const CANCELLED: &str = "Cancelled";
+
+/// ffmpeg do kraja; vraća stderr. Proces se ubija čim se zatraži prekid.
+fn ffmpeg(args: &[String], cancel: &Cancel) -> Result<String, String> {
+    let mut child = Command::new("ffmpeg")
+        .args(["-hide_banner", "-nostdin", "-y"])
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Could not start ffmpeg: {e}"))?;
+    let mut stderr = child.stderr.take().ok_or("no stderr")?;
+    let reader = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = stderr.read_to_string(&mut s);
+        s
+    });
+    let status = loop {
+        if cancel.is_cancelled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = reader.join();
+            return Err(CANCELLED.into());
+        }
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+    let err = reader.join().unwrap_or_default();
+    if status.success() {
+        Ok(err)
+    } else {
+        let tail: Vec<&str> = err.lines().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
+        Err(if tail.is_empty() { format!("ffmpeg exited with {status}") } else { tail.join("\n") })
+    }
+}
+
+/// Tačke u filmu (udeo trajanja) — bez početka i kraja (špica, logo).
+fn points(info: &MediaInfo, fractions: &[f64]) -> Vec<f64> {
+    let d = info.duration.unwrap_or(0.0);
+    fractions.iter().map(|f| (d * f).max(0.0)).collect()
+}
+
+fn stream_spec(info: &MediaInfo) -> String {
+    format!("0:{}", info.primary_video().map(|v| v.index).unwrap_or(0))
+}
+
+// ---------------------------------------------------------------- interlace
+
+/// `idet` na 4 tačke po 250 kadrova (paralelno). Interlaced kad je bar 25% odlučenih
+/// kadrova interlaced; redosled polja po većini.
+pub fn detect_interlace(info: &MediaInfo) -> Result<Interlace, String> {
+    let spec = stream_spec(info);
+    let results: Vec<Result<(u32, u32, u32, u32), String>> = std::thread::scope(|s| {
+        let handles: Vec<_> = points(info, &[0.2, 0.4, 0.6, 0.8])
+            .into_iter()
+            .map(|t| {
+                let spec = spec.clone();
+                s.spawn(move || {
+                    let args: Vec<String> = vec![
+                        "-ss".into(),
+                        format!("{t:.3}"),
+                        "-i".into(),
+                        info.path.to_string_lossy().into_owned(),
+                        "-map".into(),
+                        spec,
+                        "-frames:v".into(),
+                        "250".into(),
+                        "-an".into(),
+                        "-sn".into(),
+                        "-vf".into(),
+                        "idet".into(),
+                        "-f".into(),
+                        "null".into(),
+                        "-".into(),
+                    ];
+                    let err = ffmpeg(&args, &Cancel::default())?;
+                    parse_idet(&err).ok_or_else(|| "idet gave no result".to_string())
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("idet thread panicked".into()))).collect()
+    });
+    let mut r = Interlace { order: FieldOrder::Progressive, tff: 0, bff: 0, progressive: 0, undetermined: 0 };
+    let mut ok = false;
+    let mut last_err = String::new();
+    for x in results {
+        match x {
+            Ok((tff, bff, prog, und)) => {
+                ok = true;
+                r.tff += tff;
+                r.bff += bff;
+                r.progressive += prog;
+                r.undetermined += und;
+            }
+            Err(e) => last_err = e,
+        }
+    }
+    if !ok {
+        return Err(last_err);
+    }
+    if r.interlaced_percent() >= 25 {
+        r.order = if r.tff >= r.bff { FieldOrder::Tff } else { FieldOrder::Bff };
+    }
+    Ok(r)
+}
+
+/// Poslednja „Multi frame detection: TFF: a BFF: b Progressive: c Undetermined: d“.
+fn parse_idet(stderr: &str) -> Option<(u32, u32, u32, u32)> {
+    let line = stderr.lines().rev().find(|l| l.contains("Multi frame detection:"))?;
+    let num = |key: &str| -> Option<u32> {
+        let rest = &line[line.find(key)? + key.len()..];
+        rest.split_whitespace().next()?.parse().ok()
+    };
+    Some((num("TFF:")?, num("BFF:")?, num("Progressive:")?, num("Undetermined:")?))
+}
+
+// ---------------------------------------------------------------- šum
+
+const NOISE_W: u32 = 960;
+const NOISE_H: u32 = 540;
+const NOISE_FRAMES: usize = 6;
+const BLOCK: usize = 32;
+
+/// Šum na 5 tačaka × 6 kadrova, isečak iz sredine slike u punoj rezoluciji (zrno se
+/// gubi pri smanjivanju). Po kadru: Immerkær σ po blokovima 32×32, 10. percentil
+/// (ravne površine; ivice i detalji podižu σ samo u svojim blokovima). Rezultat je
+/// medijana tačaka.
+pub fn measure_noise(info: &MediaInfo) -> Result<Noise, String> {
+    let v = info.primary_video().ok_or("No video stream")?;
+    let w = NOISE_W.min(v.width) & !1;
+    let h = NOISE_H.min(v.height) & !1;
+    let spec = stream_spec(info);
+    let results: Vec<Option<f64>> = std::thread::scope(|s| {
+        let handles: Vec<_> = points(info, &[0.2, 0.35, 0.5, 0.65, 0.8])
+            .into_iter()
+            .map(|t| {
+                let spec = spec.clone();
+                s.spawn(move || {
+                    let out = Command::new("ffmpeg")
+                        .args(["-v", "error", "-nostdin", "-ss", &format!("{t:.3}"), "-i"])
+                        .arg(&info.path)
+                        .args(["-map", &spec, "-frames:v", &NOISE_FRAMES.to_string(), "-vf"])
+                        .arg(format!("crop={w}:{h},format=gray16le"))
+                        .args(["-f", "rawvideo", "-"])
+                        .stdin(Stdio::null())
+                        .stderr(Stdio::null())
+                        .output()
+                        .ok()?;
+                    point_sigma(&out.stdout, w as usize, h as usize)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().ok().flatten()).collect()
+    });
+    let points: Vec<f64> = results.into_iter().flatten().collect();
+    if points.is_empty() {
+        return Err("Noise could not be measured".into());
+    }
+    Ok(Noise { sigma: median(&points), points })
+}
+
+/// σ jedne tačke: 10. percentil blokova svih kadrova (gray16le, skala 8-bit).
+fn point_sigma(raw: &[u8], w: usize, h: usize) -> Option<f64> {
+    let frame = w * h * 2;
+    let mut blocks = Vec::new();
+    for f in raw.chunks_exact(frame) {
+        let px: Vec<f64> = f.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]]) as f64 / 256.0).collect();
+        blocks.extend(block_sigmas(&px, w, h));
+    }
+    if blocks.is_empty() {
+        return None;
+    }
+    blocks.sort_by(f64::total_cmp);
+    Some(blocks[blocks.len() / 10])
+}
+
+/// Immerkær (1996): σ = √(π/2) / 6 · mean|I ∗ M|, M = [1 −2 1; −2 4 −2; 1 −2 1], po
+/// bloku. Blokovi skoro crni ili zasićeni (trake, clipping) se preskaču.
+fn block_sigmas(px: &[f64], w: usize, h: usize) -> Vec<f64> {
+    let k = (std::f64::consts::PI / 2.0).sqrt() / 6.0;
+    let mut out = Vec::new();
+    let (bw, bh) = ((w - 2) / BLOCK, (h - 2) / BLOCK);
+    for by in 0..bh {
+        for bx in 0..bw {
+            let (mut sum, mut lum) = (0.0, 0.0);
+            for y in by * BLOCK + 1..=(by + 1) * BLOCK {
+                for x in bx * BLOCK + 1..=(bx + 1) * BLOCK {
+                    let p = |dx: isize, dy: isize| px[(y as isize + dy) as usize * w + (x as isize + dx) as usize];
+                    let m = p(-1, -1) - 2.0 * p(0, -1) + p(1, -1) - 2.0 * p(-1, 0) + 4.0 * p(0, 0) - 2.0 * p(1, 0)
+                        + p(-1, 1)
+                        - 2.0 * p(0, 1)
+                        + p(1, 1);
+                    sum += m.abs();
+                    lum += p(0, 0);
+                }
+            }
+            let n = (BLOCK * BLOCK) as f64;
+            let lum = lum / n;
+            if lum > 20.0 && lum < 235.0 {
+                out.push(sum / n * k);
+            }
+        }
+    }
+    out
+}
+
+fn median(v: &[f64]) -> f64 {
+    let mut s = v.to_vec();
+    s.sort_by(f64::total_cmp);
+    let n = s.len();
+    if n % 2 == 1 { s[n / 2] } else { (s[n / 2 - 1] + s[n / 2]) / 2.0 }
+}
+
+// ---------------------------------------------------------------- probni enkod
+
+/// Video deo test enkoda: filter (deinterlace / crop) + argumenti enkodera — isto što
+/// koristi pravi enkod (`plan::video_args`).
+#[derive(Debug, Clone)]
+pub struct VideoJob {
+    pub filter: Option<String>,
+    pub codec_args: Vec<String>,
+    pub key: String,
+}
+
+/// 3 isečka po 5 s (25 / 50 / 75%), samo video: bajtova po sekundi i brzina enkoda.
+pub fn estimate(info: &MediaInfo, job: &VideoJob, cancel: &Cancel) -> Result<Estimate, String> {
+    const CLIP: f64 = 5.0;
+    let dir = work_dir(&info.path, "estimate")?;
+    let (mut bytes, mut seconds, mut frames, mut elapsed) = (0u64, 0.0, 0.0, 0.0);
+    let fps = info.primary_video().and_then(|v| v.fps).unwrap_or(24.0);
+    for (i, t) in points(info, &[0.25, 0.5, 0.75]).into_iter().enumerate() {
+        let out = dir.join(format!("clip{i}.mkv"));
+        let mut args: Vec<String> =
+            vec!["-ss".into(), format!("{t:.3}"), "-t".into(), format!("{CLIP}"), "-i".into(), info.path.to_string_lossy().into_owned()];
+        args.extend(["-map".into(), stream_spec(info)]);
+        if let Some(f) = &job.filter {
+            args.extend(["-vf".into(), f.clone()]);
+        }
+        args.extend(job.codec_args.iter().cloned());
+        args.extend(["-an".into(), "-sn".into(), "-f".into(), "matroska".into(), out.to_string_lossy().into_owned()]);
+        let start = Instant::now();
+        ffmpeg(&args, cancel)?;
+        elapsed += start.elapsed().as_secs_f64();
+        bytes += fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+        seconds += CLIP;
+        frames += CLIP * fps;
+        let _ = fs::remove_file(&out);
+    }
+    let _ = fs::remove_dir(&dir);
+    if seconds <= 0.0 || elapsed <= 0.0 {
+        return Err("Test encode produced nothing".into());
+    }
+    Ok(Estimate { key: job.key.clone(), bytes_per_sec: bytes as f64 / seconds, fps: frames / elapsed, seconds })
+}
+
+fn work_dir(path: &Path, name: &str) -> Result<PathBuf, String> {
+    let dir = frames::cache_dir_for(path).join(name);
+    fs::create_dir_all(&dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+// ---------------------------------------------------------------- puna analiza (CRF pretraga)
+
+/// Napredak CRF pretrage za UI.
+#[derive(Debug, Clone)]
+pub enum QualityEvent {
+    /// Opis koraka („Cutting samples…“, „CRF 30: encoding…“) i udeo (0–1, gruba procena).
+    Step(String, f64),
+    /// Izmeren CRF.
+    Measured(u8, f64),
+}
+
+const SAMPLES: [f64; 4] = [0.2, 0.4, 0.6, 0.8];
+const SAMPLE_SECS: f64 = 6.0;
+/// Najviše test enkoda (pretraga obično završi za 4–5).
+const MAX_STEPS: usize = 7;
+
+/// Najveći CRF čiji VMAF (srednja vrednost 4 isečka po 6 s) dostiže `target`.
+/// Isečci se kopiraju bez enkoda (`-c copy`) — isti fajl je referenca i ulaz test
+/// enkoda, pa su kadrovi poravnati. Film grain je isključen u pretrazi (VMAF kažnjava
+/// sintetisano zrno), dodaje se tek u pravom enkodu. VMAF se računa na najviše 1080p
+/// (model je za 1080p; 4K se smanjuje — kao `ab-av1`).
+/// Šta se traži: enkoder i preset posla, polazni CRF (predlog) i ciljni VMAF.
+#[derive(Debug, Clone, Copy)]
+pub struct QualitySearch {
+    pub encoder: EncoderKind,
+    pub preset: u8,
+    pub start_crf: u8,
+    pub target: f64,
+}
+
+pub fn find_quality(
+    info: &MediaInfo,
+    job: &VideoJob,
+    search: QualitySearch,
+    cancel: &Cancel,
+    progress: &dyn Fn(QualityEvent),
+) -> Result<Quality, String> {
+    let QualitySearch { encoder, preset, start_crf, target } = search;
+    let dir = work_dir(&info.path, "quality")?;
+    let result = (|| {
+        progress(QualityEvent::Step("Cutting samples…".into(), 0.02));
+        let mut samples = Vec::new();
+        for (i, t) in points(info, &SAMPLES).into_iter().enumerate() {
+            let out = dir.join(format!("sample{i}.mkv"));
+            let args: Vec<String> = vec![
+                "-ss".into(),
+                format!("{t:.3}"),
+                "-i".into(),
+                info.path.to_string_lossy().into_owned(),
+                "-map".into(),
+                stream_spec(info),
+                "-t".into(),
+                format!("{}", SAMPLE_SECS + 2.0),
+                "-c".into(),
+                "copy".into(),
+                "-an".into(),
+                "-sn".into(),
+                "-dn".into(),
+                out.to_string_lossy().into_owned(),
+            ];
+            ffmpeg(&args, cancel)?;
+            samples.push(out);
+        }
+        let width = info.primary_video().map(|v| v.width).unwrap_or(1920);
+        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+
+        let (min, max) = encoder.crf_search_range();
+        let mut steps: Vec<(u8, f64, f64)> = Vec::new(); // (crf, vmaf, bytes/s)
+        let mut measure = |crf: u8, n: usize| -> Result<(f64, f64), String> {
+            if let Some(&(_, v, b)) = steps.iter().find(|s| s.0 == crf) {
+                return Ok((v, b));
+            }
+            let (mut vmaf_sum, mut bytes) = (0.0, 0u64);
+            for (i, sample) in samples.iter().enumerate() {
+                let frac = (n as f64 + i as f64 / samples.len() as f64) / MAX_STEPS as f64;
+                progress(QualityEvent::Step(
+                    format!("CRF {crf}: test encode {}/{}", i + 1, samples.len()),
+                    0.05 + 0.9 * frac,
+                ));
+                let enc = dir.join(format!("enc{i}.mkv"));
+                let mut args: Vec<String> =
+                    vec!["-i".into(), sample.to_string_lossy().into_owned(), "-t".into(), format!("{SAMPLE_SECS}")];
+                args.extend(["-map".into(), "0:v:0".into()]);
+                if let Some(f) = &job.filter {
+                    args.extend(["-vf".into(), f.clone()]);
+                }
+                args.extend(with_crf_no_grain(&job.codec_args, crf));
+                args.extend(["-an".into(), "-f".into(), "matroska".into(), enc.to_string_lossy().into_owned()]);
+                ffmpeg(&args, cancel)?;
+                bytes += fs::metadata(&enc).map(|m| m.len()).unwrap_or(0);
+                vmaf_sum += vmaf(&enc, sample, job.filter.as_deref(), width, threads, cancel)?;
+                let _ = fs::remove_file(&enc);
+            }
+            let v = vmaf_sum / samples.len() as f64;
+            let b = bytes as f64 / (SAMPLE_SECS * samples.len() as f64);
+            steps.push((crf, v, b));
+            progress(QualityEvent::Measured(crf, v));
+            Ok((v, b))
+        };
+
+        // Pretraga: prva tačka je predlog; dalje interpolacija (sekanta) kroz dve
+        // najbliže izmerene tačke, unutar okvira (`lo` prolazi: VMAF ≥ cilj, `hi` ne).
+        // Kraj kad su `lo` i `hi` susedni CRF-ovi (obično 3–4 test enkoda).
+        let mut n = 0;
+        let start = start_crf.clamp(min, max);
+        let (mut lo, mut hi): (Option<u8>, Option<u8>) = (None, None);
+        let mut known: Vec<(u8, f64)> = Vec::new();
+        let mut crf = start;
+        while n < MAX_STEPS {
+            let (v, _) = measure(crf, n)?;
+            n += 1;
+            known.push((crf, v));
+            if v >= target {
+                lo = Some(lo.map_or(crf, |l| l.max(crf)));
+            } else {
+                hi = Some(hi.map_or(crf, |h| h.min(crf)));
+            }
+            match (lo, hi) {
+                (Some(l), Some(h)) if h <= l + 1 => break,
+                (Some(l), None) if l >= max => break,
+                (None, Some(h)) if h <= min => break,
+                _ => {}
+            }
+            crf = next_crf(&known, target, lo, hi, min, max);
+        }
+        // Najbolji koji prolazi; ako nijedan ne prolazi — najniži probani (najbolji kvalitet).
+        let mut chosen = lo.unwrap_or_else(|| steps.iter().map(|s| s.0).min().unwrap_or(start));
+        // Granica veličine: već kompresovan izvor bi za cilj tražio skoro isti (ili veći)
+        // bitrate — tada najbolji probani CRF koji staje u granicu (ili najveći probani).
+        let mut capped = false;
+        if let Some(cap) = source_video_bytes_per_sec(info).map(|b| b * MAX_SIZE_SHARE) {
+            let over = steps.iter().find(|s| s.0 == chosen).is_some_and(|s| s.2 > cap);
+            if over {
+                capped = true;
+                chosen = steps
+                    .iter()
+                    .filter(|s| s.2 <= cap)
+                    .map(|s| s.0)
+                    .min()
+                    .unwrap_or_else(|| steps.iter().map(|s| s.0).max().unwrap_or(start));
+            }
+        }
+        let &(crf, vmaf, bytes_per_sec) = steps.iter().find(|s| s.0 == chosen).ok_or("No test encode finished")?;
+        Ok(Quality {
+            capped,
+            encoder,
+            preset,
+            target,
+            crf,
+            vmaf,
+            steps: steps.iter().map(|s| (s.0, s.1)).collect(),
+            bytes_per_sec,
+        })
+    })();
+    let _ = fs::remove_dir_all(&dir);
+    result
+}
+
+/// Sledeći CRF: sekanta kroz dve izmerene tačke najbliže cilju (sa jednom tačkom —
+/// nagib ~0.5 VMAF po CRF-u, tipično za AV1/HEVC oko VMAF 95), zaokruženo i stegnuto
+/// strogo unutar okvira (lo, hi), da svaki korak suzi okvir.
+fn next_crf(known: &[(u8, f64)], target: f64, lo: Option<u8>, hi: Option<u8>, min: u8, max: u8) -> u8 {
+    let mut pts = known.to_vec();
+    pts.sort_by(|a, b| (a.1 - target).abs().total_cmp(&(b.1 - target).abs()));
+    let guess = match pts.as_slice() {
+        [(c1, v1), (c2, v2), ..] if (v1 - v2).abs() > 0.01 && c1 != c2 => {
+            *c1 as f64 + (target - v1) * (*c2 as f64 - *c1 as f64) / (v2 - v1)
+        }
+        [(c, v), ..] => *c as f64 + ((v - target) / 0.5).clamp(-12.0, 12.0),
+        [] => (min as f64 + max as f64) / 2.0,
+    };
+    // Između granica okvira (ne na njima), da se okvir sigurno suzi.
+    let low = lo.map_or(min as f64, |l| l as f64 + 1.0);
+    let high = hi.map_or(max as f64, |h| h as f64 - 1.0);
+    guess.round().clamp(low.min(high), high.max(low)) as u8
+}
+
+/// Argumenti enkodera sa zadatim CRF-om i bez sinteze zrna (za VMAF).
+fn with_crf_no_grain(args: &[String], crf: u8) -> Vec<String> {
+    let mut out = args.to_vec();
+    for i in 0..out.len() {
+        if out[i] == "-crf" && i + 1 < out.len() {
+            out[i + 1] = crf.to_string();
+        }
+        if out[i] == "-svtav1-params" && i + 1 < out.len() {
+            out[i + 1] = out[i + 1]
+                .split(':')
+                .map(|p| if p.starts_with("film-grain=") { "film-grain=0" } else { p })
+                .collect::<Vec<_>>()
+                .join(":");
+        }
+    }
+    out
+}
+
+/// VMAF test enkoda prema isečku (referenci se primenjuju isti filteri — crop,
+/// deinterlace). Iznad 1080p obe strane se smanjuju na širinu 1920.
+fn vmaf(dist: &Path, reference: &Path, filter: Option<&str>, width: u32, threads: usize, cancel: &Cancel) -> Result<f64, String> {
+    let scale = if width > 1920 { ",scale=1920:-2:flags=bicubic" } else { "" };
+    let ref_filter = filter.map(|f| format!("{f},")).unwrap_or_default();
+    let graph = format!(
+        "[0:v]setpts=PTS-STARTPTS{scale},format=yuv420p10le[d];\
+         [1:v]{ref_filter}setpts=PTS-STARTPTS{scale},format=yuv420p10le[r];\
+         [d][r]libvmaf=n_threads={threads}"
+    );
+    let args: Vec<String> = vec![
+        "-i".into(),
+        dist.to_string_lossy().into_owned(),
+        "-t".into(),
+        format!("{SAMPLE_SECS}"),
+        "-i".into(),
+        reference.to_string_lossy().into_owned(),
+        "-lavfi".into(),
+        graph,
+        "-f".into(),
+        "null".into(),
+        "-".into(),
+    ];
+    let err = ffmpeg(&args, cancel)?;
+    err.lines()
+        .rev()
+        .find_map(|l| l.split("VMAF score:").nth(1).and_then(|v| v.trim().parse::<f64>().ok()))
+        .ok_or_else(|| "VMAF score not found (ffmpeg without libvmaf?)".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idet_line() {
+        let s = "[Parsed_idet_0 @ 0x1] Multi frame detection: TFF: 0 BFF: 0 Progressive: 0 Undetermined: 0\n\
+                 [Parsed_idet_0 @ 0x2] Multi frame detection: TFF:          251 BFF:            0 Progressive:            3 Undetermined:            1\n";
+        assert_eq!(parse_idet(s), Some((251, 0, 3, 1)));
+    }
+
+    #[test]
+    fn noise_flat_vs_noisy() {
+        // Ravna površina → σ ≈ 0; šum ±4 (σ ≈ 4) → procena blizu 4.
+        let (w, h) = (130, 98);
+        let flat = vec![100.0; w * h];
+        assert!(block_sigmas(&flat, w, h).iter().all(|s| *s < 0.01));
+        let mut x: u64 = 7;
+        let noisy: Vec<f64> = (0..w * h)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                100.0 + if x % 2 == 0 { 4.0 } else { -4.0 }
+            })
+            .collect();
+        let s = block_sigmas(&noisy, w, h);
+        assert!(s.iter().all(|v| (3.0..5.5).contains(v)), "{s:?}");
+    }
+
+    #[test]
+    fn noise_levels() {
+        assert_eq!(NoiseLevel::from_sigma(0.23), NoiseLevel::Clean);
+        assert_eq!(NoiseLevel::from_sigma(0.65), NoiseLevel::Light);
+        assert_eq!(NoiseLevel::from_sigma(1.46), NoiseLevel::Moderate);
+        assert_eq!(NoiseLevel::from_sigma(2.73), NoiseLevel::Strong);
+        assert_eq!(NoiseLevel::from_sigma(4.58), NoiseLevel::Heavy);
+        assert_eq!(NoiseLevel::Light.svt_film_grain(), 4);
+    }
+
+    /// Ručno: `RECAST_TEST_FILE=… cargo test --release real_file -- --ignored --nocapture`
+    /// (`RECAST_TEST_FULL=1` uključuje i CRF pretragu).
+    #[test]
+    #[ignore]
+    fn real_file() {
+        let path = std::env::var("RECAST_TEST_FILE").expect("RECAST_TEST_FILE");
+        let info = crate::media::probe(Path::new(&path)).unwrap();
+        let t = Instant::now();
+        println!("interlace: {:?} ({:.1}s)", detect_interlace(&info), t.elapsed().as_secs_f64());
+        let t = Instant::now();
+        println!("noise: {:?} ({:.1}s)", measure_noise(&info).map(|n| (n.sigma, n.level())), t.elapsed().as_secs_f64());
+        let r = crate::encode::plan::resolve(&info, &crate::queue::settings::JobSettings::default()).unwrap();
+        let job = crate::encode::plan::video_job(&r.video);
+        let t = Instant::now();
+        let e = estimate(&info, &job, &Cancel::default());
+        println!("estimate: {e:?} ({:.1}s)", t.elapsed().as_secs_f64());
+        if std::env::var("RECAST_TEST_FULL").is_ok() {
+            let t = Instant::now();
+            let search = QualitySearch { encoder: r.video.encoder, preset: r.video.preset, start_crf: r.video.crf, target: 95.0 };
+            let q = find_quality(&info, &job, search, &Cancel::default(), &|e| {
+                if let QualityEvent::Measured(c, v) = e {
+                    println!("  CRF {c} → VMAF {v:.2} ({:.0}s)", t.elapsed().as_secs_f64());
+                }
+            });
+            println!("quality: {q:?} ({:.1}s)", t.elapsed().as_secs_f64());
+        }
+    }
+
+    #[test]
+    fn crf_search_steps() {
+        // VMAF = 110 − 0.375·CRF (prolazi do CRF 40): sekanta stiže za malo koraka.
+        let f = |c: u8| 110.0 - 0.375 * c as f64;
+        let (mut lo, mut hi, mut known, mut crf) = (None, None, Vec::new(), 26u8);
+        for _ in 0..MAX_STEPS {
+            let v = f(crf);
+            known.push((crf, v));
+            if v >= 95.0 { lo = Some(lo.map_or(crf, |l: u8| l.max(crf))) } else { hi = Some(hi.map_or(crf, |h: u8| h.min(crf))) }
+            if let (Some(l), Some(h)) = (lo, hi) {
+                if h <= l + 1 {
+                    break;
+                }
+            }
+            crf = next_crf(&known, 95.0, lo, hi, 10, 55);
+        }
+        assert_eq!(lo, Some(40));
+        assert!(known.len() <= 4, "{known:?}");
+    }
+
+    #[test]
+    fn crf_override() {
+        let a: Vec<String> = ["-crf", "28", "-svtav1-params", "tune=0:film-grain=8:enable-hdr=1"].map(String::from).to_vec();
+        let b = with_crf_no_grain(&a, 33);
+        assert_eq!(b[1], "33");
+        assert_eq!(b[3], "tune=0:film-grain=0:enable-hdr=1");
+    }
+}

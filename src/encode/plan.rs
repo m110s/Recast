@@ -14,6 +14,7 @@ use crate::{
         frames::CropRect,
         probe::{AudioStream, SubtitleStream, VideoStream},
     },
+    media::analysis::{FieldOrder, VideoJob},
     queue::settings::{AudioCodec, Crop, CropChoice, Downmix, JobSettings},
 };
 
@@ -67,6 +68,8 @@ pub struct ResolvedVideo {
     pub keyint_secs: u32,
     /// Crop koji se primenjuje (`None` = bez crop-a).
     pub crop: Option<CropRect>,
+    /// Deinterlace (bwdif) sa redosledom polja (`None` = progresivno / isključeno).
+    pub deinterlace: Option<FieldOrder>,
     pub language: Option<String>,
     pub title: Option<String>,
 }
@@ -151,13 +154,20 @@ pub fn resolve(info: &MediaInfo, s: &JobSettings) -> Option<Resolved> {
     let video = ResolvedVideo {
         stream: v.clone(),
         encoder,
-        crf: s.crf.unwrap_or_else(|| rules::default_crf(encoder, v)).min(encoder.max_crf()),
+        crf: s.crf.unwrap_or_else(|| rules::auto_crf(encoder, v, &s.detected)).min(encoder.max_crf()),
         preset: s.preset.unwrap_or_else(|| rules::default_preset(encoder)).min(encoder.max_preset()),
-        film_grain: if encoder.has_film_grain() { s.film_grain.unwrap_or(rules::DEFAULT_FILM_GRAIN) } else { 0 },
-        tune: s.tune.unwrap_or(rules::DEFAULT_TUNE),
+        film_grain: if encoder.has_film_grain() { s.film_grain.unwrap_or_else(|| rules::auto_film_grain(&s.detected)) } else { 0 },
+        tune: s.tune.unwrap_or_else(|| rules::auto_tune(encoder, &s.detected)),
         ten_bit: s.ten_bit.unwrap_or(rules::DEFAULT_TEN_BIT),
         keyint_secs: s.keyint_secs.unwrap_or(rules::DEFAULT_KEYINT_SECS),
         crop,
+        deinterlace: s.deinterlace.unwrap_or_else(|| rules::auto_deinterlace(&s.detected)).then(|| {
+            // Redosled polja iz analize; bez nje (ručno uključen) — gornje prvo.
+            match s.detected.interlace.map(|i| i.order) {
+                Some(FieldOrder::Bff) => FieldOrder::Bff,
+                _ => FieldOrder::Tff,
+            }
+        }),
         language: ve.language.or_else(|| v.language.clone()),
         // Preferences › Streams › Remove Video Track Name.
         title: ve.title.or_else(|| if cfg.clear_video_track_name { None } else { v.title.clone() }),
@@ -230,6 +240,9 @@ pub fn describe(info: &MediaInfo, s: &JobSettings) -> String {
     }
     if v.film_grain > 0 {
         parts.push(format!("grain {}", v.film_grain));
+    }
+    if v.deinterlace.is_some() {
+        parts.push("deinterlace".into());
     }
     match (s.crop, s.crop_choice, v.crop) {
         (Crop::Detect, None, _) => parts.push("crop: auto".into()),
@@ -308,28 +321,18 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
 
     // ---- video
     a.extend(["-map".into(), format!("0:{}", src.index)]);
-    if let Some(c) = v.crop {
-        a.extend(["-filter:v:0".into(), c.ffmpeg_filter()]);
+    let job = video_job(v);
+    if let Some(f) = &job.filter {
+        a.extend(["-filter:v:0".into(), f.clone()]);
     }
     if src.hdr.dolby_vision.is_some() {
         warnings.push("Dolby Vision is not carried over — the output is HDR10 (base layer)".into());
     }
-    let fps = src.fps.unwrap_or(24.0);
-    let params = VideoParams {
-        crf: v.crf,
-        preset: v.preset,
-        film_grain: v.film_grain,
-        tune: v.tune,
-        ten_bit: v.ten_bit,
-        keyint: ((fps * v.keyint_secs as f64).round() as u32).max(1),
-        hdr: src.hdr.transfer.is_some(),
-        mastering: src.hdr.mastering.clone(),
-        content_light: src.hdr.content_light,
-    };
-    if params.hdr && !v.ten_bit {
+    let hdr = src.hdr.transfer.is_some();
+    if hdr && !v.ten_bit {
         warnings.push("HDR in 8-bit — banding is likely".into());
     }
-    a.extend(v.encoder.encoder().video_args(&params));
+    a.extend(job.codec_args);
     // Boje izvora eksplicitno (neki remuxovi ih imaju samo u bitstream-u).
     let known = |v: &Option<String>| v.clone().filter(|s| !s.is_empty() && s != "unknown" && s != "reserved");
     for (flag, value) in [
@@ -354,7 +357,10 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
     if let Some(c) = v.crop {
         video.push_str(&format!(" · crop {}×{}", c.w, c.h));
     }
-    if params.hdr {
+    if v.deinterlace.is_some() {
+        video.push_str(" · deinterlace");
+    }
+    if hdr {
         video.push_str(" · HDR10");
     }
 
@@ -404,6 +410,52 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
     a.extend(["-f".into(), "matroska".into(), part.to_string_lossy().into_owned()]);
 
     Ok(EncodePlan { args: a, output, part, duration, video, audio: audio_summary(&r.audio), warnings })
+}
+
+/// Video deo komande (filter + enkoder) — isti za pravi enkod i test enkode analize.
+/// Deinterlace ide pre crop-a.
+pub fn video_job(v: &ResolvedVideo) -> VideoJob {
+    let src = &v.stream;
+    let mut filters = Vec::new();
+    if let Some(order) = v.deinterlace {
+        let parity = if order == FieldOrder::Bff { "bff" } else { "tff" };
+        filters.push(format!("bwdif=mode=send_frame:parity={parity}:deint=all"));
+    }
+    if let Some(c) = v.crop {
+        filters.push(c.ffmpeg_filter());
+    }
+    let fps = src.fps.unwrap_or(24.0);
+    let params = VideoParams {
+        crf: v.crf,
+        preset: v.preset,
+        film_grain: v.film_grain,
+        tune: v.tune,
+        ten_bit: v.ten_bit,
+        keyint: ((fps * v.keyint_secs as f64).round() as u32).max(1),
+        hdr: src.hdr.transfer.is_some(),
+        mastering: src.hdr.mastering.clone(),
+        content_light: src.hdr.content_light,
+    };
+    VideoJob {
+        filter: (!filters.is_empty()).then(|| filters.join(",")),
+        codec_args: v.encoder.encoder().video_args(&params),
+        key: video_key(v),
+    }
+}
+
+/// Opis video podešavanja koja utiču na veličinu i brzinu (ključ procene).
+pub fn video_key(v: &ResolvedVideo) -> String {
+    format!(
+        "{} CRF {} · {} · grain {} · tune {} · {} · crop {} · deint {}",
+        v.encoder.label(),
+        v.crf,
+        v.encoder.preset_label(v.preset),
+        v.film_grain,
+        v.tune,
+        if v.ten_bit { "10-bit" } else { "8-bit" },
+        v.crop.map(|c| format!("{}×{}", c.w, c.h)).unwrap_or_else(|| "none".into()),
+        v.deinterlace.is_some()
+    )
 }
 
 /// Razrešena vrednost koja se razlikuje od izvora (`""` = obriši).
@@ -614,6 +666,35 @@ mod tests {
         let mut s = JobSettings::default();
         s.edit_track(1, |t| t.keep = Some(true));
         assert!(resolve(&i, &s).unwrap().audio[0].keep);
+    }
+
+    #[test]
+    fn analysis_drives_auto_values() {
+        use crate::media::analysis::{FieldOrder, Interlace, NoiseLevel};
+        use crate::queue::settings::Detected;
+        let mut s = JobSettings {
+            detected: Detected {
+                interlace: Some(Interlace { order: FieldOrder::Bff, tff: 0, bff: 900, progressive: 100, undetermined: 0 }),
+                noise: Some(NoiseLevel::Moderate),
+                quality: Some((EncoderKind::SvtAv1, 33)),
+            },
+            crop: Crop::Rect(CropRect { w: 1920, h: 800, x: 0, y: 140 }),
+            ..Default::default()
+        };
+        let p = build(&info(), &s, "/v/AV1/Film.mkv".into()).unwrap();
+        // Deinterlace pre crop-a, redosled polja iz analize; CRF iz pune analize; zrno iz šuma.
+        assert!(has(&p.args, &["-filter:v:0", "bwdif=mode=send_frame:parity=bff:deint=all,crop=1920:800:0:140"]));
+        assert!(has(&p.args, &["-crf", "33"]));
+        assert!(p.args.iter().any(|x| x.contains("film-grain=8")));
+        // CRF iz pune analize ne važi za drugi enkoder; x265 dobija tune grain.
+        s.encoder = Some(EncoderKind::X265);
+        let p = build(&info(), &s, "/v/HEVC/Film.mkv".into()).unwrap();
+        assert!(has(&p.args, &["-crf", "21", "-pix_fmt"]));
+        assert!(has(&p.args, &["-tune", "grain"]));
+        // Ručno isključen deinterlace.
+        s.deinterlace = Some(false);
+        let p = build(&info(), &s, "/v/HEVC/Film.mkv".into()).unwrap();
+        assert!(has(&p.args, &["-filter:v:0", "crop=1920:800:0:140"]));
     }
 
     #[test]

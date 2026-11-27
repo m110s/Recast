@@ -9,7 +9,23 @@ use std::{
 use gtk::{glib, prelude::*, subclass::prelude::*};
 
 use super::JobGroup;
-use crate::media::{MediaInfo, frames::FrameAnalysis};
+use crate::media::{
+    MediaInfo,
+    analysis::{Analysis, Cancel},
+    frames::FrameAnalysis,
+};
+
+/// Puna analiza (CRF pretraga) u toku: stanje za Overview.
+#[derive(Debug, Clone, Default)]
+pub struct QualityRun {
+    /// „CRF 30: test encode 2/4“.
+    pub text: String,
+    /// 0–1 (gruba procena).
+    pub fraction: f64,
+    /// Izmereno do sada: (CRF, VMAF).
+    pub measured: Vec<(u8, f64)>,
+    pub cancel: Cancel,
+}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, glib::Enum)]
 #[enum_type(name = "RecastItemState")]
@@ -95,6 +111,11 @@ mod imp {
         pub info: RefCell<Option<MediaInfo>>,
         pub frames: RefCell<Option<FrameAnalysis>>,
         pub frames_busy: Cell<bool>,
+        /// Analiza izvora (interlace, šum, procena, CRF pretraga) — `media::analysis`.
+        pub analysis: RefCell<Option<Analysis>>,
+        /// Šta brza analiza trenutno radi („Interlace and noise…“); prazno = ništa.
+        pub analysis_stage: RefCell<String>,
+        pub quality_run: RefCell<Option<QualityRun>>,
     }
 
     #[glib::object_subclass]
@@ -171,5 +192,29 @@ impl QueueItem {
 
     pub fn set_frames_busy(&self, busy: bool) {
         self.imp().frames_busy.set(busy);
+    }
+
+    pub fn analysis(&self) -> Option<Analysis> {
+        self.imp().analysis.borrow().clone()
+    }
+
+    pub fn set_analysis(&self, a: Option<Analysis>) {
+        *self.imp().analysis.borrow_mut() = a;
+    }
+
+    pub fn analysis_stage(&self) -> String {
+        self.imp().analysis_stage.borrow().clone()
+    }
+
+    pub fn set_analysis_stage(&self, stage: &str) {
+        *self.imp().analysis_stage.borrow_mut() = stage.to_string();
+    }
+
+    pub fn quality_run(&self) -> Option<QualityRun> {
+        self.imp().quality_run.borrow().clone()
+    }
+
+    pub fn set_quality_run(&self, run: Option<QualityRun>) {
+        *self.imp().quality_run.borrow_mut() = run;
     }
 }

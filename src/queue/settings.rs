@@ -4,7 +4,23 @@
 
 use std::{collections::BTreeMap, path::PathBuf};
 
-use crate::media::frames::CropRect;
+use crate::{
+    encode::EncoderKind,
+    media::{
+        analysis::{Interlace, NoiseLevel},
+        frames::CropRect,
+    },
+};
+
+/// Šta je analiza izvora našla (zamrzava se sa poslom, kao crop). Auto vrednosti
+/// (`encode::rules`) se računaju iz ovoga.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Detected {
+    pub interlace: Option<Interlace>,
+    pub noise: Option<NoiseLevel>,
+    /// CRF iz pune analize (VMAF cilj) — važi samo za enkoder kojim je tražen.
+    pub quality: Option<(EncoderKind, u8)>,
+}
 
 /// Rezultat analize crnih traka (zamrznut iz kadrova).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -79,6 +95,10 @@ pub struct JobSettings {
     pub crop: Crop,
     /// Ručni crop; `None` = Auto (analiza).
     pub crop_choice: Option<CropChoice>,
+    /// Šta je analiza izvora našla (interlace, šum, CRF iz pune analize).
+    pub detected: Detected,
+    /// Deinterlace (bwdif); `None` = Auto (iz analize).
+    pub deinterlace: Option<bool>,
     /// Enkoder (AV1 / HEVC). Promena enkodera vraća CRF / preset / tune / grain na Auto.
     pub encoder: Option<crate::encode::EncoderKind>,
     pub crf: Option<u8>,
