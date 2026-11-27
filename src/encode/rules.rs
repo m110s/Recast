@@ -38,22 +38,38 @@ pub fn default_preset(e: EncoderKind) -> u8 {
     }
 }
 
-/// CRF po visini slike (≤720 / ≤1200 / veće) — Preferences › Processing › Quality.
+/// CRF po visini slike (≤720 / ≤1200 / veće), za HDR poseban — Preferences ›
+/// Processing › Quality.
 pub fn default_crf(e: EncoderKind, v: &VideoStream) -> u8 {
-    settings::get().default_crf(e, v.height)
+    settings::get().default_crf(e, v.height, is_hdr(v))
+}
+
+/// HDR (PQ / HLG / DV) — VMAF na PQ slici ne vidi banding, pa puna analiza ne važi.
+pub fn is_hdr(v: &VideoStream) -> bool {
+    v.hdr.is_hdr()
+}
+
+/// SVT-AV1 Variance Boost (jačina, octile) iz Preferences, ako je uključen.
+pub fn default_variance_boost() -> Option<(u8, u8)> {
+    let cfg = settings::get();
+    cfg.variance_boost.then_some((cfg.variance_boost_strength, cfg.variance_octile))
 }
 
 // ---------------------------------------------------------------- iz analize
 
-/// CRF iz pune analize, ako je tražen za ovaj enkoder i trenutni ciljni VMAF.
-pub fn found_crf(e: EncoderKind, d: &Detected) -> Option<u8> {
+/// CRF iz pune analize, ako je tražen za ovaj enkoder i trenutni ciljni VMAF, i izvor
+/// nije HDR (za HDR važi HDR CRF iz Preferences).
+pub fn found_crf(e: EncoderKind, v: &VideoStream, d: &Detected) -> Option<u8> {
+    if is_hdr(v) {
+        return None;
+    }
     let target = target_vmaf();
     d.quality.filter(|q| q.applies(e, target)).map(|q| q.crf)
 }
 
-/// CRF: iz pune analize (vidi `found_crf`), inače po rezoluciji.
+/// CRF: iz pune analize (vidi `found_crf`), inače po rezoluciji / HDR.
 pub fn auto_crf(e: EncoderKind, v: &VideoStream, d: &Detected) -> u8 {
-    found_crf(e, d).unwrap_or_else(|| default_crf(e, v))
+    found_crf(e, v, d).unwrap_or_else(|| default_crf(e, v))
 }
 
 /// SVT-AV1 film-grain iz izmerenog šuma (0 dok merenje ne stigne).

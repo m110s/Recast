@@ -84,6 +84,21 @@ pub struct Settings {
     // ---- Processing › Quality (tabele na kraju — TOML traži vrednosti pre tabela)
     /// Cilj pune analize (CRF pretraga).
     pub target_vmaf: f64,
+    /// CRF za HDR (PQ / HLG) izvor bilo koje rezolucije. VMAF na PQ slici ne vidi
+    /// banding (RoP 2026-11-27), pa se HDR ne traži punom analizom.
+    pub svt_av1_hdr_crf: u8,
+    pub x265_hdr_crf: u8,
+
+    // ---- Processing › Encoder Parameters
+    /// SVT-AV1 Variance Boost: bolji blokovi niskog kontrasta (banding u prelazima,
+    /// magla, tamne scene). RoP 4K HDR, CRF 23: ~1.7× veličina, +15% vremena.
+    pub variance_boost: bool,
+    pub variance_boost_strength: u8,
+    pub variance_octile: u8,
+    /// Dodatni parametri enkodera (`key=value:key=value`), na kraj `-svtav1-params` /
+    /// `-x265-params`.
+    pub svt_av1_extra: String,
+    pub x265_extra: String,
     /// CRF bez pune analize, po rezoluciji.
     pub svt_av1_crf: CrfTiers,
     pub x265_crf: CrfTiers,
@@ -126,6 +141,13 @@ impl Default for Settings {
             fallback_default_audio: true,
             languages: to_vec(catalog::DEFAULT_LANGUAGES),
             target_vmaf: DEFAULT_TARGET_VMAF,
+            svt_av1_hdr_crf: DEFAULT_SVT_AV1_HDR_CRF,
+            x265_hdr_crf: DEFAULT_X265_HDR_CRF,
+            variance_boost: true,
+            variance_boost_strength: DEFAULT_VB_STRENGTH,
+            variance_octile: DEFAULT_VB_OCTILE,
+            svt_av1_extra: String::new(),
+            x265_extra: String::new(),
             svt_av1_crf: DEFAULT_SVT_AV1_CRF,
             x265_crf: DEFAULT_X265_CRF,
         }
@@ -135,6 +157,12 @@ impl Default for Settings {
 pub const DEFAULT_TARGET_VMAF: f64 = 95.0;
 pub const DEFAULT_SVT_AV1_CRF: CrfTiers = CrfTiers { sd: 26, hd: 28, uhd: 30 };
 pub const DEFAULT_X265_CRF: CrfTiers = CrfTiers { sd: 20, hd: 21, uhd: 22 };
+/// RoP 4K HDR okom (2026-11-27): CRF 30 jasan banding, 23 + Variance Boost blizu originala.
+pub const DEFAULT_SVT_AV1_HDR_CRF: u8 = 23;
+/// x265 za HDR nije meren; nešto niže od SDR 4K (22).
+pub const DEFAULT_X265_HDR_CRF: u8 = 20;
+pub const DEFAULT_VB_STRENGTH: u8 = 2;
+pub const DEFAULT_VB_OCTILE: u8 = 6;
 
 impl Settings {
     /// Popravi nevalidne vrednosti (ručno menjan fajl): jezici normalizovani, bez duplikata.
@@ -162,26 +190,47 @@ impl Settings {
             self.target_vmaf = DEFAULT_TARGET_VMAF;
         }
         self.target_vmaf = ((self.target_vmaf * 2.0).round() / 2.0).clamp(VMAF_RANGE.0, VMAF_RANGE.1);
-        for (tiers, max) in [(&mut self.svt_av1_crf, EncoderKind::SvtAv1.max_crf()), (&mut self.x265_crf, EncoderKind::X265.max_crf())] {
-            for v in [&mut tiers.sd, &mut tiers.hd, &mut tiers.uhd] {
+        for (tiers, hdr, max) in [
+            (&mut self.svt_av1_crf, &mut self.svt_av1_hdr_crf, EncoderKind::SvtAv1.max_crf()),
+            (&mut self.x265_crf, &mut self.x265_hdr_crf, EncoderKind::X265.max_crf()),
+        ] {
+            for v in [&mut tiers.sd, &mut tiers.hd, &mut tiers.uhd, hdr] {
                 *v = (*v).clamp(1, max);
             }
         }
+        self.variance_boost_strength = self.variance_boost_strength.clamp(1, 4);
+        self.variance_octile = self.variance_octile.clamp(1, 8);
+        self.svt_av1_extra = clean_params(&self.svt_av1_extra);
+        self.x265_extra = clean_params(&self.x265_extra);
     }
 
-    /// Podrazumevani CRF (bez pune analize) za enkoder i visinu slike.
-    pub fn default_crf(&self, e: EncoderKind, height: u32) -> u8 {
-        match e {
-            EncoderKind::SvtAv1 => self.svt_av1_crf,
-            EncoderKind::X265 => self.x265_crf,
+    /// Podrazumevani CRF (bez pune analize) za enkoder, visinu slike i HDR.
+    pub fn default_crf(&self, e: EncoderKind, height: u32, hdr: bool) -> u8 {
+        match (e, hdr) {
+            (EncoderKind::SvtAv1, true) => self.svt_av1_hdr_crf,
+            (EncoderKind::X265, true) => self.x265_hdr_crf,
+            (EncoderKind::SvtAv1, false) => self.svt_av1_crf.for_height(height),
+            (EncoderKind::X265, false) => self.x265_crf.for_height(height),
         }
-        .for_height(height)
+    }
+
+    /// Dodatni parametri enkodera iz Preferences.
+    pub fn extra_params(&self, e: EncoderKind) -> &str {
+        match e {
+            EncoderKind::SvtAv1 => &self.svt_av1_extra,
+            EncoderKind::X265 => &self.x265_extra,
+        }
     }
 
     /// Folder u kom Files tab kreće (izabran folder, ako je tako podešeno i postoji).
     pub fn startup_folder(&self) -> Option<PathBuf> {
         self.use_start_folder.then(|| self.start_folder.clone()).flatten().filter(|p| p.is_dir())
     }
+}
+
+/// `key=value:key=value` bez praznina i praznih delova („ a=1 :: b=2 “ → „a=1:b=2“).
+pub fn clean_params(text: &str) -> String {
+    text.split(':').map(str::trim).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(":")
 }
 
 // ---------------------------------------------------------------- globalno stanje
@@ -285,16 +334,23 @@ mod tests {
         // Stari fajl bez kvaliteta → podrazumevano; tabele posle vrednosti u TOML-u.
         let s: Settings = toml::from_str("encoder = \"x265\"\n").unwrap();
         assert_eq!(s.target_vmaf, DEFAULT_TARGET_VMAF);
-        assert_eq!(s.default_crf(EncoderKind::SvtAv1, 1080), 28);
-        assert_eq!(s.default_crf(EncoderKind::X265, 2160), 22);
+        assert_eq!(s.default_crf(EncoderKind::SvtAv1, 1080, false), 28);
+        assert_eq!(s.default_crf(EncoderKind::X265, 2160, false), 22);
+        assert_eq!(s.default_crf(EncoderKind::SvtAv1, 2160, true), 23);
+        assert!(s.variance_boost);
         let text = toml::to_string_pretty(&Settings { svt_av1_crf: CrfTiers { sd: 24, hd: 25, uhd: 20 }, ..s }).unwrap();
         let back: Settings = toml::from_str(&text).unwrap();
-        assert_eq!(back.default_crf(EncoderKind::SvtAv1, 576), 24);
-        assert_eq!(back.default_crf(EncoderKind::SvtAv1, 2160), 20);
+        assert_eq!(back.default_crf(EncoderKind::SvtAv1, 576, false), 24);
+        assert_eq!(back.default_crf(EncoderKind::SvtAv1, 2160, false), 20);
         // Ručno pokvarene vrednosti se stežu.
-        let mut s: Settings = toml::from_str("target_vmaf = 120.3\n[x265_crf]\nsd = 0\nhd = 80\nuhd = 22\n").unwrap();
+        let mut s: Settings = toml::from_str(
+            "target_vmaf = 120.3\nvariance_octile = 12\nx265_extra = \" aq-mode=3 :: no-sao=1 \"\n[x265_crf]\nsd = 0\nhd = 80\nuhd = 22\n",
+        )
+        .unwrap();
         s.sanitize();
         assert_eq!(s.target_vmaf, VMAF_RANGE.1);
+        assert_eq!(s.variance_octile, 8);
+        assert_eq!(s.x265_extra, "aq-mode=3:no-sao=1");
         assert_eq!((s.x265_crf.sd, s.x265_crf.hd), (1, 51));
     }
 }

@@ -66,6 +66,10 @@ pub struct ResolvedVideo {
     pub tune: u8,
     pub ten_bit: bool,
     pub keyint_secs: u32,
+    /// SVT-AV1 Variance Boost (jačina, octile); `None` = isključen ili x265.
+    pub variance_boost: Option<(u8, u8)>,
+    /// Dodatni parametri enkodera (očišćeni, `key=value:…`).
+    pub extra_params: String,
     /// Crop koji se primenjuje (`None` = bez crop-a).
     pub crop: Option<CropRect>,
     /// Deinterlace (bwdif) sa redosledom polja (`None` = progresivno / isključeno).
@@ -160,6 +164,19 @@ pub fn resolve(info: &MediaInfo, s: &JobSettings) -> Option<Resolved> {
         tune: s.tune.unwrap_or_else(|| rules::auto_tune(encoder, &s.detected)),
         ten_bit: s.ten_bit.unwrap_or(rules::DEFAULT_TEN_BIT),
         keyint_secs: s.keyint_secs.unwrap_or(rules::DEFAULT_KEYINT_SECS),
+        variance_boost: (encoder == EncoderKind::SvtAv1)
+            .then(|| {
+                let auto = rules::default_variance_boost();
+                let on = s.variance_boost.unwrap_or(auto.is_some());
+                on.then(|| {
+                    (
+                        s.vb_strength.unwrap_or(cfg.variance_boost_strength).clamp(1, 4),
+                        s.vb_octile.unwrap_or(cfg.variance_octile).clamp(1, 8),
+                    )
+                })
+            })
+            .flatten(),
+        extra_params: crate::settings::clean_params(s.extra_params.as_deref().unwrap_or(cfg.extra_params(encoder))),
         crop,
         deinterlace: s.deinterlace.unwrap_or_else(|| rules::auto_deinterlace(&s.detected)).then(|| {
             // Redosled polja iz analize; bez nje (ručno uključen) — gornje prvo.
@@ -240,6 +257,12 @@ pub fn describe(info: &MediaInfo, s: &JobSettings) -> String {
     }
     if v.film_grain > 0 {
         parts.push(format!("grain {}", v.film_grain));
+    }
+    if let Some((strength, octile)) = v.variance_boost {
+        parts.push(format!("VB {strength}/{octile}"));
+    }
+    if !v.extra_params.is_empty() {
+        parts.push(format!("+ {}", v.extra_params));
     }
     if v.deinterlace.is_some() {
         parts.push("deinterlace".into());
@@ -354,6 +377,9 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
         v.encoder.preset_label(v.preset),
         if v.ten_bit { "10-bit" } else { "8-bit" }
     );
+    if let Some((strength, octile)) = v.variance_boost {
+        video.push_str(&format!(" · variance boost {strength}/{octile}"));
+    }
     if let Some(c) = v.crop {
         video.push_str(&format!(" · crop {}×{}", c.w, c.h));
     }
@@ -435,6 +461,8 @@ pub fn video_job(v: &ResolvedVideo) -> VideoJob {
         hdr: src.hdr.transfer.is_some(),
         mastering: src.hdr.mastering.clone(),
         content_light: src.hdr.content_light,
+        variance_boost: v.variance_boost,
+        extra: v.extra_params.clone(),
     };
     VideoJob {
         filter: (!filters.is_empty()).then(|| filters.join(",")),
@@ -446,12 +474,14 @@ pub fn video_job(v: &ResolvedVideo) -> VideoJob {
 /// Opis video podešavanja koja utiču na veličinu i brzinu (ključ procene).
 pub fn video_key(v: &ResolvedVideo) -> String {
     format!(
-        "{} CRF {} · {} · grain {} · tune {} · {} · crop {} · deint {}",
+        "{} CRF {} · {} · grain {} · tune {} · vb {:?} · extra {} · {} · crop {} · deint {}",
         v.encoder.label(),
         v.crf,
         v.encoder.preset_label(v.preset),
         v.film_grain,
         v.tune,
+        v.variance_boost,
+        v.extra_params,
         if v.ten_bit { "10-bit" } else { "8-bit" },
         v.crop.map(|c| format!("{}×{}", c.w, c.h)).unwrap_or_else(|| "none".into()),
         v.deinterlace.is_some()
@@ -575,11 +605,40 @@ mod tests {
         let params = p.args.iter().position(|x| x == "-svtav1-params").map(|i| &p.args[i + 1]).unwrap();
         assert!(!params.contains("enable-hdr"));
         assert!(params.contains("content-light=1000,400"));
-        assert!(has(&p.args, &["-crf", "30"]));
+        // HDR: CRF iz Preferences (HDR), ne po rezoluciji (4K SDR bi bio 30).
+        assert!(has(&p.args, &["-crf", "23"]));
+        assert!(params.contains("enable-variance-boost=1:variance-boost-strength=2:variance-octile=6"));
+        // Puna analiza se za HDR ne koristi.
+        let mut s2 = s.clone();
+        s2.detected.quality = Some(crate::queue::settings::FoundCrf::new(EncoderKind::SvtAv1, 31, rules::target_vmaf()));
+        assert!(has(&build(&i, &s2, "/v/AV1/Film.mkv".into()).unwrap().args, &["-crf", "23"]));
         // Izbačena traka 1 → Opus je jedina, a:0.
         assert!(has(&p.args, &["-map", "0:2", "-c:a:0", "libopus"]));
         assert!(!has(&p.args, &["-map", "0:1"]));
         assert!(!has(&p.args, &["-map", "0:3"]));
+    }
+
+    #[test]
+    fn variance_boost_and_extra() {
+        // Podrazumevano: VB 2/6 za SVT-AV1, opisano u redu.
+        let p = build(&info(), &JobSettings::default(), "/v/AV1/Film.mkv".into()).unwrap();
+        let params = p.args.iter().position(|x| x == "-svtav1-params").map(|i| p.args[i + 1].clone()).unwrap();
+        assert_eq!(params, "tune=0:film-grain=0:enable-variance-boost=1:variance-boost-strength=2:variance-octile=6");
+        assert!(describe(&info(), &JobSettings::default()).contains("VB 2/6"));
+        // Po poslu: isključen VB, dodatni parametri očišćeni, na kraju.
+        let s = JobSettings { variance_boost: Some(false), extra_params: Some(" enable-qm=1 :: qm-min=8 ".into()), ..Default::default() };
+        let p = build(&info(), &s, "/v/AV1/Film.mkv".into()).unwrap();
+        let params = p.args.iter().position(|x| x == "-svtav1-params").map(|i| p.args[i + 1].clone()).unwrap();
+        assert_eq!(params, "tune=0:film-grain=0:enable-qm=1:qm-min=8");
+        // Jačina / octile po poslu; ključ procene se menja.
+        let s = JobSettings { vb_strength: Some(3), vb_octile: Some(7), ..Default::default() };
+        let r = resolve(&info(), &s).unwrap();
+        assert_eq!(r.video.variance_boost, Some((3, 7)));
+        assert_ne!(video_key(&r.video), video_key(&resolve(&info(), &JobSettings::default()).unwrap().video));
+        // x265: dodatni parametri u -x265-params.
+        let s = JobSettings { encoder: Some(EncoderKind::X265), extra_params: Some("aq-mode=3:no-sao=1".into()), ..Default::default() };
+        let p = build(&info(), &s, "/v/HEVC/Film.mkv".into()).unwrap();
+        assert!(p.args.iter().any(|x| x == "log-level=error:aq-mode=3:no-sao=1"));
     }
 
     #[test]
@@ -637,12 +696,13 @@ mod tests {
         };
         let s = JobSettings { encoder: Some(EncoderKind::X265), ..Default::default() };
         let p = build(&i, &s, "/v/HEVC/Film.mkv".into()).unwrap();
-        assert!(has(&p.args, &["-c:v", "libx265", "-preset", "slow", "-crf", "21"]));
+        assert!(has(&p.args, &["-c:v", "libx265", "-preset", "slow", "-crf", "20"]));
         let params = p.args.iter().position(|x| x == "-x265-params").map(|i| &p.args[i + 1]).unwrap();
         assert!(params.contains("hdr10=1"));
         assert!(params.contains("master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)"));
         assert!(params.contains("max-cll=1000,400"));
         assert!(!p.args.iter().any(|x| x == "-svtav1-params" || x == "-dolbyvision"));
+        assert!(!params.contains("variance"));
         assert_eq!(output_dir(Path::new("/v/Film.mkv"), &s), PathBuf::from("/v/HEVC"));
     }
 

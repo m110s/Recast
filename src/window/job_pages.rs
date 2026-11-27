@@ -127,6 +127,7 @@ impl Window {
                 s.preset = None;
                 s.tune = None;
                 s.film_grain = None;
+                s.extra_params = None;
             },
         );
         // Redovi ispod zavise od enkodera — kartica iznova, posle zatvaranja popover-a.
@@ -146,8 +147,10 @@ impl Window {
 
         let quality = adw::PreferencesGroup::builder().title("Quality").build();
         let res = format!("{}p", v.height);
-        let crf_why = if rules::found_crf(enc, &s.detected).is_some() {
+        let crf_why = if rules::found_crf(enc, v, &s.detected).is_some() {
             format!("Lower = better quality, bigger file · from full analysis (VMAF {})", crate::util::vmaf_label(rules::target_vmaf()))
+        } else if rules::is_hdr(v) {
+            "Lower = better quality, bigger file · HDR value from Preferences (VMAF does not see banding in HDR, so there is no full analysis)".to_string()
         } else {
             format!("Lower = better quality, bigger file · suggested for {res} (Full Analysis in Overview finds it by quality)")
         };
@@ -202,6 +205,41 @@ impl Window {
             s.tune.map(u32::from),
             |s, v| s.tune = v.map(|v| v as u8),
         ));
+        if enc == crate::encode::EncoderKind::SvtAv1 {
+            let cfg = crate::settings::get();
+            quality.add(&self.combo_row(
+                "Variance Boost",
+                "More bits for low-contrast areas — removes banding in gradients, fog and dark scenes · about +50–70% size",
+                &["Off", "On"],
+                u32::from(cfg.variance_boost),
+                s.variance_boost.map(u32::from),
+                |s, v| s.variance_boost = v.map(|v| v == 1),
+            ));
+            quality.add(&self.spin_row(
+                "Variance Boost Strength",
+                "1 smooth / animation · 2 most films · 3 high-contrast mix (horror, thrillers) · 4 extreme",
+                (1.0, 4.0, 1.0),
+                cfg.variance_boost_strength as f64,
+                s.vb_strength.map(f64::from),
+                |s, v| s.vb_strength = v.map(|v| v as u8),
+            ));
+            quality.add(&self.spin_row(
+                "Variance Octile",
+                "How much of a block must be low-contrast to boost it · lower = more blocks, bigger file · 4–7 recommended",
+                (1.0, 8.0, 1.0),
+                cfg.variance_octile as f64,
+                s.vb_octile.map(f64::from),
+                |s, v| s.vb_octile = v.map(|v| v as u8),
+            ));
+        }
+        let extra_auto = crate::settings::get().extra_params(enc).to_string();
+        quality.add(&self.entry_row(
+            &format!("Extra {} Parameters (key=value:key=value)", enc.label()),
+            &extra_auto,
+            s.extra_params.clone(),
+            None,
+            |s, v| s.extra_params = v,
+        ));
         page.add(&quality);
 
         let picture = adw::PreferencesGroup::builder().title("Picture").build();
@@ -237,7 +275,7 @@ impl Window {
         let hdr = adw::ActionRow::builder()
             .title("HDR")
             .subtitle(if v.hdr.transfer.is_some() {
-                "HDR10 — color, mastering display and MaxCLL are copied to the output"
+                "HDR10 — color, mastering display and MaxCLL are copied to the output · CRF from the HDR value in Preferences"
             } else {
                 "SDR source"
             })

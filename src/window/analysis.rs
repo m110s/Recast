@@ -220,7 +220,9 @@ impl Window {
         let running = item.as_ref().is_some_and(|i| i.quality_run().is_some());
         let idle = item.as_ref().is_some_and(|i| i.analysis_stage().is_empty());
         let vmaf = self.imp().system.get().is_none_or(|s| s.libvmaf);
-        self.action_set_enabled("win.full-analysis", ready && !running && vmaf);
+        // HDR: VMAF ne vidi banding na PQ slici — CRF iz Preferences, bez pretrage.
+        let hdr = item.as_ref().and_then(|i| i.info()).and_then(|i| i.primary_video().map(rules::is_hdr)).unwrap_or(false);
+        self.action_set_enabled("win.full-analysis", ready && !running && vmaf && !hdr);
         self.action_set_enabled("win.cancel-analysis", running);
         self.action_set_enabled("win.re-estimate", ready && idle && !running);
     }

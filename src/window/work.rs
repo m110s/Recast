@@ -365,7 +365,9 @@ impl Window {
                 None if busy => "Noise …".into(),
                 None => "Noise: waiting".into(),
             });
+            let hdr = t.info().and_then(|i| i.primary_video().map(crate::encode::rules::is_hdr)).unwrap_or(false);
             parts.push(match (&a.quality, t.quality_run()) {
+                _ if hdr => "Quality: HDR CRF from Preferences".into(),
                 (_, Some(_)) => "Quality …".into(),
                 (Some(q), None) => format!("Quality ✓ CRF {} · VMAF {:.1}", q.crf, q.vmaf),
                 (None, None) => "Quality: not searched".into(),

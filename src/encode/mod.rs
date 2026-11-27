@@ -130,6 +130,10 @@ pub struct VideoParams {
     pub hdr: bool,
     pub mastering: Option<MasteringDisplay>,
     pub content_light: Option<ContentLight>,
+    /// SVT-AV1 Variance Boost (jačina 1–4, octile 1–8).
+    pub variance_boost: Option<(u8, u8)>,
+    /// Dodatni parametri (`key=value:…`) na kraj `-svtav1-params` / `-x265-params`.
+    pub extra: String,
 }
 
 pub trait Encoder {
@@ -147,6 +151,9 @@ pub struct SvtAv1;
 impl Encoder for SvtAv1 {
     fn video_args(&self, p: &VideoParams) -> Vec<String> {
         let mut params = vec![format!("tune={}", p.tune), format!("film-grain={}", p.film_grain)];
+        if let Some((strength, octile)) = p.variance_boost {
+            params.push(format!("enable-variance-boost=1:variance-boost-strength={strength}:variance-octile={octile}"));
+        }
         // HDR10: boje idu kroz -color_* (plan.rs), statički metapodaci ovde. `enable-hdr`
         // ne postoji od SVT-AV1 3.x (ffmpeg ga samo preskoči uz upozorenje).
         if p.hdr {
@@ -156,6 +163,9 @@ impl Encoder for SvtAv1 {
             if let Some(cl) = p.content_light {
                 params.push(format!("content-light={},{}", cl.max_cll, cl.max_fall));
             }
+        }
+        if !p.extra.is_empty() {
+            params.push(p.extra.clone());
         }
         vec![
             "-c:v".into(),
@@ -191,6 +201,9 @@ impl Encoder for X265 {
             if let Some(cl) = p.content_light {
                 params.push(format!("max-cll={},{}", cl.max_cll, cl.max_fall));
             }
+        }
+        if !p.extra.is_empty() {
+            params.push(p.extra.clone());
         }
         let mut a = vec![
             "-c:v".into(),

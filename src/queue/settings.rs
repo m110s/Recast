@@ -126,6 +126,12 @@ pub struct JobSettings {
     pub film_grain: Option<u8>,
     /// Indeks u `EncoderKind::tunes()` (SVT: VQ / PSNR / SSIM; x265: None / Grain / Animation).
     pub tune: Option<u8>,
+    /// SVT-AV1 Variance Boost i njegova jačina / octile; `None` = Preferences.
+    pub variance_boost: Option<bool>,
+    pub vb_strength: Option<u8>,
+    pub vb_octile: Option<u8>,
+    /// Dodatni parametri enkodera; `None` = Preferences.
+    pub extra_params: Option<String>,
     pub ten_bit: Option<bool>,
     /// Razmak ključnih kadrova u sekundama.
     pub keyint_secs: Option<u32>,

@@ -5,7 +5,8 @@
 //! (General / Processing / Streams / Languages), isti widgeti i podešavanja widgeta,
 //! sadržaj prilagođen Recast-u:
 //! - **General**: Appearance + Files (od kog foldera Files tab kreće);
-//! - **Processing**: Engine — podrazumevani enkoder (SVT-AV1 / x265);
+//! - **Processing**: Engine (podrazumevani enkoder), Quality (ciljni VMAF, CRF po
+//!   rezoluciji i za HDR), Encoder Parameters (Variance Boost, dodatni parametri);
 //! - **Streams**: automatski izbor traka (Auto u kartici Tracks) + oznake traka;
 //! - **Languages**: jezici u meniju Language (kartica Tracks), ovim redom.
 //!
@@ -380,7 +381,112 @@ fn fill_processing_page(page: &adw::PreferencesPage, system: Option<&crate::syst
         engine.add(&row);
     }
     page.add(&engine);
-    page.add(&quality_group(&cfg, mark));
+    page.add(&quality_group(&cfg, mark.clone()));
+    page.add(&parameters_group(&cfg, mark));
+}
+
+/// Encoder Parameters: SVT-AV1 Variance Boost + dodatni parametri po enkoderu.
+fn parameters_group(cfg: &settings::Settings, mark: Rc<dyn Fn()>) -> adw::PreferencesGroup {
+    let params = group(
+        "Encoder Parameters",
+        Some(
+            "Defaults for new jobs; the Video tab can change them for a single job. Extra parameters \
+             are key=value:key=value, added at the end (e.g. enable-qm=1:qm-min=8 or aq-mode=3:no-sao=1).",
+        ),
+    );
+    let mut resets: Vec<Box<dyn Fn()>> = Vec::new();
+
+    let vb = adw::ExpanderRow::builder()
+        .title("SVT-AV1 Variance Boost")
+        .subtitle(
+            "More bits for low-contrast areas: removes banding in gradients, fog and dark scenes. \
+             Rings of Power 4K HDR at CRF 23: about 1.7× the size, 15% slower.",
+        )
+        .show_enable_switch(true)
+        .enable_expansion(cfg.variance_boost)
+        .build();
+    {
+        let mark = mark.clone();
+        vb.connect_enable_expansion_notify(move |r| {
+            settings::update(|s| s.variance_boost = r.enables_expansion());
+            mark();
+        });
+    }
+    resets.push(Box::new(glib::clone!(
+        #[weak]
+        vb,
+        move || vb.set_enable_expansion(true)
+    )));
+    type Field = fn(&mut settings::Settings) -> &mut u8;
+    let vb_rows: [(&str, &str, u8, u8, Field); 2] = [
+        (
+            "Strength",
+            "1 smooth / animation · 2 most films · 3 high-contrast mix (horror, thrillers) · 4 extreme",
+            cfg.variance_boost_strength,
+            settings::DEFAULT_VB_STRENGTH,
+            |s| &mut s.variance_boost_strength,
+        ),
+        (
+            "Octile",
+            "How much of a block must be low-contrast to boost it · lower = more blocks, bigger file · 4–7 recommended",
+            cfg.variance_octile,
+            settings::DEFAULT_VB_OCTILE,
+            |s| &mut s.variance_octile,
+        ),
+    ];
+    for (title, hint, value, default, field) in vb_rows {
+        let max = if title == "Strength" { 4.0 } else { 8.0 };
+        let row = adw::SpinRow::builder()
+            .title(title)
+            .subtitle(format!("{hint} · default {default}"))
+            .adjustment(&gtk::Adjustment::new(value as f64, 1.0, max, 1.0, 1.0, 0.0))
+            .build();
+        let mark = mark.clone();
+        row.connect_value_notify(move |r| {
+            settings::update(|s| *field(s) = r.value() as u8);
+            mark();
+        });
+        resets.push(Box::new(glib::clone!(
+            #[weak]
+            row,
+            move || row.set_value(default as f64)
+        )));
+        vb.add_row(&row);
+    }
+    params.add(&vb);
+
+    for (kind, value) in [(EncoderKind::SvtAv1, cfg.svt_av1_extra.clone()), (EncoderKind::X265, cfg.x265_extra.clone())] {
+        let row = adw::EntryRow::builder()
+            .title(format!("Extra {} Parameters", kind.label()))
+            .text(value)
+            .show_apply_button(true)
+            .build();
+        let mark = mark.clone();
+        row.connect_apply(move |r| {
+            let text = r.text().to_string();
+            settings::update(|s| match kind {
+                EncoderKind::SvtAv1 => s.svt_av1_extra = text.clone(),
+                EncoderKind::X265 => s.x265_extra = text.clone(),
+            });
+            // Prikaži očišćen tekst.
+            r.set_text(settings::get().extra_params(kind));
+            mark();
+        });
+        resets.push(Box::new(glib::clone!(
+            #[weak]
+            row,
+            move || {
+                row.set_text("");
+                row.emit_by_name::<()>("apply", &[]);
+            }
+        )));
+        params.add(&row);
+    }
+
+    let reset = Button::builder().label("Reset to Defaults").valign(Align::Center).css_classes(["flat"]).build();
+    reset.connect_clicked(move |_| resets.iter().for_each(|f| f()));
+    params.set_header_suffix(Some(&reset));
+    params
 }
 
 /// Quality: ciljni VMAF pune analize + CRF bez analize po rezoluciji, po enkoderu.
@@ -412,40 +518,52 @@ fn quality_group(cfg: &settings::Settings, mark: Rc<dyn Fn()>) -> adw::Preferenc
     )));
     quality.add(&vmaf);
 
-    for (kind, tiers, defaults) in [
-        (EncoderKind::SvtAv1, cfg.svt_av1_crf, settings::DEFAULT_SVT_AV1_CRF),
-        (EncoderKind::X265, cfg.x265_crf, settings::DEFAULT_X265_CRF),
-    ] {
-        let summary = |t: settings::CrfTiers| format!("SD {} · HD {} · 4K {} — used without full analysis", t.sd, t.hd, t.uhd);
-        let expander = adw::ExpanderRow::builder().title(format!("{} Default CRF", kind.label())).subtitle(summary(tiers)).build();
-        type Field = fn(&mut settings::CrfTiers) -> &mut u8;
-        let fields: [(&str, u8, u8, Field); 3] = [
-            ("SD", tiers.sd, defaults.sd, |t| &mut t.sd),
-            ("HD (1080p)", tiers.hd, defaults.hd, |t| &mut t.hd),
-            ("4K (2160p)", tiers.uhd, defaults.uhd, |t| &mut t.uhd),
-        ];
-        for (title, value, default, field) in fields {
+    type Field = fn(&mut settings::Settings) -> &mut u8;
+    type CrfRow = (&'static str, &'static str, u8, Field);
+    let summary = |kind: EncoderKind, c: &settings::Settings| {
+        let (t, hdr) = match kind {
+            EncoderKind::SvtAv1 => (c.svt_av1_crf, c.svt_av1_hdr_crf),
+            EncoderKind::X265 => (c.x265_crf, c.x265_hdr_crf),
+        };
+        format!("SD {} · HD {} · 4K {} · HDR {} — used without full analysis", t.sd, t.hd, t.uhd, hdr)
+    };
+    let d = settings::Settings::default();
+    let encoders: [(EncoderKind, [CrfRow; 4]); 2] = [
+        (
+            EncoderKind::SvtAv1,
+            [
+                ("SD", "Up to 720p", d.svt_av1_crf.sd, |s| &mut s.svt_av1_crf.sd),
+                ("HD (1080p)", "Up to 1200 lines", d.svt_av1_crf.hd, |s| &mut s.svt_av1_crf.hd),
+                ("4K (2160p)", "Above 1200 lines", d.svt_av1_crf.uhd, |s| &mut s.svt_av1_crf.uhd),
+                ("HDR", "HDR10 / HLG / Dolby Vision, any resolution — VMAF does not see banding in HDR", d.svt_av1_hdr_crf, |s| &mut s.svt_av1_hdr_crf),
+            ],
+        ),
+        (
+            EncoderKind::X265,
+            [
+                ("SD", "Up to 720p", d.x265_crf.sd, |s| &mut s.x265_crf.sd),
+                ("HD (1080p)", "Up to 1200 lines", d.x265_crf.hd, |s| &mut s.x265_crf.hd),
+                ("4K (2160p)", "Above 1200 lines", d.x265_crf.uhd, |s| &mut s.x265_crf.uhd),
+                ("HDR", "HDR10 / HLG / Dolby Vision, any resolution — VMAF does not see banding in HDR", d.x265_hdr_crf, |s| &mut s.x265_hdr_crf),
+            ],
+        ),
+    ];
+    for (kind, fields) in encoders {
+        let expander = adw::ExpanderRow::builder().title(format!("{} Default CRF", kind.label())).subtitle(summary(kind, cfg)).build();
+        for (title, hint, default, field) in fields {
+            let mut current = cfg.clone();
+            let value = *field(&mut current);
             let row = adw::SpinRow::builder()
                 .title(title)
-                .subtitle(format!("Default {default}"))
+                .subtitle(format!("{hint} · default {default}"))
                 .adjustment(&gtk::Adjustment::new(value as f64, 1.0, kind.max_crf() as f64, 1.0, 5.0, 0.0))
                 .build();
             let mark = mark.clone();
             let weak = expander.downgrade();
             row.connect_value_notify(move |r| {
-                settings::update(|s| {
-                    let t = match kind {
-                        EncoderKind::SvtAv1 => &mut s.svt_av1_crf,
-                        EncoderKind::X265 => &mut s.x265_crf,
-                    };
-                    *field(t) = r.value() as u8;
-                });
+                settings::update(|s| *field(s) = r.value() as u8);
                 if let Some(e) = weak.upgrade() {
-                    let cfg = settings::get();
-                    e.set_subtitle(&summary(match kind {
-                        EncoderKind::SvtAv1 => cfg.svt_av1_crf,
-                        EncoderKind::X265 => cfg.x265_crf,
-                    }));
+                    e.set_subtitle(&summary(kind, &settings::get()));
                 }
                 mark();
             });

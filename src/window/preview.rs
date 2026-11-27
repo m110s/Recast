@@ -780,7 +780,16 @@ impl Preview {
             row.set(row.get() + 1);
         } else {
             let target = rules::target_vmaf();
+            let hdr = resolved.as_ref().is_some_and(|r| rules::is_hdr(&r.video.stream));
             let (status, text, label) = match (&analysis.quality, &resolved) {
+                (_, Some(r)) if hdr => (
+                    Status::Done,
+                    format!(
+                        "HDR — CRF {} from Preferences. VMAF does not see banding in HDR video (Rings of Power: CRF 18 and 30 score almost the same), so Full Analysis is not used; judge by eye.",
+                        rules::default_crf(r.video.encoder, &r.video.stream)
+                    ),
+                    "Full Analysis",
+                ),
                 (Some(q), Some(r)) if q.encoder != r.video.encoder => (
                     Status::Warning,
                     format!("searched for {} (CRF {}) — the encoder has changed", q.encoder.label(), q.crf),
@@ -844,7 +853,7 @@ impl Preview {
                 (None, None) => (Status::Waiting, "not searched".into(), "Full Analysis"),
             };
             let button = action_button(label, "win.full-analysis", "Test encodes + VMAF: the highest CRF that reaches the quality target");
-            if analysis.quality.is_none() {
+            if analysis.quality.is_none() && !hdr {
                 button.add_css_class("suggested-action");
             }
             add(status, "Quality", &text, Some(button.upcast()));
