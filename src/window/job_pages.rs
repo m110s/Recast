@@ -709,14 +709,18 @@ pub(super) fn show_reset(reset: &gtk::Button, show: bool) {
 }
 
 /// Deo reda sa vrednošću (`suffixes` u AdwActionRow — tu su i unutrašnji widgeti
-/// AdwSpinRow / AdwComboRow) dobija stalnu širinu; vrednost je poravnata desno, uz ↶.
+/// AdwSpinRow / AdwComboRow) dobija stalnu širinu. ↶ je PRVI u tom delu — odmah na
+/// kraju teksta opisa — a vrednost je uvek uz desnu ivicu reda (korisnik 2026-11-28).
 /// `reset` mora već biti dodat u red (`add_suffix`).
 pub(super) fn fixed_suffix(reset: &gtk::Button) {
     let Some(suffixes) = reset.parent() else { return };
     // Eksplicitno: hexpand dece (SpinButton) se ne prenosi na deo sa vrednošću.
     suffixes.set_hexpand(false);
     suffixes.set_width_request(SUFFIX_WIDTH);
-    if let Some(value) = suffixes.first_child().filter(|c| c != reset.upcast_ref::<gtk::Widget>()) {
+    if let Some(b) = suffixes.downcast_ref::<gtk::Box>() {
+        b.reorder_child_after(reset, None::<&gtk::Widget>);
+    }
+    if let Some(value) = reset.next_sibling() {
         value.set_hexpand(true);
         value.set_halign(gtk::Align::End);
     }
