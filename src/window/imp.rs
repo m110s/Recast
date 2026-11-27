@@ -90,6 +90,11 @@ pub struct Window {
     pub work_origin: Cell<Option<u32>>,
     /// Korisnik je nešto promenio (npr. šablon-epizodu) — zamena posla pita šta s tim.
     pub work_dirty: Cell<bool>,
+    /// Prikazani posao je već u redu (posle Add to Queue ostaje u centru dok ga
+    /// korisnik ne zatvori ili ne otvori drugi); izmene idu direktno u posao u redu.
+    pub work_queued: Cell<bool>,
+    /// `notify::encode-text` na fajlovima posla u redu → traka posla prati enkod.
+    pub work_watch: RefCell<Vec<(crate::queue::QueueItem, glib::SignalHandlerId)>>,
     /// Fajl posla koji je prikazan u centru (za sezonu: izabrana epizoda).
     pub shown: RefCell<Option<QueueItem>>,
     pub probing: Cell<bool>,

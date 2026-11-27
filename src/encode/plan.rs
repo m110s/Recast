@@ -100,6 +100,26 @@ impl ResolvedAudio {
         self.downmix.channels().map(|c| c.min(src)).unwrap_or(src)
     }
 
+    /// Predlog naslova: naslov izvora za kopiju; za konverziju „Opus 7.1 · 512 kb/s“ /
+    /// „FLAC 5.1“.
+    pub fn auto_title(&self) -> Option<String> {
+        let ch = match self.out_channels() {
+            1 => "Mono".to_string(),
+            2 => "2.0".to_string(),
+            6 => "5.1".to_string(),
+            8 => "7.1".to_string(),
+            n => format!("{n} ch"),
+        };
+        if !self.keep {
+            return self.stream.title.clone();
+        }
+        match self.codec {
+            AudioCodec::Copy => self.stream.title.clone(),
+            AudioCodec::Opus => Some(format!("Opus {ch} · {} kb/s", self.bitrate)),
+            AudioCodec::Flac => Some(format!("FLAC {ch}")),
+        }
+    }
+
     /// „Opus 384k“ / „Copy“ / „FLAC 2.0“ / „Drop“.
     pub fn action_label(&self) -> String {
         if !self.keep {
@@ -208,12 +228,15 @@ pub fn resolve(info: &MediaInfo, s: &JobSettings) -> Option<Resolved> {
                 bitrate: 0,
                 downmix,
                 language: e.language.or_else(|| a.language.clone()),
-                title: e.title.or_else(|| a.title.clone()),
+                title: None,
                 // Izbačena traka nije default / forced.
                 default: keep && e.default.unwrap_or(a.default),
                 forced: keep && e.forced.unwrap_or(false),
             };
             r.bitrate = e.bitrate.unwrap_or_else(|| rules::opus_bitrate(r.out_channels()));
+            // Naslov: ručni, inače iz izvora za kopiju, a za konverziju opis nove trake
+            // („BTM TrueHD Atmos“ bi lagao kad je traka Opus).
+            r.title = e.title.or_else(|| r.auto_title());
             r
         })
         .collect();
@@ -579,6 +602,13 @@ mod tests {
         assert!(has(a, &["-map", "0:1", "-c:a:0", "copy"]));
         assert!(has(a, &["-map", "0:2", "-c:a:1", "libopus", "-b:a:1", "384k"]));
         assert!(has(a, &["-filter:a:1", "aformat=channel_layouts=5.1"]));
+        assert!(has(a, &["-metadata:s:a:1", "title=Opus 5.1 · 384 kb/s"]));
+        // Kopija zadržava naslov izvora (ne piše se); izbačena traka isto.
+        assert!(!a.iter().any(|x| x == "-metadata:s:a:0"));
+        let mut s = JobSettings::default();
+        s.edit_track(2, |t| t.keep = Some(false));
+        let r = resolve(&info(), &s).unwrap();
+        assert_eq!(r.audio[1].title, None);
         assert!(has(a, &["-map", "0:3", "-c:s:0", "copy"]));
         assert!(has(a, &["-dolbyvision", "0"]));
         // Nijedna audio traka nije default → prva zadržana (Default Audio Fallback).
@@ -673,6 +703,8 @@ mod tests {
         assert!(has(a, &["-metadata:s:a:0", "title=Glavni & 2.0"]));
         assert!(has(a, &["-disposition:a:0", "default"]));
         assert!(has(a, &["-map", "0:2", "-c:a:1", "flac"]));
+        // Konvertovana traka bez ručnog naslova dobija opis nove trake.
+        assert!(has(a, &["-metadata:s:a:1", "title=FLAC 5.1"]));
         assert!(has(a, &["-disposition:s:0", "forced"]));
         assert!(has(a, &["-metadata", "title=Antz (1998)"]));
         assert_eq!(p.warnings.len(), 1);

@@ -50,6 +50,7 @@ impl Window {
 
     /// Posle svake promene reda: lista, brojke u zaglavlju, badge na tabu, ✓ u exploreru.
     pub(super) fn queue_changed(&self) {
+        self.work_left_queue();
         self.update_queue_header();
         self.refresh_queue_list(&self.queued_groups());
         self.sync_browser_marks();

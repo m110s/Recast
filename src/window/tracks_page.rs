@@ -116,6 +116,8 @@ pub struct TracksState {
     pub scroller: RefCell<Option<gtk::ScrolledWindow>>,
     pub panel: RefCell<Option<gtk::Box>>,
     pub panel_title: RefCell<Option<(gtk::Image, gtk::Label)>>,
+    /// Kratka napomena pored naslova panela („⚠ Atmos objects lost“).
+    pub panel_note: RefCell<Option<gtk::Label>>,
     pub panel_list: RefCell<Option<gtk::ListBox>>,
     pub reset: RefCell<Option<gtk::Button>>,
     /// Izabrana traka (indeks toka).
@@ -274,8 +276,18 @@ impl Window {
         label.set_halign(gtk::Align::Start);
         label.set_hexpand(true);
         label.set_ellipsize(pango::EllipsizeMode::Middle);
+        let note = gtk::Label::new(None);
+        note.add_css_class("caption");
+        note.add_css_class("warning");
+        note.set_halign(gtk::Align::End);
+        note.set_visible(false);
+        label.set_hexpand(false);
+        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
         panel_header.append(&image);
         panel_header.append(&label);
+        panel_header.append(&note);
+        panel_header.append(&spacer);
         let list = gtk::ListBox::new();
         list.set_selection_mode(gtk::SelectionMode::None);
         list.add_css_class("boxed-list");
@@ -295,6 +307,7 @@ impl Window {
         panel.set_visible(false);
         t.panel.replace(Some(panel.clone()));
         t.panel_title.replace(Some((image, label)));
+        t.panel_note.replace(Some(note));
         t.panel_list.replace(Some(list));
 
         selection.connect_selected_item_notify(clone!(
@@ -575,6 +588,14 @@ impl Window {
         let t = self.tracks();
         let (Some(panel), Some(list)) = (t.panel.borrow().clone(), t.panel_list.borrow().clone()) else { return };
         let Some((image, label)) = t.panel_title.borrow().clone() else { return };
+        let note = t.panel_note.borrow().clone();
+        let set_note = |text: Option<&str>| {
+            if let Some(n) = &note {
+                n.set_text(text.unwrap_or(""));
+                n.set_visible(text.is_some());
+            }
+        };
+        set_note(None);
         list.remove_all();
         let Some(group) = self.work() else { return };
         let Some(info) = group.template().and_then(|t| t.info()) else { return };
@@ -609,6 +630,9 @@ impl Window {
                 name.push(format_bitrate(b));
             }
             label.set_text(&format!("Audio · {}", name.join(" · ")));
+            if a.keep && rules::is_atmos(&a.stream) && a.codec != AudioCodec::Copy {
+                set_note(Some("⚠ Atmos objects lost — 7.1 bed only"));
+            }
             if !a.keep {
                 list.append(&dim_row("Not included — check it in the list to keep this track"));
             } else {
@@ -616,7 +640,9 @@ impl Window {
                     list.append(&row);
                 }
                 list.append(&self.language_row(index, &lang_code(&a.stream.language), e.language.as_deref()));
-                list.append(&self.title_row(index, a.stream.title.as_deref().unwrap_or(""), e.title.as_deref()));
+                // Predlog naslova prati konverziju (Opus → „Opus 7.1 · 512 kb/s“, kopija → izvor).
+                let auto_title = a.auto_title().unwrap_or_default();
+                list.append(&self.title_row(index, &auto_title, e.title.as_deref()));
             }
         } else if let Some(st) = r.subtitles.iter().find(|t| t.stream.index == index) {
             image.set_icon_name(Some("media-view-subtitles-symbolic"));
@@ -695,12 +721,13 @@ impl Window {
         row
     }
 
-    /// Title: `AdwEntryRow`, izmena odmah; ↶ vraća naslov iz izvora (kao u mkv-processor-u).
+    /// Title: `AdwEntryRow`, izmena odmah; ↶ vraća predlog (naslov izvora, ili za
+    /// konvertovan audio opis nove trake) — kao u mkv-processor-u.
     fn title_row(&self, index: u32, source: &str, edited: Option<&str>) -> adw::EntryRow {
         let row = adw::EntryRow::new();
         row.set_title("Title");
         row.set_text(edited.unwrap_or(source));
-        let reset = reset_button(&if source.is_empty() { "Back to the source (no title)".to_string() } else { format!("Back to the source: {source}") });
+        let reset = reset_button(&if source.is_empty() { "Back to the suggestion (no title)".to_string() } else { format!("Back to the suggestion: {source}") });
         reset.set_visible(edited.is_some_and(|e| e != source));
         row.add_suffix(&reset);
         let source = source.to_owned();
@@ -796,11 +823,6 @@ impl Window {
                 )
                 .upcast(),
             );
-        }
-        if rules::is_atmos(&a.stream) && a.codec != AudioCodec::Copy {
-            let w = dim_row("⚠ Atmos objects are lost when converting — Copy original keeps them");
-            w.add_css_class("warning");
-            rows.push(w.upcast());
         }
         let layout = a.stream.layout.as_deref().unwrap_or("");
         if a.codec == AudioCodec::Opus

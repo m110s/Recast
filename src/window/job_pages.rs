@@ -25,7 +25,13 @@ impl Window {
     pub(super) fn edit_settings(&self, f: impl FnOnce(&mut JobSettings)) {
         let Some(group) = self.work() else { return };
         group.update_settings(f);
-        self.imp().work_dirty.set(true);
+        if self.work_is_queued() {
+            // Izmena ide direktno u posao u redu (red prikazuje nov opis).
+            group.refresh_summary();
+            self.update_queue_header();
+        } else {
+            self.imp().work_dirty.set(true);
+        }
         self.update_job_bar();
         self.update_output_preview();
     }

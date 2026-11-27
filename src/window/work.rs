@@ -37,11 +37,17 @@ impl Window {
         self.imp().work.borrow().clone()
     }
 
-    /// Posao u radu pa red — redosled za ffprobe petlju.
+    /// Posao u radu pa red — redosled za ffprobe petlju (posao koji je i u redu samo jednom).
     pub(super) fn all_items(&self) -> Vec<QueueItem> {
-        let mut v = self.work().map(|g| g.items()).unwrap_or_default();
-        v.extend(self.queued_items());
+        let work = self.work();
+        let mut v = work.as_ref().map(|g| g.items()).unwrap_or_default();
+        v.extend(self.queued_groups().iter().filter(|g| Some(*g) != work.as_ref()).flat_map(|g| g.items()));
         v
+    }
+
+    /// Prikazani posao je već u redu (Add to Queue ga ne sklanja iz centra).
+    pub(super) fn work_is_queued(&self) -> bool {
+        self.imp().work_queued.get() && self.work().is_some()
     }
 
     pub(super) fn queue_position(&self, group: &JobGroup) -> Option<u32> {
@@ -114,6 +120,16 @@ impl Window {
 
     fn edit_queued_showing(&self, pos: u32, show: Option<PathBuf>) {
         let Some(group) = self.queue().item(pos).and_downcast::<JobGroup>() else { return };
+        // Već prikazan (dodat u red i ostao u centru): samo ga pokaži.
+        if self.work_is_queued() && self.work().as_ref() == Some(&group) {
+            self.show_sidebar_tab("info");
+            let item = show.and_then(|path| group.items().into_iter().find(|i| i.path_buf() == path));
+            if let Some(item) = item {
+                self.show_item(Some(item));
+            }
+            self.imp().split_view.set_show_content(true);
+            return;
+        }
         if group.is_encoding() {
             self.toast("This job is being encoded — stop the queue first");
             return;
@@ -179,6 +195,11 @@ impl Window {
     /// mesto, sa podešavanjima kakva su bila (promene se odbacuju).
     fn release_work(&self, back_to_queue: bool) {
         let imp = self.imp();
+        // Posao koji je već u redu samo nestaje iz centra.
+        if imp.work_queued.get() {
+            self.clear_work_view();
+            return;
+        }
         let Some(group) = imp.work.take() else { return };
         if let (true, Some(pos)) = (back_to_queue, imp.work_origin.take()) {
             // Šablon iz zamrznutih podešavanja.
@@ -198,6 +219,11 @@ impl Window {
         imp.work.replace(None);
         imp.work_origin.set(None);
         imp.work_dirty.set(false);
+        imp.work_queued.set(false);
+        for (item, id) in imp.work_watch.take() {
+            item.disconnect(id);
+        }
+        self.set_job_pages_locked(false);
         imp.shown.replace(None);
         imp.preview.set_item(None);
         imp.view_switcher.set_visible(false);
@@ -215,17 +241,14 @@ impl Window {
         imp.work.replace(Some(group.clone()));
         imp.work_origin.set(origin);
         imp.work_dirty.set(false);
+        imp.work_queued.set(false);
         imp.view_switcher.set_visible(true);
         imp.switcher_bar.set_visible(true);
         imp.content_page.set_title(&group.title());
         imp.content_stack.set_visible_child_name("item");
         self.action_set_enabled("win.job-add-to-queue", true);
         self.action_set_enabled("win.job-remove", true);
-        imp.job_remove.set_tooltip_text(Some(if origin.is_some() {
-            "Remove this job from the queue"
-        } else {
-            "Close this job without adding it to the queue"
-        }));
+        self.update_work_buttons();
         self.show_sidebar_tab("info");
         imp.split_view.set_show_content(true);
         self.update_episode_marks(&group);
@@ -239,33 +262,103 @@ impl Window {
     // ------------------------------------------------------------ Add to Queue / Remove
 
     /// Ctrl+Enter / „Add to Queue“: zamrzni podešavanja i pošalji posao u red (na staro
-    /// mesto ako je vraćen iz reda). Centar se prazni, sidebar prelazi na Files.
+    /// mesto ako je vraćen iz reda). Posao OSTAJE u centru (korisnik 2026-11-27: da se
+    /// vidi šta se dešava; sklanja se tek na Close ili kad se otvori drugi), sidebar
+    /// prelazi na Queue. Izmene posle toga idu direktno u posao u redu (dok enkod ne krene).
     pub(super) fn queue_work(&self) {
         let imp = self.imp();
         let Some(group) = self.work() else { return };
+        if imp.work_queued.get() {
+            self.show_sidebar_tab("queue");
+            return;
+        }
         group.freeze();
         group.reset_encode();
-        let origin = imp.work_origin.get();
-        imp.work.replace(None);
+        let origin = imp.work_origin.take();
+        imp.work_queued.set(true);
+        imp.work_dirty.set(false);
         match origin {
             Some(pos) => self.queue().insert(pos.min(self.queue().n_items()), &group),
             None => self.queue().append(&group),
         }
-        self.clear_work_view();
+        // Traka posla prati stanje enkoda.
+        for item in group.items() {
+            let id = item.connect_notify_local(
+                Some("encode-text"),
+                clone!(
+                    #[weak(rename_to = win)]
+                    self,
+                    move |item, _| {
+                        if win.work_is_queued() && win.work() == item.group() {
+                            win.update_job_bar();
+                        }
+                    }
+                ),
+            );
+            imp.work_watch.borrow_mut().push((item, id));
+        }
+        self.update_work_buttons();
+        self.update_job_bar();
         let what = if group.is_season() { format!(" ({} episodes)", group.len()) } else { String::new() };
         self.toast(&format!("Added to queue: {}{what}", group.title()));
-        if imp.sidebar_tabs.visible_child_name().as_deref() == Some("info") {
-            imp.sidebar_tabs.set_visible_child_name("files");
-        }
+        self.show_sidebar_tab("queue");
     }
 
     /// „Remove“: posao se zatvara bez slanja u red (vraćen iz reda → uklonjen iz reda).
+    /// Za posao koji je već u redu to je „Close“: nestaje iz centra, ostaje u redu.
     pub(super) fn remove_work(&self) {
         let Some(group) = self.work() else { return };
+        let queued = self.imp().work_queued.get();
         let from_queue = self.imp().work_origin.get().is_some();
         self.release_work(false);
-        if from_queue {
+        if from_queue && !queued {
             self.toast(&format!("Removed from the queue: {}", group.title()));
+        }
+    }
+
+    /// Prikazani posao je uklonjen iz reda (Delete / Clear All u Queue tabu) — opet je
+    /// običan posao u radu (Add to Queue ga vraća).
+    pub(super) fn work_left_queue(&self) {
+        let imp = self.imp();
+        let Some(group) = self.work() else { return };
+        if !imp.work_queued.get() || self.queue_position(&group).is_some() {
+            return;
+        }
+        imp.work_queued.set(false);
+        for (item, id) in imp.work_watch.take() {
+            item.disconnect(id);
+        }
+        group.reset_encode();
+        self.update_work_buttons();
+        self.update_job_bar();
+    }
+
+    /// Dugmad trake posla: Remove / Add to Queue, ili Close / In the Queue za posao u redu.
+    fn update_work_buttons(&self) {
+        let imp = self.imp();
+        if imp.work_queued.get() {
+            imp.job_remove.set_label("Close");
+            imp.job_remove.set_tooltip_text(Some("Close this view — the job stays in the queue (remove it in the Queue tab)"));
+            imp.job_queue.set_label("In the Queue");
+            imp.job_queue.set_tooltip_text(Some("Changes made here go straight to the queued job until encoding starts"));
+        } else {
+            imp.job_remove.set_label("Remove");
+            imp.job_remove.set_tooltip_text(Some(if imp.work_origin.get().is_some() {
+                "Remove this job from the queue"
+            } else {
+                "Close this job without adding it to the queue"
+            }));
+            imp.job_queue.set_label("Add to Queue");
+            imp.job_queue.set_tooltip_text(Some("Freeze these settings and add the job to the queue (Ctrl+Enter)"));
+        }
+    }
+
+    /// Kartice Video / Tracks / Output se zaključavaju dok se posao enkodira (i kad je
+    /// gotov) — izmena tada ne bi imala efekta.
+    fn set_job_pages_locked(&self, locked: bool) {
+        let imp = self.imp();
+        for bin in [&imp.video_bin, &imp.tracks_bin, &imp.output_bin] {
+            bin.set_sensitive(!locked);
         }
     }
 
@@ -394,10 +487,25 @@ impl Window {
                 parts.push("⚠ Dolby Vision → HDR10".into());
             }
         }
+        // Posao u redu: stanje enkoda na početku.
+        let mut locked = false;
+        if imp.work_queued.get() {
+            let items = group.items();
+            locked = items.iter().any(|i| i.encode_state().is_active() || i.encode_state() == crate::queue::EncodeState::Done);
+            let text = items.iter().map(|i| i.encode_text()).find(|t| !t.is_empty());
+            parts.insert(
+                0,
+                match text {
+                    Some(t) => format!("In the queue: {t}"),
+                    None => "In the queue — waiting for Start Queue".into(),
+                },
+            );
+        }
+        self.set_job_pages_locked(locked);
         imp.job_status.set_label(&parts.join(" · "));
         self.update_analysis_actions();
         let readable = group.items().iter().any(|i| i.state() != ItemState::Error);
-        imp.job_queue.set_sensitive(readable);
+        imp.job_queue.set_sensitive(readable && !imp.work_queued.get());
     }
 
     // ------------------------------------------------------------ provera epizoda
