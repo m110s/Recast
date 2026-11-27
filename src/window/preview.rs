@@ -797,6 +797,17 @@ impl Preview {
                     ),
                     "Run Again",
                 ),
+                (Some(q), _) if q.vmaf < q.target => (
+                    Status::Warning,
+                    format!(
+                        "VMAF {:.0} not reached — the best tested CRF {} gives VMAF {:.1} · {} test encodes",
+                        q.target,
+                        q.crf,
+                        q.vmaf,
+                        q.steps.len()
+                    ),
+                    "Run Again",
+                ),
                 (Some(q), _) => (
                     Status::Done,
                     format!(

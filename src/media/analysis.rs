@@ -27,7 +27,8 @@ use super::{MediaInfo, frames};
 use crate::encode::EncoderKind;
 
 /// Povećati kad se promeni način merenja (poništava sačuvane rezultate).
-const VERSION: u32 = 1;
+/// 2: VMAF je uparivao pogrešne kadrove na 23.976 fps (vidi `vmaf`).
+const VERSION: u32 = 2;
 
 // ---------------------------------------------------------------- rezultati
 
@@ -696,12 +697,17 @@ fn with_crf_no_grain(args: &[String], crf: u8) -> Vec<String> {
 
 /// VMAF test enkoda prema isečku (referenci se primenjuju isti filteri — crop,
 /// deinterlace). Iznad 1080p obe strane se smanjuju na širinu 1920.
+///
+/// Kadrovi se uparuju po REDNOM BROJU (`settb` + `setpts=N`), ne po vremenu: MKV čuva
+/// vreme u milisekundama, pa na 23.976 fps referenca ima kadar na 84 ms, a test enkod
+/// isti kadar na 83 ms — `framesync` je tada povremeno uparivao susedne kadrove
+/// (Rings of Power: CRF 10 → VMAF 88.7 umesto 96.8, PSNR min 33 dB).
 fn vmaf(dist: &Path, reference: &Path, filter: Option<&str>, width: u32, threads: usize, cancel: &Cancel) -> Result<f64, String> {
     let scale = if width > 1920 { ",scale=1920:-2:flags=bicubic" } else { "" };
     let ref_filter = filter.map(|f| format!("{f},")).unwrap_or_default();
     let graph = format!(
-        "[0:v]setpts=PTS-STARTPTS{scale},format=yuv420p10le[d];\
-         [1:v]{ref_filter}setpts=PTS-STARTPTS{scale},format=yuv420p10le[r];\
+        "[0:v]settb=1/24,setpts=N{scale},format=yuv420p10le[d];\
+         [1:v]{ref_filter}settb=1/24,setpts=N{scale},format=yuv420p10le[r];\
          [d][r]libvmaf=n_threads={threads}"
     );
     let args: Vec<String> = vec![
@@ -810,6 +816,29 @@ mod tests {
         }
         assert_eq!(lo, Some(40));
         assert!(known.len() <= 4, "{known:?}");
+    }
+
+    /// Regresija: na 23.976 fps (vreme u MKV-u zaokruženo na ms) VMAF je uparivao
+    /// susedne kadrove. Klip bez gubitka mora dati VMAF ≈ 100. Treba ffmpeg sa libvmaf:
+    /// `cargo test --release vmaf_aligned -- --ignored`.
+    #[test]
+    #[ignore]
+    fn vmaf_aligned_at_23976() {
+        let dir = std::env::temp_dir().join(format!("recast-vmaf-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (film, cut, enc) = (dir.join("film.mkv"), dir.join("cut.mkv"), dir.join("enc.mkv"));
+        let run = |args: &[&str]| assert!(Command::new("ffmpeg").args(["-v", "error", "-y"]).args(args).status().unwrap().success());
+        // Kao `find_quality`: isečak kopiran iz „filma“ (originalna vremena), pa test enkod.
+        let (f, c, e) = (film.to_str().unwrap(), cut.to_str().unwrap(), enc.to_str().unwrap());
+        // Ključni kadar na 7 kadrova → isečak od 5 s počinje na „necelom“ ms, pa su njegova
+        // vremena 0 42 84 126…, a test enkoda 0 42 83 125… (kao pravi remux).
+        let gop = ["-g", "7", "-keyint_min", "7", "-sc_threshold", "0"];
+        run(&[&["-f", "lavfi", "-i", "testsrc2=s=640x360:r=24000/1001:d=40", "-c:v", "libx264", "-crf", "18"][..], &gop, &[f]].concat());
+        run(&["-ss", "11", "-i", f, "-t", "8", "-c", "copy", c]);
+        run(&["-i", c, "-t", "6", "-c:v", "libx264", "-qp", "0", e]);
+        let v = vmaf(&enc, &cut, None, 640, 4, &Cancel::default()).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(v > 99.0, "VMAF {v}");
     }
 
     #[test]
