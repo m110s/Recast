@@ -74,6 +74,11 @@ impl Window {
         self.update_queue_controls();
     }
 
+    /// Redovi iznova (meni na desni klik zavisi od stanja enkoda: Pause / Resume / Stop).
+    pub(super) fn refresh_queue_rows(&self) {
+        self.refresh_queue_list(&self.queued_groups());
+    }
+
     fn refresh_queue_list(&self, groups: &[JobGroup]) {
         let imp = self.imp();
         let selected = imp.queue_list.selected_row().map(|r| r.index());
@@ -125,7 +130,11 @@ impl Window {
             .margin_end(4)
             .build();
         body.append(&header);
-        body.append(&summary);
+        // Film: samo podešavanja konverzije i na kraju stanje (podaci o izvoru su u
+        // Info tabu — korisnik 2026-11-27). Sezona: „Season 1 · 8 episodes“.
+        if group.is_season() {
+            body.append(&summary);
+        }
         body.append(&settings);
         if !group.is_season() {
             if let Some(item) = group.items().first() {
@@ -171,6 +180,15 @@ impl Window {
             i
         };
         let menu = gio::Menu::new();
+        // Posao koji se enkodira: Pause / Resume i Stop (vraćanje u rad i uklanjanje su tada blokirani).
+        if group.is_encoding() {
+            let enc = gio::Menu::new();
+            if self.imp().running.borrow().is_some() {
+                enc.append(Some(if self.is_encode_paused() { "_Resume Encoding" } else { "_Pause Encoding" }), Some("win.pause-queue"));
+            }
+            enc.append(Some("_Stop Encoding…"), Some("win.stop-queue"));
+            menu.append_section(None, &enc);
+        }
         let edit = gio::Menu::new();
         edit.append_item(&item("_Return to Work", "win.queue-edit"));
         menu.append_section(None, &edit);
@@ -210,8 +228,8 @@ impl Window {
         text.append(&note);
         append_progress(&text, item);
 
-        let warn = gtk::Image::from_icon_name("dialog-warning-symbolic");
-        warn.add_css_class("warning");
+        let warn = gtk::Image::from_icon_name("dialog-information-symbolic");
+        warn.add_css_class("dim-label");
         item.bind_property("deviation", &warn, "tooltip-text").sync_create().build();
         item.bind_property("deviation", &warn, "visible")
             .transform_to(|_, s: String| Some(!s.is_empty()))

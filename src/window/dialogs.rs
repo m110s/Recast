@@ -49,7 +49,7 @@ impl Window {
             Rc::new(move || changed.set(true))
         };
 
-        let general = general_page();
+        let general = general_page(mark.clone());
         natural_page_layout(&general);
         dialog.add(&general);
         {
@@ -284,7 +284,7 @@ fn glib_videos() -> Option<PathBuf> {
 
 // ---------------------------------------------------------------- General
 
-fn general_page() -> adw::PreferencesPage {
+fn general_page(mark: Rc<dyn Fn()>) -> adw::PreferencesPage {
     let page = adw::PreferencesPage::builder().title("General").icon_name("preferences-system-symbolic").build();
     let cfg = settings::get();
 
@@ -337,6 +337,100 @@ fn general_page() -> adw::PreferencesPage {
     files.add(&start);
     files.add(&folder);
     page.add(&files);
+
+    // Output — doslovno iz mkv-processor-a (Save To + folder, šablon imena + primer).
+    // Važi za sve poslove; kartica Output ga menja po poslu.
+    let output = group("Output", None);
+    let location = combo_row(
+        "Save To",
+        "Where encoded files are written",
+        &["Same folder as source", "Custom folder"],
+        u32::from(cfg.output_custom),
+    );
+    let output_folder = {
+        let mark = mark.clone();
+        folder_row(
+            "Output Folder",
+            cfg.output_folder.as_deref().and_then(|p| p.to_str()),
+            "No folder selected",
+            move |p| {
+                settings::update(|s| s.output_folder = Some(p));
+                mark();
+            },
+        )
+    };
+    output_folder.set_visible(cfg.output_custom);
+    {
+        let mark = mark.clone();
+        location.connect_selected_notify(glib::clone!(
+            #[weak]
+            output_folder,
+            move |c| {
+                let custom = c.selected() == 1;
+                output_folder.set_visible(custom);
+                settings::update(|s| s.output_custom = custom);
+                mark();
+                if custom && settings::get().output_folder.is_none() {
+                    ActionRowExt::activate(&output_folder);
+                }
+            }
+        ));
+    }
+    output.add(&location);
+    output.add(&output_folder);
+
+    // Šablon imena: EntryRow + primer ispod.
+    let pattern_row = adw::EntryRow::builder()
+        .title("File Name ({name}, {n})")
+        .text(&cfg.output_name_pattern)
+        .show_apply_button(true)
+        .build();
+    let example_row = adw::ActionRow::builder().title("Example").use_markup(false).build();
+    example_row.add_css_class("property");
+    let reset = Button::builder()
+        .icon_name("edit-undo-symbolic")
+        .tooltip_text("Reset to Default")
+        .valign(Align::Center)
+        .css_classes(["flat"])
+        .build();
+    pattern_row.add_suffix(&reset);
+
+    let update_example = {
+        let example_row = example_row.clone();
+        let reset = reset.clone();
+        move |text: &str| {
+            let pattern = settings::sanitize_name_pattern(text);
+            let first = crate::encode::plan::render_name(&pattern, "Movie", 1);
+            let second = crate::encode::plan::render_name(&pattern, "Movie", 2);
+            example_row.set_subtitle(&format!("{first}.mkv, then {second}.mkv"));
+            reset.set_visible(pattern != settings::DEFAULT_OUTPUT_NAME_PATTERN);
+        }
+    };
+    update_example(&cfg.output_name_pattern);
+    {
+        let update_example = update_example.clone();
+        pattern_row.connect_changed(move |r| update_example(&r.text()));
+    }
+    {
+        let mark = mark.clone();
+        pattern_row.connect_apply(move |r| {
+            let pattern = settings::sanitize_name_pattern(&r.text());
+            r.set_text(&pattern);
+            settings::update(|s| s.output_name_pattern = pattern);
+            mark();
+        });
+    }
+    {
+        let pattern_row = pattern_row.clone();
+        reset.connect_clicked(move |_| {
+            pattern_row.set_text(settings::DEFAULT_OUTPUT_NAME_PATTERN);
+            settings::update(|s| s.output_name_pattern = settings::DEFAULT_OUTPUT_NAME_PATTERN.to_string());
+            mark();
+        });
+    }
+    output.add(&pattern_row);
+    output.add(&example_row);
+    page.add(&output);
 
     page
 }

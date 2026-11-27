@@ -12,7 +12,7 @@ use gtk::{glib, glib::clone};
 use super::Window;
 use crate::{
     media::{MediaInfo, frames::FrameAnalysis},
-    queue::{ItemState, JobGroup, QueueItem, grouping},
+    queue::{EncodeState, ItemState, JobGroup, QueueItem, grouping},
     sidebar::AddMode,
     util::{format_duration, format_fps, format_size},
 };
@@ -425,87 +425,82 @@ impl Window {
         self.add_controller(keys);
     }
 
-    /// „Template S01E01 · Crop ✓ 3840×1600 · Checked 3/3 · ✓ Episodes match · Quality: not searched“.
+    /// Traka posla (0.15.0, korisnik: „sitno i nepregledno“): red 1 = šta će izaći +
+    /// procena veličine; red 2 = napomene kao neutralne oznake (bez žutih trouglova,
+    /// objašnjenje u tooltip-u) i stanje (analiza / enkod). Stanje pojedinih merenja
+    /// (crop, interlace, šum, kvalitet) je u kartici Analysis u Overview-u.
     pub(super) fn update_job_bar(&self) {
         let imp = self.imp();
         let Some(group) = self.work() else { return };
-        let mut parts = Vec::new();
         let template = group.template();
-        if group.is_season() {
-            if let Some(t) = &template {
-                let label = t.episode_label();
-                parts.push(format!("Template {}", if label.is_empty() { t.title() } else { label }));
+        let info = template.as_ref().and_then(|t| t.info());
+        let settings = group.current_settings();
+
+        // ---- red 1: izlaz
+        let mut summary = match &info {
+            Some(info) => crate::encode::plan::describe(info, &settings),
+            None if template.as_ref().is_some_and(|t| t.state() == ItemState::Error) => "The file could not be read".into(),
+            None => "Reading the file…".into(),
+        };
+        if let (Some(info), Some(t)) = (&info, &template) {
+            if let (Some(e), Some(r)) = (t.analysis().and_then(|a| a.estimate), crate::encode::plan::resolve(info, &settings)) {
+                if e.key == crate::encode::plan::video_key(&r.video) {
+                    if let Some((video, audio)) = super::preview::estimate_bytes(&e, info, &r) {
+                        summary.push_str(&format!("  →  ≈ {}", format_size((video + audio) as u64)));
+                    }
+                }
             }
         }
-        parts.push(match &template {
-            Some(t) if t.state() == ItemState::Error => "Crop ✗ file could not be read".into(),
-            Some(t) if t.frames_busy() => "Crop …".into(),
-            Some(t) if !t.crop().is_empty() => format!("Crop ✓ {}", t.crop()),
-            _ => "Crop: waiting".into(),
-        });
-        // Analiza izvora: „Interlace ✓ · Noise ✓ clean · Quality: not searched“.
-        if let Some(t) = template.as_ref().filter(|t| t.state() == ItemState::Ready) {
-            let a = t.analysis().unwrap_or_default();
-            let busy = t.analysis_stage().starts_with("Checking");
-            parts.push(match a.interlace {
-                Some(i) if i.is_interlaced() => "Interlace ✓ interlaced → deinterlace".into(),
-                Some(_) => "Interlace ✓".into(),
-                None if busy => "Interlace …".into(),
-                None => "Interlace: waiting".into(),
-            });
-            parts.push(match &a.noise {
-                Some(n) => format!("Noise ✓ {}", n.level().label().to_lowercase()),
-                None if busy => "Noise …".into(),
-                None => "Noise: waiting".into(),
-            });
-            let hdr = t.info().and_then(|i| i.primary_video().map(crate::encode::rules::is_hdr)).unwrap_or(false);
-            parts.push(match (&a.quality, t.quality_run()) {
-                _ if hdr => "Quality: HDR CRF from Preferences".into(),
-                (_, Some(_)) => "Quality …".into(),
-                (Some(q), None) => format!("Quality ✓ CRF {} · VMAF {:.1}", q.crf, q.vmaf),
-                (None, None) => "Quality: not searched".into(),
-            });
-        }
-        if group.is_season() {
-            let analysed = group.analysed();
-            let done = analysed.iter().filter(|i| i.frames().is_some_and(|f| f.is_complete())).count();
-            parts.push(format!("Checked {done}/{} episodes", analysed.len()));
-            let items = group.items();
-            let differ = items.iter().filter(|i| !i.deviation().is_empty()).count();
-            let read = items.iter().filter(|i| i.info().is_some()).count();
-            parts.push(match differ {
-                0 if read == items.len() => "✓ Episodes match the template".into(),
-                0 => format!("Reading episodes {read}/{}", items.len()),
-                1 => "⚠ 1 episode differs".into(),
-                n => format!("⚠ {n} episodes differ"),
-            });
-        }
-        // Šta će enkod uraditi (Auto razrešen pravilima): „AV1 CRF 28 · p5 · Opus 384k“.
-        if let Some(info) = template.as_ref().and_then(|t| t.info()) {
-            parts.push(crate::encode::plan::describe(&info, &group.current_settings()));
-            if info.primary_video().is_some_and(|v| v.hdr.dolby_vision.is_some()) {
-                parts.push("⚠ Dolby Vision → HDR10".into());
-            }
-        }
-        // Posao u redu: stanje enkoda na početku.
+        imp.job_status.set_label(&summary);
+
+        // ---- red 2: stanje — enkod (posao u redu) ili analiza. Napomene o izvoru
+        // (DV, promenljiv AR) su u kartici Analysis, ne ovde (korisnik 2026-11-27).
         let mut locked = false;
+        let mut progress = None;
+        let mut state: Option<(bool, String)> = None; // (spinner, tekst)
         if imp.work_queued.get() {
             let items = group.items();
-            locked = items.iter().any(|i| i.encode_state().is_active() || i.encode_state() == crate::queue::EncodeState::Done);
+            locked = items.iter().any(|i| i.encode_state().is_active() || i.encode_state() == EncodeState::Done);
+            let active = items.iter().find(|i| i.encode_state().is_active());
+            if let Some(i) = active {
+                progress = Some(i.progress());
+            }
             let text = items.iter().map(|i| i.encode_text()).find(|t| !t.is_empty());
-            parts.insert(
-                0,
+            state = Some((
+                false,
                 match text {
-                    Some(t) => format!("In the queue: {t}"),
-                    None => "In the queue — waiting for Start Queue".into(),
+                    Some(t) => format!("In the queue · {t}"),
+                    None => "In the queue · waiting for Start Queue".into(),
                 },
-            );
+            ));
+        } else if let Some(t) = &template {
+            if t.frames_busy() || !t.analysis_stage().is_empty() || t.quality_run().is_some() {
+                state = Some((true, "Analyzing…".into()));
+            }
         }
+        imp.job_state.set_visible(state.is_some());
+        if let Some((spin, text)) = &state {
+            imp.job_spinner.set_visible(*spin);
+            imp.job_state_label.set_text(text);
+        }
+        imp.job_progress.set_visible(progress.is_some());
+        imp.job_progress.set_fraction(progress.unwrap_or(0.0));
         self.set_job_pages_locked(locked);
-        imp.job_status.set_label(&parts.join(" · "));
         self.update_analysis_actions();
         let readable = group.items().iter().any(|i| i.state() != ItemState::Error);
-        imp.job_queue.set_sensitive(readable && !imp.work_queued.get());
+        // Dok se ovaj posao enkodira, desno dugme je Pause / Resume.
+        let encoding_here = imp.work_queued.get() && group.items().iter().any(|i| i.encode_state() == EncodeState::Encoding);
+        if encoding_here && imp.running.borrow().is_some() {
+            let paused = self.is_encode_paused();
+            imp.job_queue.set_label(if paused { "Resume" } else { "Pause" });
+            imp.job_queue.set_action_name(Some("win.pause-queue"));
+            imp.job_queue.set_tooltip_text(Some(if paused { "Continue encoding" } else { "Pause encoding — nothing is lost" }));
+            imp.job_queue.set_sensitive(true);
+        } else {
+            imp.job_queue.set_action_name(Some("win.job-add-to-queue"));
+            self.update_work_buttons();
+            imp.job_queue.set_sensitive(readable && !imp.work_queued.get());
+        }
     }
 
     // ------------------------------------------------------------ provera epizoda
@@ -653,3 +648,4 @@ fn unique(v: &[String]) -> Vec<String> {
     }
     out
 }
+

@@ -66,6 +66,14 @@ pub struct Window {
     #[template_child]
     pub job_status: TemplateChild<gtk::Label>,
     #[template_child]
+    pub job_state: TemplateChild<gtk::Box>,
+    #[template_child]
+    pub job_spinner: TemplateChild<adw::Spinner>,
+    #[template_child]
+    pub job_state_label: TemplateChild<gtk::Label>,
+    #[template_child]
+    pub job_progress: TemplateChild<gtk::ProgressBar>,
+    #[template_child]
     pub video_bin: TemplateChild<adw::Bin>,
     #[template_child]
     pub tracks_bin: TemplateChild<adw::Bin>,
@@ -109,6 +117,11 @@ pub struct Window {
     pub stop_requested: Cell<bool>,
     /// ffmpeg koji trenutno radi (Stop ga ubija).
     pub running: RefCell<Option<crate::encode::run::Running>>,
+    /// Pauza enkoda: od kada stoji, ukupno stajanje u ovom poslu (vreme „Done in …“ ga ne
+    /// broji) i brojač nastavaka (brzina / ETA se posle pauze računaju iznova).
+    pub paused_at: Cell<Option<std::time::Instant>>,
+    pub paused_total: Cell<std::time::Duration>,
+    pub resume_gen: Cell<u32>,
     /// `gtk::Application::inhibit` (suspend) dok red radi; 0 = nema.
     pub inhibit_cookie: Cell<u32>,
     /// Kartice Video / Tracks / Output su izgrađene za ovo stanje posla (vidi `refresh_job_pages`).
@@ -153,6 +166,7 @@ impl ObjectSubclass for Window {
         klass.install_action("win.clear-queue", None, |win, _, _| win.confirm_clear_queue());
         klass.install_action("win.start-queue", None, |win, _, _| win.start_queue());
         klass.install_action("win.stop-queue", None, |win, _, _| win.confirm_stop_queue());
+        klass.install_action("win.pause-queue", None, |win, _, _| win.toggle_pause());
         klass.install_action("win.job-add-to-queue", None, |win, _, _| win.queue_work());
         klass.install_action("win.job-remove", None, |win, _, _| win.remove_work());
         // Queue tab (desni klik na posao): parametar je pozicija u redu.

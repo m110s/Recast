@@ -2,7 +2,7 @@
 
 use adw::prelude::*;
 
-use crate::system::{Severity, SystemInfo};
+use crate::system::{Check, Severity, SystemInfo};
 
 pub fn build(info: &SystemInfo) -> Vec<gtk::Widget> {
     info.checks()
@@ -11,21 +11,46 @@ pub fn build(info: &SystemInfo) -> Vec<gtk::Widget> {
             let row = adw::ActionRow::builder().use_markup(false).subtitle_selectable(true).build();
             row.set_title(c.name);
             row.set_subtitle(&c.value);
-            let (icon, class) = match c.severity {
-                Severity::Ok => ("emblem-ok-symbolic", "success"),
-                Severity::Warn => ("dialog-warning-symbolic", "warning"),
-                Severity::Missing => ("dialog-error-symbolic", "error"),
-                Severity::Info => ("dialog-information-symbolic", "dim-label"),
+            let icon = match c.severity {
+                Severity::Ok => Some(("emblem-ok-symbolic", "success")),
+                // Upozorenje je obaveštenje (sivo „i“), ne žuti trougao.
+                Severity::Warn => Some(("dialog-information-symbolic", "dim-label")),
+                Severity::Missing => Some(("dialog-error-symbolic", "error")),
+                // Činjenica (CPU, RAM, VAAPI za budući profil) — bez ikonice, ništa ne fali.
+                Severity::Info => None,
             };
-            let img = gtk::Image::from_icon_name(icon);
-            img.add_css_class(class);
-            row.add_suffix(&img);
+            if let Some((icon, class)) = icon {
+                let img = gtk::Image::from_icon_name(icon);
+                img.add_css_class(class);
+                img.set_tooltip_text(Some(&help(&c)));
+                row.add_suffix(&img);
+            }
             row.upcast()
         })
         .collect()
 }
 
-/// Kratko stanje za zaglavlje kartice: „All good“ / „1 warning“ / „2 missing“ + CSS klasa boje.
+/// Tooltip ikonice: šta stanje znači za rad aplikacije.
+fn help(c: &Check) -> String {
+    match c.severity {
+        Severity::Ok => "Available".into(),
+        Severity::Missing => format!("Required — {} must be installed for Recast to encode", c.name),
+        Severity::Info => "Information".into(),
+        Severity::Warn => {
+            let what = match c.name {
+                "VMAF" => "Full Analysis (CRF search by quality) needs FFmpeg built with libvmaf.",
+                "XPSNR" => "Optional second quality metric; nothing uses it yet.",
+                "zscale (HDR preview)" => "HDR frames in Overview are tone-mapped with zscale; without it they look washed out. Encoding is not affected.",
+                "Opus" => "Without libopus, audio can only be copied.",
+                "mpv" => "Open in Player uses the default player, without jumping to the frame.",
+                _ => "Optional.",
+            };
+            format!("Note — encoding works without it. {what}")
+        }
+    }
+}
+
+/// Kratko stanje za zaglavlje kartice: „All good“ / „1 note“ / „2 missing“ + CSS klasa.
 pub fn summary(info: &SystemInfo) -> (String, &'static str) {
     let checks = info.checks();
     let missing = checks.iter().filter(|c| matches!(c.severity, Severity::Missing)).count();
@@ -34,7 +59,7 @@ pub fn summary(info: &SystemInfo) -> (String, &'static str) {
     if missing > 0 {
         (format!("{missing} missing"), "error")
     } else if warn > 0 {
-        (plural(warn, "warning"), "warning")
+        (plural(warn, "note"), "note")
     } else {
         ("All good".into(), "success")
     }
@@ -48,7 +73,7 @@ pub fn tooltip(info: &SystemInfo) -> String {
         .map(|c| {
             let mark = match c.severity {
                 Severity::Ok => "✓",
-                Severity::Warn => "⚠",
+                Severity::Warn => "i",
                 Severity::Missing => "✗",
                 Severity::Info => "·",
             };

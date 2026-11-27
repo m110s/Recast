@@ -162,7 +162,7 @@ impl BookmarksView {
         for (name, path) in self.manager.get_bookmarks() {
             let exists = Path::new(&path).is_dir();
             let item = adw::SidebarItem::new(&name);
-            item.set_icon_name(Some(if exists { bookmark_icon(&path) } else { "dialog-warning-symbolic" }));
+            item.set_icon_name(Some(if exists { bookmark_icon(&path) } else { "action-unavailable-symbolic" }));
             item.set_subtitle(Some(if exists { path.as_str() } else { "Folder not found" }));
             item.set_tooltip(Some(&if exists { path.clone() } else { format!("Folder not found:\n{}", path) }));
             self.section.append(item);

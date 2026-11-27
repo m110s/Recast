@@ -60,6 +60,11 @@ pub struct Settings {
     /// Files tab pri pokretanju kreće od `start_folder` (inače od poslednjeg foldera).
     pub use_start_folder: bool,
     pub start_folder: Option<PathBuf>,
+    /// Output (iz mkv-processor-a): izlaz u folderu izvora ili u izabranom folderu.
+    pub output_custom: bool,
+    pub output_folder: Option<PathBuf>,
+    /// Ime izlaza bez „.mkv“: `{name}` = ime izvora, `{n}` = prvi slobodan broj.
+    pub output_name_pattern: String,
 
     // ---- Processing
     /// Podrazumevani enkoder (Auto u kartici Video).
@@ -132,6 +137,9 @@ impl Default for Settings {
             color_scheme: ColorScheme::Auto,
             use_start_folder: false,
             start_folder: None,
+            output_custom: false,
+            output_folder: None,
+            output_name_pattern: DEFAULT_OUTPUT_NAME_PATTERN.to_string(),
             encoder: EncoderKind::SvtAv1,
             auto_select_default_audio: true,
             auto_select_skip_commentary: true,
@@ -154,6 +162,7 @@ impl Default for Settings {
     }
 }
 
+pub const DEFAULT_OUTPUT_NAME_PATTERN: &str = "{name}_({n})";
 pub const DEFAULT_TARGET_VMAF: f64 = 95.0;
 pub const DEFAULT_SVT_AV1_CRF: CrfTiers = CrfTiers { sd: 26, hd: 28, uhd: 30 };
 pub const DEFAULT_X265_CRF: CrfTiers = CrfTiers { sd: 20, hd: 21, uhd: 22 };
@@ -202,6 +211,12 @@ impl Settings {
         self.variance_octile = self.variance_octile.clamp(1, 8);
         self.svt_av1_extra = clean_params(&self.svt_av1_extra);
         self.x265_extra = clean_params(&self.x265_extra);
+        self.output_name_pattern = sanitize_name_pattern(&self.output_name_pattern);
+    }
+
+    /// Izabran izlazni folder (Output › Custom folder), ako je tako podešeno.
+    pub fn custom_output_folder(&self) -> Option<PathBuf> {
+        self.output_custom.then(|| self.output_folder.clone()).flatten()
     }
 
     /// Podrazumevani CRF (bez pune analize) za enkoder, visinu slike i HDR.
@@ -231,6 +246,18 @@ impl Settings {
 /// `key=value:key=value` bez praznina i praznih delova („ a=1 :: b=2 “ → „a=1:b=2“).
 pub fn clean_params(text: &str) -> String {
     text.split(':').map(str::trim).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(":")
+}
+
+/// Šablon imena (kao mkv-processor): bez separatora putanje i bez „.mkv“ na kraju;
+/// prazno → podrazumevano.
+pub fn sanitize_name_pattern(pattern: &str) -> String {
+    let mut p: String = pattern.chars().filter(|c| !matches!(c, '/' | '\\' | '\0')).collect();
+    p = p.trim().to_string();
+    if p.to_ascii_lowercase().ends_with(".mkv") {
+        p.truncate(p.len() - 4);
+        p = p.trim_end().to_string();
+    }
+    if p.is_empty() { DEFAULT_OUTPUT_NAME_PATTERN.to_string() } else { p }
 }
 
 // ---------------------------------------------------------------- globalno stanje

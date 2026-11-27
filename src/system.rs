@@ -131,11 +131,13 @@ impl SystemInfo {
         let (value, severity) = flag(self.opus, Warn, "available", "missing — only audio passthrough possible");
         v.push(Check { name: "Opus", value, severity });
 
+        // VAAPI koristi tek budući profil „Fast HW“ — bez njega ništa ne fali, pa je
+        // to samo informacija (ne „note“ u headeru).
         let (value, severity) = match (self.vaapi_encoder, self.vaapi_gpu) {
-            (false, _) => ("ffmpeg built without av1_vaapi — Fast HW profile unavailable".to_string(), Warn),
+            (false, _) => ("ffmpeg built without av1_vaapi — for the planned GPU profile".to_string(), Info),
             (true, Some(true)) => ("GPU supports AV1 encoding".to_string(), Ok),
-            (true, Some(false)) => ("GPU/driver reports no AV1 encoder — Fast HW profile unavailable".to_string(), Warn),
-            (true, None) => ("encoder built, GPU not verified (vainfo missing or no VA device)".to_string(), Warn),
+            (true, Some(false)) => ("GPU/driver reports no AV1 encoder — for the planned GPU profile".to_string(), Info),
+            (true, None) => ("encoder built · GPU not checked (install libva-utils for vainfo)".to_string(), Info),
         };
         v.push(Check { name: "VAAPI AV1", value, severity });
 

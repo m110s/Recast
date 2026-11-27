@@ -215,18 +215,18 @@ impl Window {
         self.refresh_recent();
     }
 
-    /// Dugme stanja u headeru sadržaja: ✓ „System“ / ⚠ „1 warning“ / ✗ „2 missing“.
+    /// Dugme stanja u headeru sadržaja: ✓ „System“ / i „1 note“ (neutralno) / ✗ „2 missing“.
     fn fill_system(&self, info: &SystemInfo) {
         let imp = self.imp();
         let (text, class) = system_rows::summary(info);
         let (icon, label) = match class {
             "success" => ("emblem-ok-symbolic", "System".to_string()),
-            "warning" => ("dialog-warning-symbolic", text),
+            "note" => ("dialog-information-symbolic", text),
             _ => ("dialog-error-symbolic", text),
         };
         imp.system_icon.set_icon_name(Some(icon));
         imp.system_summary.set_label(&label);
-        for c in ["success", "warning", "error"] {
+        for c in ["success", "note", "error"] {
             imp.system_button.remove_css_class(c);
         }
         imp.system_button.add_css_class(class);
@@ -248,16 +248,15 @@ impl Window {
                 }
                 let page = adw::PreferencesPage::new();
                 page.add(&group);
-                let view = adw::ToolbarView::new();
-                view.add_top_bar(&adw::HeaderBar::new());
-                view.set_content(Some(&page));
-                adw::Dialog::builder()
+                // Kao Preferences: visina prozora, AdwDialog ga sam smanji da stane.
+                let dialog = adw::PreferencesDialog::builder()
                     .title("System Check")
+                    .search_enabled(false)
                     .content_width(560)
-                    .content_height(640)
-                    .child(&view)
-                    .build()
-                    .present(Some(&win));
+                    .content_height(win.height())
+                    .build();
+                dialog.add(&page);
+                dialog.present(Some(&win));
             }
         ));
     }
@@ -496,7 +495,7 @@ impl Window {
         let crop = match s.mode {
             Some(m) if m.is_full(analysis.source_w, analysis.source_h) => "not needed".to_string(),
             Some(m) => {
-                let warn = if s.variable { " ⚠ variable AR" } else { "" };
+                let warn = if s.variable { " · variable AR" } else { "" };
                 format!("{}×{} ({}/{}){warn}", m.w, m.h, s.agree, s.detected)
             }
             None => String::new(),

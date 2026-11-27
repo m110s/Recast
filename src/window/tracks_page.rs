@@ -116,7 +116,7 @@ pub struct TracksState {
     pub scroller: RefCell<Option<gtk::ScrolledWindow>>,
     pub panel: RefCell<Option<gtk::Box>>,
     pub panel_title: RefCell<Option<(gtk::Image, gtk::Label)>>,
-    /// Kratka napomena pored naslova panela („⚠ Atmos objects lost“).
+    /// Kratka napomena pored naslova panela („Atmos objects lost“, neutralna oznaka).
     pub panel_note: RefCell<Option<gtk::Label>>,
     pub panel_list: RefCell<Option<gtk::ListBox>>,
     pub reset: RefCell<Option<gtk::Button>>,
@@ -277,8 +277,7 @@ impl Window {
         label.set_hexpand(true);
         label.set_ellipsize(pango::EllipsizeMode::Middle);
         let note = gtk::Label::new(None);
-        note.add_css_class("caption");
-        note.add_css_class("warning");
+        note.add_css_class("note-tag");
         note.set_halign(gtk::Align::End);
         note.set_visible(false);
         label.set_hexpand(false);
@@ -338,7 +337,9 @@ impl Window {
         self.fill_track_panel();
 
         let page = gtk::Box::new(gtk::Orientation::Vertical, 16);
-        page.set_margin_top(16);
+        // Vrh kartice na 24 px ispod zaglavlja (20 + 4 margina kartice), kao
+        // AdwPreferencesPage u Video / Output i kadar u Overview-u.
+        page.set_margin_top(20);
         page.set_margin_bottom(16);
         page.set_margin_start(16);
         page.set_margin_end(16);
@@ -631,7 +632,7 @@ impl Window {
             }
             label.set_text(&format!("Audio · {}", name.join(" · ")));
             if a.keep && rules::is_atmos(&a.stream) && a.codec != AudioCodec::Copy {
-                set_note(Some("⚠ Atmos objects lost — 7.1 bed only"));
+                set_note(Some("Atmos objects lost — 7.1 bed only"));
             }
             if !a.keep {
                 list.append(&dim_row("Not included — check it in the list to keep this track"));

@@ -31,7 +31,10 @@ enum Status {
     Waiting,
     Busy,
     Done,
-    Warning,
+    /// Obaveštenje (ranije žuti ⚠) — sivo „i“; korisnik 2026-11-27: žuti trouglovi
+    /// „plaše i nerviraju“. Boja samo za prave greške (`Error`).
+    Note,
+    Error,
     Info,
 }
 
@@ -44,7 +47,7 @@ impl Status {
             i.set_margin_top(2);
             i.upcast::<gtk::Widget>()
         };
-        match self {
+        let w = match self {
             Self::Busy => {
                 let s = adw::Spinner::new();
                 s.set_size_request(16, 16);
@@ -53,10 +56,21 @@ impl Status {
                 s.upcast()
             }
             Self::Done => icon("emblem-ok-symbolic", "success"),
-            Self::Warning => icon("dialog-warning-symbolic", "warning"),
+            Self::Note => icon("dialog-information-symbolic", "dim-label"),
+            Self::Error => icon("dialog-error-symbolic", "error"),
             Self::Waiting => icon("content-loading-symbolic", "dim-label"),
             Self::Info => icon("dialog-information-symbolic", "dim-label"),
-        }
+        };
+        // Podrazumevan tooltip; napomene dobijaju svoj (objašnjenje) preko `tip`.
+        w.set_tooltip_text(Some(match self {
+            Self::Busy => "Working…",
+            Self::Done => "Done",
+            Self::Note => "Note — nothing is wrong, the encode works; read the text",
+            Self::Error => "Error",
+            Self::Waiting => "Waiting",
+            Self::Info => "Information",
+        }));
+        w
     }
 }
 
@@ -64,9 +78,9 @@ fn action_button(label: &str, action: &str, tooltip: &str) -> gtk::Button {
     gtk::Button::builder().label(label).action_name(action).tooltip_text(tooltip).width_request(130).build()
 }
 
-/// „≈ 2.1 GB (video 1.6 GB + audio 0.5 GB) · −68% · encode ≈ 25 min (14 fps)“.
-fn estimate_text(e: &Estimate, info: &MediaInfo, r: &plan::Resolved) -> String {
-    let Some(d) = info.duration else { return "unknown duration".into() };
+/// Procena bajtova (video iz probnog enkoda, audio po izboru) za ceo fajl.
+pub(super) fn estimate_bytes(e: &Estimate, info: &MediaInfo, r: &plan::Resolved) -> Option<(f64, f64)> {
+    let d = info.duration?;
     let video = e.bytes_per_sec * d;
     let audio: f64 = r
         .audio
@@ -77,6 +91,13 @@ fn estimate_text(e: &Estimate, info: &MediaInfo, r: &plan::Resolved) -> String {
             _ => a.stream.bit_rate.unwrap_or(0) as f64 / 8.0 * d,
         })
         .sum();
+    Some((video, audio))
+}
+
+/// „≈ 2.1 GB (video 1.6 GB + audio 0.5 GB) · −68% · encode ≈ 25 min (14 fps)“.
+fn estimate_text(e: &Estimate, info: &MediaInfo, r: &plan::Resolved) -> String {
+    let Some(d) = info.duration else { return "unknown duration".into() };
+    let Some((video, audio)) = estimate_bytes(e, info, r) else { return "unknown duration".into() };
     let total = video + audio;
     let mut parts = vec![if audio > 0.0 {
         format!("≈ {} (video {} + audio {})", format_size(total as u64), format_size(video as u64), format_size(audio as u64))
@@ -632,7 +653,7 @@ impl Preview {
 
     // ------------------------------------------------------------ analiza
 
-    /// Kartica **Analysis**: red po merenju — stanje (spinner / ✓ / ⚠), šta je
+    /// Kartica **Analysis**: red po merenju — stanje (spinner / ✓ / i), šta je
     /// izmereno i šta to znači za enkod („→ film-grain 4“). Dole puna analiza
     /// (CRF pretraga): dugme, napredak + Cancel ili rezultat.
     fn fill_info(&self, fa: Option<&FrameAnalysis>) {
@@ -694,6 +715,15 @@ impl Preview {
             }
             row.set(r + 1);
         };
+        // Objašnjenje napomene: tooltip na ikonici i ključu poslednjeg reda.
+        let tip = |text: &str| {
+            let r = row.get() - 1;
+            for col in [0, 1] {
+                if let Some(w) = grid.child_at(col, r) {
+                    w.set_tooltip_text(Some(text));
+                }
+            }
+        };
 
         // ---- Crop
         match fa {
@@ -713,9 +743,30 @@ impl Preview {
                 add(if fa.is_complete() { Status::Done } else { Status::Busy }, "Crop", &agree, None);
                 if s.variable {
                     let safe = s.safe.map(|c| c.label()).unwrap_or_default();
-                    add(Status::Warning, "Aspect ratio", &format!("variable (e.g. IMAX scenes) — safe crop that cuts no frame: {safe}"), None);
+                    add(Status::Note, "Aspect ratio", &format!("variable (e.g. IMAX scenes) — safe crop that cuts no frame: {safe}"), None);
+                    tip("Some scenes fill more of the frame than others (IMAX). The suggested crop keeps every frame whole, so the wider scenes keep thin black bars. Change it in Video › Crop.");
                 }
             }
+        }
+
+        // ---- Dolby Vision (jedino mesto gde se napominje; traka posla i red to ne ponavljaju)
+        if let Some(dv) = info.as_ref().and_then(|i| i.primary_video()).and_then(|v| v.hdr.dolby_vision.clone()) {
+            let hdr10 = dv.profile != 5;
+            add(
+                Status::Note,
+                "Dolby Vision",
+                &if hdr10 {
+                    format!("{} → HDR10 — the base layer is encoded with HDR10 metadata; the Dolby Vision layer is not carried over", dv.label())
+                } else {
+                    format!("{} — no HDR10 base layer; colors in the output will be wrong", dv.label())
+                },
+                None,
+            );
+            tip(if hdr10 {
+                "The output plays as HDR10 everywhere, also on Dolby Vision TVs. Dolby Vision dynamic metadata (per-scene tone mapping) is dropped."
+            } else {
+                "Profile 5 uses its own color space (IPTPQc2) — without the Dolby Vision metadata players show green / purple colors."
+            });
         }
 
         // ---- Interlace
@@ -754,11 +805,14 @@ impl Preview {
                     action_button("Re-estimate", "win.re-estimate", "Run the test encode again with the current settings").upcast()
                 });
                 add(
-                    if estimate_busy { Status::Busy } else if stale { Status::Warning } else { Status::Done },
+                    if estimate_busy { Status::Busy } else if stale { Status::Note } else { Status::Done },
                     "Estimate",
                     &text,
                     button,
                 );
+                if stale && !estimate_busy {
+                    tip("The video settings changed after the test encode, so the size and time are for the old settings. Re-estimate runs it again.");
+                }
             }
             _ if estimate_busy => add(Status::Busy, "Estimate", "test encode of 3 short clips…", None),
             _ => add(Status::Waiting, "Estimate", "after crop, interlace and noise", None),
@@ -791,12 +845,12 @@ impl Preview {
                     "Full Analysis",
                 ),
                 (Some(q), Some(r)) if q.encoder != r.video.encoder => (
-                    Status::Warning,
+                    Status::Note,
                     format!("searched for {} (CRF {}) — the encoder has changed", q.encoder.label(), q.crf),
                     "Full Analysis",
                 ),
                 (Some(q), Some(r)) if !FoundCrf::new(q.encoder, q.crf, q.target).applies(r.video.encoder, target) => (
-                    Status::Warning,
+                    Status::Note,
                     format!(
                         "searched for VMAF {} (CRF {}) — the target is now VMAF {} (Preferences), so CRF {} is used until the analysis runs again",
                         vmaf_label(q.target),
@@ -807,7 +861,7 @@ impl Preview {
                     "Run Again",
                 ),
                 (Some(q), _) if q.capped => (
-                    Status::Warning,
+                    Status::Note,
                     format!(
                         "CRF {} · VMAF {:.1} — VMAF {} would need more than {:.0}% of the source video size (the source is already compressed), so the best CRF below that is used · {} test encodes",
                         q.crf,
@@ -819,7 +873,7 @@ impl Preview {
                     "Run Again",
                 ),
                 (Some(q), _) if q.vmaf < q.target => (
-                    Status::Warning,
+                    Status::Note,
                     format!(
                         "VMAF {} not reached — the best tested CRF {} gives VMAF {:.1} · {} test encodes",
                         vmaf_label(q.target),
@@ -857,6 +911,9 @@ impl Preview {
                 button.add_css_class("suggested-action");
             }
             add(status, "Quality", &text, Some(button.upcast()));
+            if matches!(status, Status::Note) {
+                tip("The CRF from the earlier full analysis does not fit the current settings (or could not reach the target). The encode still works with the CRF shown; Run Again searches anew.");
+            }
         }
 
         if let Some(t) = fa.and_then(|f| f.tonemap.clone()) {
@@ -867,7 +924,7 @@ impl Preview {
             errors.extend(fa.errors.iter().cloned());
         }
         if !errors.is_empty() {
-            add(Status::Warning, "Errors", &errors.join(" · "), None);
+            add(Status::Error, "Errors", &errors.join(" · "), None);
         }
     }
 

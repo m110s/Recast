@@ -328,8 +328,8 @@ fn episode_row(item: &QueueItem, role: Option<(&str, &str)>) -> gtk::ListBoxRow 
     let row_box = gtk::Box::builder().spacing(6).margin_top(4).margin_bottom(4).margin_start(4).margin_end(4).build();
     row_box.append(&text);
 
-    let warn = gtk::Image::from_icon_name("dialog-warning-symbolic");
-    warn.add_css_class("warning");
+    let warn = gtk::Image::from_icon_name("dialog-information-symbolic");
+    warn.add_css_class("dim-label");
     warn.set_valign(gtk::Align::Center);
     item.bind_property("deviation", &warn, "tooltip-text").sync_create().build();
     item.bind_property("deviation", &warn, "visible")

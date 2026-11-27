@@ -251,7 +251,11 @@ impl Window {
         let picture = adw::PreferencesGroup::builder().title("Picture").build();
         picture.add(&self.combo_row(
             "Bit Depth",
-            "10-bit compresses better and avoids banding, also for 8-bit sources",
+            if rules::is_hdr(v) {
+                "10-bit compresses better and avoids banding · HDR in 8-bit will show banding"
+            } else {
+                "10-bit compresses better and avoids banding, also for 8-bit sources"
+            },
             &["10-bit", "8-bit"],
             if rules::DEFAULT_TEN_BIT { 0 } else { 1 },
             s.ten_bit.map(|t| if t { 0 } else { 1 }),
@@ -286,13 +290,14 @@ impl Window {
                 "SDR source"
             })
             .build();
+        align_info_row(&hdr);
         picture.add(&hdr);
         if v.hdr.dolby_vision.is_some() {
             let dv = adw::ActionRow::builder()
-                .title("⚠ Dolby Vision")
+                .title("Dolby Vision")
                 .subtitle("Not carried over — the output is HDR10 (base layer). Profile 5 sources will show wrong colors.")
                 .build();
-            dv.add_css_class("warning");
+            align_info_row(&dv);
             picture.add(&dv);
         }
         page.add(&picture);
@@ -323,6 +328,7 @@ impl Window {
             .build();
         row.set_use_markup(false);
         row.set_subtitle(&auto_text);
+        align_info_row(row.upcast_ref());
 
         // Margine za Custom: polazna vrednost je predlog analize.
         let start = match s.crop_choice {
@@ -338,6 +344,7 @@ impl Window {
                 r.set_subtitle("pixels removed");
                 r.set_value(value as f64);
                 r.set_visible(current == 2);
+                align_info_row(r.upcast_ref());
                 r
             })
             .collect();
@@ -398,15 +405,16 @@ impl Window {
             .description("The original file is never modified or deleted.")
             .build();
 
-        // Folder: predlog je AV1/ pored izvora.
+        // Folder: predlog iz Preferences › Output (podrazumevano folder izvora).
+        // Putanje su u jednom redu (elipsa u sredini), cela putanja u tooltip-u.
         let auto_dir = plan::output_dir(&input, &JobSettings::default());
-        let folder = adw::ActionRow::builder().title("Folder").subtitle_selectable(true).use_markup(false).build();
-        folder.set_subtitle(&plan::output_dir(&input, &s).to_string_lossy());
+        let folder = adw::ActionRow::builder().title("Folder").use_markup(false).build();
+        set_path_subtitle(&folder, &plan::output_dir(&input, &s).to_string_lossy());
         let choose = gtk::Button::builder().label("Choose…").valign(gtk::Align::Center).build();
         let reset = reset_button(&format!("Back to the suggestion: {}", auto_dir.display()));
-        reset.set_visible(s.output_dir.is_some());
-        folder.add_suffix(&reset);
+        show_reset(&reset, s.output_dir.is_some());
         folder.add_suffix(&choose);
+        folder.add_suffix(&reset);
         choose.connect_clicked(clone!(
             #[weak(rename_to = win)]
             self,
@@ -433,8 +441,8 @@ impl Window {
                         }
                         if let Ok(f) = dialog.select_folder_future(Some(&win)).await {
                             if let Some(p) = f.path() {
-                                folder.set_subtitle(&p.to_string_lossy());
-                                reset.set_visible(true);
+                                set_path_subtitle(&folder, &p.to_string_lossy());
+                                show_reset(&reset, true);
                                 win.edit_settings(|s| s.output_dir = Some(p));
                             }
                         }
@@ -450,15 +458,16 @@ impl Window {
             #[strong]
             auto_dir,
             move |b| {
-                folder.set_subtitle(&auto_dir.to_string_lossy());
-                b.set_visible(false);
+                set_path_subtitle(&folder, &auto_dir.to_string_lossy());
+                show_reset(b, false);
                 win.edit_settings(|s| s.output_dir = None);
             }
         ));
         location.add(&folder);
 
-        // Ime fajla (bez .mkv).
-        let auto_name = plan::output_name(&input, &JobSettings::default());
+        // Ime fajla (bez .mkv): predlog je šablon iz Preferences („Film_(1)“).
+        let auto_name =
+            plan::output_name(&input, &JobSettings { output_dir: s.output_dir.clone(), ..JobSettings::default() });
         location.add(&self.entry_row(
             "File Name",
             &auto_name,
@@ -467,8 +476,7 @@ impl Window {
             |s, v| s.file_name = v,
         ));
 
-        let preview = adw::ActionRow::builder().title("Output File").subtitle_selectable(true).use_markup(false).build();
-        preview.add_css_class("property");
+        let preview = adw::ActionRow::builder().title("Output File").use_markup(false).build();
         location.add(&preview);
         self.imp().output_preview.replace(Some(preview));
         self.update_output_preview();
@@ -530,7 +538,7 @@ impl Window {
         let Some(group) = self.work() else { return };
         let Some(t) = group.template() else { return };
         let path: PathBuf = plan::output_path(&t.path_buf(), &group.settings());
-        row.set_subtitle(&path.to_string_lossy());
+        set_path_subtitle(&row, &path.to_string_lossy());
     }
 
     // ------------------------------------------------------------ gradivni redovi
@@ -550,10 +558,11 @@ impl Window {
         row.set_value(current.unwrap_or(auto));
         let reset = reset_button(&format!("Back to the suggestion ({auto})"));
         row.add_suffix(&reset);
+        fixed_suffix(&reset);
         let hint = hint.to_owned();
         let update = move |row: &adw::SpinRow, reset: &gtk::Button| {
             let changed = row.value() != auto;
-            reset.set_visible(changed);
+            show_reset(reset, changed);
             set_auto_subtitle(row.upcast_ref(), changed, &format!("{auto}"), &hint);
         };
         update(&row, &reset);
@@ -599,10 +608,11 @@ impl Window {
         row.set_selected(current.unwrap_or(auto));
         let reset = reset_button(&format!("Back to the suggestion ({})", items[auto as usize]));
         row.add_suffix(&reset);
+        fixed_suffix(&reset);
         let (hint, auto_label) = (hint.to_owned(), items[auto as usize].to_owned());
         let update = move |row: &adw::ComboRow, reset: &gtk::Button| {
             let changed = row.selected() != auto;
-            reset.set_visible(changed);
+            show_reset(reset, changed);
             set_auto_subtitle(row.upcast_ref(), changed, &auto_label, &hint);
         };
         update(&row, &reset);
@@ -647,7 +657,7 @@ impl Window {
         } else {
             format!("Back to the suggestion: {auto}")
         });
-        reset.set_visible(current.as_deref().is_some_and(|c| c != auto));
+        show_reset(&reset, current.as_deref().is_some_and(|c| c != auto));
         row.add_suffix(&reset);
         let auto = auto.to_owned();
         row.connect_changed(clone!(
@@ -660,7 +670,7 @@ impl Window {
             move |row| {
                 let text = row.text().to_string();
                 let changed = text != auto;
-                reset.set_visible(changed);
+                show_reset(&reset, changed);
                 let apply = apply.clone();
                 win.edit_settings(move |s| apply(s, changed.then_some(text)));
             }
@@ -684,6 +694,64 @@ pub(super) fn reset_button(tooltip: &str) -> gtk::Button {
         .valign(gtk::Align::Center)
         .css_classes(["flat"])
         .build()
+}
+
+/// Širina dela reda desno od opisa (vrednost + mesto za ↶). Opisi svih redova kartice
+/// Video se završavaju na istoj tački, a ↶ ima rezervisano mesto — kad se pojavi, ništa
+/// se ne pomera (korisnik 2026-11-27).
+const SUFFIX_WIDTH: i32 = 190;
+
+/// ↶ vidljivo / nevidljivo bez promene rasporeda (mesto ostaje rezervisano).
+pub(super) fn show_reset(reset: &gtk::Button, show: bool) {
+    reset.set_opacity(if show { 1.0 } else { 0.0 });
+    reset.set_can_target(show);
+    reset.set_focusable(show);
+}
+
+/// Deo reda sa vrednošću (`suffixes` u AdwActionRow — tu su i unutrašnji widgeti
+/// AdwSpinRow / AdwComboRow) dobija stalnu širinu; vrednost je poravnata desno, uz ↶.
+/// `reset` mora već biti dodat u red (`add_suffix`).
+pub(super) fn fixed_suffix(reset: &gtk::Button) {
+    let Some(suffixes) = reset.parent() else { return };
+    // Eksplicitno: hexpand dece (SpinButton) se ne prenosi na deo sa vrednošću.
+    suffixes.set_hexpand(false);
+    suffixes.set_width_request(SUFFIX_WIDTH);
+    if let Some(value) = suffixes.first_child().filter(|c| c != reset.upcast_ref::<gtk::Widget>()) {
+        value.set_hexpand(true);
+        value.set_halign(gtk::Align::End);
+    }
+}
+
+/// Red bez vrednosti (opis) u kartici Video: isto mesto desno kao redovi sa vrednošću.
+fn align_info_row(row: &adw::ActionRow) {
+    let placeholder = reset_button("");
+    show_reset(&placeholder, false);
+    row.add_suffix(&placeholder);
+    fixed_suffix(&placeholder);
+}
+
+/// Putanja u jednom redu (elipsa u sredini), cela u tooltip-u.
+fn set_path_subtitle(row: &adw::ActionRow, path: &str) {
+    row.set_subtitle_lines(1);
+    row.set_subtitle(path);
+    row.set_tooltip_text(Some(path));
+    // AdwActionRow skraća na kraju; za putanju je bolja sredina (vidi se i ime).
+    fn find_subtitle(w: &gtk::Widget) -> Option<gtk::Label> {
+        let mut child = w.first_child();
+        while let Some(c) = child {
+            if let Some(l) = c.downcast_ref::<gtk::Label>().filter(|l| l.has_css_class("subtitle")) {
+                return Some(l.clone());
+            }
+            if let Some(l) = find_subtitle(&c) {
+                return Some(l);
+            }
+            child = c.next_sibling();
+        }
+        None
+    }
+    if let Some(l) = find_subtitle(row.upcast_ref()) {
+        l.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+    }
 }
 
 /// „Auto · hint“ (prigušeno) ili „Changed · suggested: X · hint“ (istaknuto).

@@ -51,6 +51,9 @@ pub struct EncodePlan {
     pub video: String,
     /// „Opus 384k + Copy TrueHD Atmos“.
     pub audio: String,
+    /// Napomene (DV → HDR10, Atmos, HDR u 8-bit). U UI-ju se ne ponavljaju posle enkoda
+    /// (vide se u Analysis / Tracks dok se posao podešava) — ostaju za testove i dijagnozu.
+    #[allow(dead_code)]
     pub warnings: Vec<String>,
 }
 
@@ -320,31 +323,63 @@ fn audio_summary(audio: &[ResolvedAudio]) -> String {
 
 // ---------------------------------------------------------------- izlaz
 
-/// Podrazumevano `AV1/` (ili `HEVC/`) pored izvora.
+/// Folder izlaza: posao (Output kartica) → Preferences › Output (Custom folder) →
+/// folder izvora (podrazumevano, kao mkv-processor).
 pub fn output_dir(input: &Path, s: &JobSettings) -> PathBuf {
-    let codec = s.encoder.unwrap_or_else(rules::default_encoder).output_dir();
-    s.output_dir.clone().unwrap_or_else(|| input.parent().unwrap_or(Path::new(".")).join(codec))
-}
-
-/// Ime izlaza bez `.mkv` (podrazumevano kao izvor).
-pub fn output_name(input: &Path, s: &JobSettings) -> String {
-    s.file_name
+    s.output_dir
         .clone()
-        .filter(|n| !n.trim().is_empty())
-        .unwrap_or_else(|| input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "output".into()))
+        .or_else(|| crate::settings::get().custom_output_folder())
+        .unwrap_or_else(|| input.parent().unwrap_or(Path::new(".")).to_path_buf())
 }
 
-/// `dir/ime.mkv`; ako već postoji: `ime (2).mkv`, `ime (3).mkv`… (izvor se nikad ne prepisuje).
+/// Ime po šablonu za redni broj `n` (mkv-processor `render_name`): `{name}` = ime,
+/// `{n}` = broj; šablon bez `{n}` → `ime`, pa `ime_(2)`…
+pub fn render_name(pattern: &str, name: &str, n: u32) -> String {
+    let base = pattern.replace("{name}", name);
+    if base.contains("{n}") {
+        base.replace("{n}", &n.to_string())
+    } else if n == 1 {
+        base
+    } else {
+        format!("{base}_({n})")
+    }
+}
+
+/// Ime izvora bez ekstenzije i bez postojećeg `_(N)` sufiksa („Film_(2)“ → „Film“).
+fn clean_stem(input: &Path) -> String {
+    let stem = input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "output".into());
+    strip_number_suffix(&stem).unwrap_or(&stem).to_string()
+}
+
+/// „Film_(12)“ → „Film“; bez sufiksa → `None`.
+pub fn strip_number_suffix(stem: &str) -> Option<&str> {
+    let rest = stem.strip_suffix(')')?;
+    let open = rest.rfind("_(")?;
+    let digits = &rest[open + 2..];
+    (open > 0 && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then(|| &rest[..open])
+}
+
+/// Ime izlaza bez `.mkv`: ručno ime posla ili šablon iz Preferences sa prvim slobodnim
+/// brojem u folderu izlaza.
+pub fn output_name(input: &Path, s: &JobSettings) -> String {
+    output_path(input, s).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// Puna putanja izlaza. Ručno ime: `ime.mkv`, pa `ime_(2).mkv`…; šablon: prvi slobodan
+/// `{n}` ≥ 1. Izvor se nikad ne prepisuje (postoji na disku, pa nije slobodan).
 pub fn output_path(input: &Path, s: &JobSettings) -> PathBuf {
     let dir = output_dir(input, s);
-    let stem = output_name(input, s);
-    let mut path = dir.join(format!("{stem}.mkv"));
-    let mut n = 2;
-    while path.exists() || path == input {
-        path = dir.join(format!("{stem} ({n}).mkv"));
-        n += 1;
+    let (pattern, name) = match s.file_name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        Some(manual) => ("{name}".to_string(), manual.to_string()),
+        None => (crate::settings::get().output_name_pattern, clean_stem(input)),
+    };
+    for n in 1..10_000u32 {
+        let path = dir.join(format!("{}.mkv", render_name(&pattern, &name, n)));
+        if !path.exists() && path != input {
+            return path;
+        }
     }
-    path
+    dir.join(format!("{name}_({}).mkv", std::process::id()))
 }
 
 // ---------------------------------------------------------------- komanda
@@ -735,7 +770,7 @@ mod tests {
         assert!(params.contains("max-cll=1000,400"));
         assert!(!p.args.iter().any(|x| x == "-svtav1-params" || x == "-dolbyvision"));
         assert!(!params.contains("variance"));
-        assert_eq!(output_dir(Path::new("/v/Film.mkv"), &s), PathBuf::from("/v/HEVC"));
+        assert_eq!(output_dir(Path::new("/v/Film.mkv"), &s), PathBuf::from("/v"));
     }
 
     #[test]
@@ -793,13 +828,27 @@ mod tests {
     fn output_paths() {
         let mut s = JobSettings::default();
         let input = Path::new("/nonexistent/v/Film.mkv");
-        assert_eq!(output_path(input, &s), PathBuf::from("/nonexistent/v/AV1/Film.mkv"));
+        // Podrazumevano (Preferences › Output): folder izvora, šablon {name}_({n}).
+        assert_eq!(output_path(input, &s), PathBuf::from("/nonexistent/v/Film_(1).mkv"));
+        assert_eq!(output_path(Path::new("/nonexistent/v/Film_(3).mkv"), &s), PathBuf::from("/nonexistent/v/Film_(1).mkv"));
         s.output_dir = Some("/nonexistent/out".into());
         s.file_name = Some("Antz (1998)".into());
         assert_eq!(output_path(input, &s), PathBuf::from("/nonexistent/out/Antz (1998).mkv"));
         // Isti folder i ime kao izvor → nikad preko izvora.
         s.output_dir = Some("/nonexistent/v".into());
         s.file_name = Some("Film".into());
-        assert_eq!(output_path(input, &s), PathBuf::from("/nonexistent/v/Film (2).mkv"));
+        assert_eq!(output_path(input, &s), PathBuf::from("/nonexistent/v/Film_(2).mkv"));
+    }
+
+    #[test]
+    fn name_rendering() {
+        assert_eq!(render_name("{name}_({n})", "Movie", 3), "Movie_(3)");
+        assert_eq!(render_name("{name} [{n}] remux", "Movie", 1), "Movie [1] remux");
+        assert_eq!(render_name("{name}.av1", "Movie", 1), "Movie.av1");
+        assert_eq!(render_name("{name}.av1", "Movie", 2), "Movie.av1_(2)");
+        assert_eq!(strip_number_suffix("Film_(12)"), Some("Film"));
+        assert_eq!(strip_number_suffix("Film (12)"), None);
+        assert_eq!(strip_number_suffix("_(1)"), None);
+        assert_eq!(strip_number_suffix("Film_()"), None);
     }
 }

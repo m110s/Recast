@@ -244,7 +244,7 @@ impl Window {
         row.set_title(&e.name());
         row.set_subtitle(&if exists { e.subtitle() } else { format!("Not found · {}", e.subtitle()) });
         let icon = gtk::Image::from_icon_name(match (exists, e.folder) {
-            (false, _) => "dialog-warning-symbolic",
+            (false, _) => "action-unavailable-symbolic",
             (true, true) => "folder-symbolic",
             (true, false) => "video-x-generic-symbolic",
         });
@@ -279,7 +279,7 @@ impl Window {
             sub.push(recent::short_size(item.size));
         }
         row.set_subtitle(&sub.join(" · "));
-        let icon = gtk::Image::from_icon_name(if exists { "video-x-generic-symbolic" } else { "dialog-warning-symbolic" });
+        let icon = gtk::Image::from_icon_name(if exists { "video-x-generic-symbolic" } else { "action-unavailable-symbolic" });
         icon.add_css_class(if exists { "accent" } else { "dim-label" });
         row.add_prefix(&icon);
         if !exists {

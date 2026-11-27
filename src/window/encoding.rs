@@ -3,8 +3,16 @@
 //! i cropdetect. Izlaz se piše u `.part` i preimenuje posle uspeha; Stop i greška
 //! brišu `.part`. Dok radi: suspend je blokiran, Queue tab traži pažnju; na kraju
 //! notifikacija.
+//!
+//! **Pauza** (`win.pause-queue`, Pause / Resume u Queue tabu, u traci posla i na desni
+//! klik): ffmpeg dobija `SIGSTOP` / `SIGCONT`; dok stoji, suspend je dozvoljen. Brzina
+//! i ETA se računaju iz poslednjih 30 s rada (ffmpeg-ove `speed` / `fps` su prosek od
+//! početka, pa bi posle pauze lagali).
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
 
 use adw::{prelude::*, subclass::prelude::*};
 use gtk::{gio, glib, glib::clone};
@@ -34,10 +42,7 @@ impl Window {
             return;
         }
         imp.stop_requested.set(false);
-        if let Some(app) = self.application() {
-            let cookie = app.inhibit(Some(self), gtk::ApplicationInhibitFlags::SUSPEND, Some("Encoding video"));
-            imp.inhibit_cookie.set(cookie);
-        }
+        self.inhibit_suspend(true);
         self.update_queue_controls();
         glib::spawn_future_local(clone!(
             #[weak(rename_to = win)]
@@ -64,13 +69,64 @@ impl Window {
         ));
     }
 
+    /// Suspend blokiran dok red radi (i nije pauziran).
+    fn inhibit_suspend(&self, on: bool) {
+        let imp = self.imp();
+        let Some(app) = self.application() else { return };
+        if on && imp.inhibit_cookie.get() == 0 {
+            let cookie = app.inhibit(Some(self), gtk::ApplicationInhibitFlags::SUSPEND, Some("Encoding video"));
+            imp.inhibit_cookie.set(cookie);
+        } else if !on {
+            let cookie = imp.inhibit_cookie.replace(0);
+            if cookie != 0 {
+                app.uninhibit(cookie);
+            }
+        }
+    }
+
+    /// Enkod je pauziran (ffmpeg stoji).
+    pub(super) fn is_encode_paused(&self) -> bool {
+        self.imp().running.borrow().as_ref().is_some_and(|r| r.is_paused())
+    }
+
+    /// `win.pause-queue`: Pause ↔ Resume za posao koji se enkodira.
+    pub(super) fn toggle_pause(&self) {
+        let imp = self.imp();
+        let Some(r) = imp.running.borrow().clone() else { return };
+        let item = self.queued_items().into_iter().find(|i| i.encode_state() == EncodeState::Encoding);
+        if r.is_paused() {
+            if !r.resume() {
+                self.toast("Could not resume ffmpeg");
+                return;
+            }
+            if let Some(t) = imp.paused_at.take() {
+                imp.paused_total.set(imp.paused_total.get() + t.elapsed());
+            }
+            imp.resume_gen.set(imp.resume_gen.get() + 1);
+            self.inhibit_suspend(true);
+            if let Some(i) = &item {
+                i.set_encode_text(format!("Resuming · {:.1}%", i.progress() * 100.0));
+            }
+        } else {
+            if !r.pause() {
+                self.toast("Could not pause ffmpeg");
+                return;
+            }
+            imp.paused_at.set(Some(Instant::now()));
+            self.inhibit_suspend(false);
+            if let Some(i) = &item {
+                i.set_encode_text(format!("Paused · {:.1}% done", i.progress() * 100.0));
+            }
+        }
+        self.update_queue_controls();
+        self.refresh_queue_rows();
+        self.update_job_bar();
+    }
+
     fn finish_queue(&self, done: u32, failed: u32) {
         let imp = self.imp();
         imp.encoding.set(false);
-        let cookie = imp.inhibit_cookie.replace(0);
-        if let (Some(app), true) = (self.application(), cookie != 0) {
-            app.uninhibit(cookie);
-        }
+        self.inhibit_suspend(false);
         self.update_queue_controls();
         if done + failed == 0 {
             return;
@@ -119,10 +175,30 @@ impl Window {
         }
     }
 
-    /// Start Queue ↔ Stop, badge / pažnja na Queue tabu.
+    /// Start Queue ↔ Stop, Clear All ↔ Pause / Resume, badge / pažnja na Queue tabu.
     pub(super) fn update_queue_controls(&self) {
         let imp = self.imp();
         let running = self.is_encoding();
+        let ffmpeg = imp.running.borrow().is_some();
+        let paused = self.is_encode_paused();
+        // Dok red radi Clear All ionako ne sme — na tom mestu je Pause / Resume.
+        let clear = &imp.queue_clear;
+        if running {
+            clear.set_label(if paused { "Resume" } else { "Pause" });
+            clear.set_action_name(Some("win.pause-queue"));
+            clear.set_tooltip_text(Some(if paused {
+                "Continue encoding from where it stopped"
+            } else {
+                "Pause encoding — ffmpeg waits in memory, nothing is lost; the computer may sleep meanwhile"
+            }));
+            clear.remove_css_class("destructive-action");
+        } else {
+            clear.set_label("Clear All");
+            clear.set_action_name(Some("win.clear-queue"));
+            clear.set_tooltip_text(Some("Remove every job from the queue (Ctrl+Shift+Delete)"));
+            clear.add_css_class("destructive-action");
+        }
+        self.action_set_enabled("win.pause-queue", running && ffmpeg);
         let button = &imp.queue_start;
         if running {
             button.set_label("Stop");
@@ -137,7 +213,7 @@ impl Window {
             button.remove_css_class("destructive-action");
             button.add_css_class("suggested-action");
         }
-        imp.queue_page.set_needs_attention(running);
+        imp.queue_page.set_needs_attention(running && !paused);
         let waiting = self
             .queued_items()
             .iter()
@@ -150,6 +226,8 @@ impl Window {
     async fn encode_item(&self, item: &QueueItem) -> Outcome {
         let imp = self.imp();
         let started = Instant::now();
+        imp.paused_at.set(None);
+        imp.paused_total.set(Duration::ZERO);
         item.set_encode_text("Waiting for ffprobe…");
         self.ensure_probing();
         while matches!(item.state(), ItemState::Pending | ItemState::Probing) {
@@ -209,24 +287,46 @@ impl Window {
         item.set_encode_state(EncodeState::Encoding);
         item.set_progress(0.0);
         item.set_encode_text(format!("Starting · {} · {}", p.video, p.audio));
-        self.update_queue_controls();
 
         let (running, rx) = run::start(p.args.clone(), p.duration);
         imp.running.replace(Some(running));
+        self.update_queue_controls();
+        self.refresh_queue_rows();
         let mut result = Err("ffmpeg stopped unexpectedly".to_string());
+        // Brzina iz poslednjih 30 s rada; posle nastavka (Resume) iznova.
+        let mut window: VecDeque<(Instant, f64, u64)> = VecDeque::new();
+        let mut generation = imp.resume_gen.get();
         while let Ok(ev) = rx.recv().await {
             match ev {
                 run::Event::Progress(pr) => {
+                    if self.is_encode_paused() {
+                        continue;
+                    }
+                    if imp.resume_gen.get() != generation {
+                        generation = imp.resume_gen.get();
+                        window.clear();
+                    }
+                    let now = Instant::now();
+                    window.push_back((now, pr.out_time, pr.frame));
+                    while window.len() > 2 && window.front().is_some_and(|f| now - f.0 > Duration::from_secs(30)) {
+                        window.pop_front();
+                    }
+                    let (speed, fps) = match (window.front(), window.back()) {
+                        (Some(a), Some(b)) if (b.0 - a.0).as_secs_f64() >= 5.0 => {
+                            let dt = (b.0 - a.0).as_secs_f64();
+                            ((b.1 - a.1) / dt, (b.2.saturating_sub(a.2)) as f64 / dt)
+                        }
+                        // Na početku (i odmah posle nastavka) — ffmpeg-ove vrednosti.
+                        _ => (pr.speed, pr.fps),
+                    };
                     item.set_progress(pr.fraction);
                     let mut parts = vec![format!("{:.1}%", pr.fraction * 100.0)];
-                    if pr.fps > 0.0 {
-                        parts.push(format!("{:.1} fps", pr.fps));
+                    if fps > 0.0 {
+                        parts.push(format!("{fps:.1} fps"));
                     }
-                    if pr.speed > 0.0 {
-                        parts.push(format!("{:.2}×", pr.speed));
-                    }
-                    if let Some(eta) = pr.eta(p.duration) {
-                        parts.push(format!("{} left", format_duration(eta)));
+                    if speed > 0.0 {
+                        parts.push(format!("{speed:.2}×"));
+                        parts.push(format!("{} left", format_duration((p.duration - pr.out_time).max(0.0) / speed)));
                     }
                     if pr.size > 0 {
                         parts.push(format_size(pr.size));
@@ -240,6 +340,11 @@ impl Window {
             }
         }
         imp.running.replace(None);
+        if let Some(t) = imp.paused_at.take() {
+            imp.paused_total.set(imp.paused_total.get() + t.elapsed());
+        }
+        self.inhibit_suspend(self.is_encoding());
+        self.refresh_queue_rows();
 
         match result {
             Ok(()) => {
@@ -257,11 +362,11 @@ impl Window {
                 item.set_encode_text(format!(
                     "Done · {}{saved} in {}",
                     format_size(size),
-                    format_duration(started.elapsed().as_secs_f64())
+                    // Vreme rada, bez pauza.
+                    format_duration(started.elapsed().saturating_sub(imp.paused_total.get()).as_secs_f64())
                 ));
-                if !p.warnings.is_empty() {
-                    item.set_encode_text(format!("{} · ⚠ {}", item.encode_text(), p.warnings.join(" · ")));
-                }
+                // Napomene (DV → HDR10, Atmos) se ne ponavljaju ovde — videle su se
+                // u kartici Analysis / Tracks dok se posao podešavao.
                 self.update_queue_header();
                 Outcome::Done
             }

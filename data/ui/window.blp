@@ -467,6 +467,8 @@ template $RecastWindow: Adw.ApplicationWindow {
                     title: _("Overview");
                     icon-name: "image-x-generic-symbolic";
 
+                    // Skrol tek kad prozor nije dovoljno visok (kadar se tada ne
+                    // smanjuje ispod minimuma, a traka posla ostaje cela).
                     child: $RecastPreview preview {};
                   }
 
@@ -499,13 +501,16 @@ template $RecastWindow: Adw.ApplicationWindow {
 
                 Separator {}
 
+                // Traka posla (0.15.0): red 1 = podešavanja posla (+ procena veličine),
+                // prati svaku izmenu u karticama; red 2 = stanje (analiza / enkod).
+                // Napomene o izvoru (DV, promenljiv AR) su samo u kartici Analysis.
                 Box {
                   orientation: vertical;
                   spacing: 8;
-                  margin-top: 8;
-                  margin-bottom: 10;
-                  margin-start: 12;
-                  margin-end: 12;
+                  margin-top: 12;
+                  margin-bottom: 12;
+                  margin-start: 24;
+                  margin-end: 24;
 
                   Label job_status {
                     wrap: true;
@@ -513,9 +518,31 @@ template $RecastWindow: Adw.ApplicationWindow {
                     justify: center;
 
                     styles [
-                      "dim-label",
-                      "caption",
+                      "job-summary",
                     ]
+                  }
+
+                  Box job_state {
+                    halign: center;
+                    spacing: 8;
+                    visible: false;
+
+                    Adw.Spinner job_spinner {}
+
+                    Label job_state_label {
+                      ellipsize: end;
+
+                      styles [
+                        "dim-label",
+                      ]
+                    }
+                  }
+
+                  ProgressBar job_progress {
+                    visible: false;
+                    hexpand: true;
+                    margin-start: 48;
+                    margin-end: 48;
                   }
 
                   Box {

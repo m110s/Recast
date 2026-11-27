@@ -67,13 +67,15 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
+    let paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    let stem = |p: &Path| p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let video_stems: Vec<String> = paths.iter().filter(|p| p.is_file() && is_video(p)).map(|p| stem(p)).collect();
+    for path in paths {
         let hidden = path
             .file_name()
             .and_then(|n| n.to_str())
             .is_some_and(|n| n.starts_with('.'));
-        // Izlaz Recast-a (`AV1/`, `HEVC/` pored originala) se ne dodaje ponovo kao izvor.
+        // Stari izlaz Recast-a (`AV1/`, `HEVC/` pored originala) se ne dodaje kao izvor.
         let output = path.is_dir()
             && path.file_name().is_some_and(|n| crate::encode::plan::is_output_dir_name(&n.to_string_lossy()));
         if hidden || output {
@@ -82,6 +84,11 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         if path.is_dir() {
             walk(&path, depth + 1, out);
         } else if is_video(&path) {
+            // Izlaz pored originala („Film_(1).mkv“ uz „Film.mkv“) nije nov izvor.
+            let s = stem(&path);
+            if crate::encode::plan::strip_number_suffix(&s).is_some_and(|base| video_stems.iter().any(|v| v == base)) {
+                continue;
+            }
             out.push(path);
         }
     }

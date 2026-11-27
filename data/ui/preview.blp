@@ -7,18 +7,22 @@ using Adw 1;
 //   klik na sličicu vraća taj kadar;
 //   red alata (crop ovog kadra, Crop Overlay / 1:1 / Open in Player);
 //   kartica Analysis (zaglavlje u kartici, kao u sidebaru).
+// Vrh na 24 px ispod zaglavlja, kao ostale kartice (AdwPreferencesPage, Tracks).
+// Kadar NIJE vexpand: dobija prirodnu visinu (širina / razmera), sve je uz vrh, a višak
+// visine ostaje na dnu — sa vexpand je bio centriran u višku i „spuštao“ se. Na niskom
+// prozoru se i dalje smanjuje (Box mu daje manje od prirodne visine).
 template $RecastPreview: Box {
   orientation: vertical;
   spacing: 12;
-  margin-top: 16;
+  margin-top: 24;
   margin-bottom: 16;
-  margin-start: 16;
-  margin-end: 16;
+  margin-start: 24;
+  margin-end: 24;
 
   AspectFrame aspect {
-    vexpand: true;
     obey-child: false;
     ratio: 1.778;
+    yalign: 0;
 
     child: Frame frame_card {
       overflow: hidden;
@@ -267,13 +271,25 @@ template $RecastPreview: Box {
 
       Separator {}
 
-      Grid info_grid {
-        column-spacing: 12;
-        row-spacing: 8;
-        margin-top: 10;
-        margin-bottom: 12;
-        margin-start: 12;
-        margin-end: 12;
+      // Sadržaj kartice skroluje kad prozor nije dovoljno visok (traka posla ostaje
+      // cela). Skrol NE sme oko celog Overview-a: kadar prati razmeru (AspectFrame) pa
+      // skrol + visina-za-širinu daju beskonačnu petlju rasporeda (100% jednog jezgra).
+      ScrolledWindow {
+        hscrollbar-policy: never;
+        // Bez vidljive trake: traka koja se pojavljuje menja širinu, tekst se prelama
+        // drugačije, visina se menja i traka nestaje — petlja rasporeda.
+        vscrollbar-policy: external;
+        propagate-natural-height: true;
+        min-content-height: 96;
+
+        child: Grid info_grid {
+          column-spacing: 12;
+          row-spacing: 8;
+          margin-top: 10;
+          margin-bottom: 12;
+          margin-start: 12;
+          margin-end: 12;
+        };
       }
     };
   }
