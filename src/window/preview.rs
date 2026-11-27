@@ -73,6 +73,8 @@ mod imp {
         pub selected: Cell<usize>,
         pub shown_thumbs: Cell<usize>,
         pub thumb_buttons: RefCell<Vec<gtk::ToggleButton>>,
+        /// Sličice (učitane): zamena za pun kadar dok se on učitava.
+        pub thumb_textures: RefCell<Vec<Option<gdk::Texture>>>,
         /// Miš je iznad kadra (strelice vidljive).
         pub hover: Cell<bool>,
         /// Umesto kadra je prikazana mreža sličica.
@@ -150,6 +152,11 @@ impl Preview {
             #[weak(rename_to = this)]
             self,
             move |_| this.show_grid(true)
+        ));
+        imp.stack.connect_transition_running_notify(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |_| this.update_position_button()
         ));
         self.set_zoom(false);
         self.setup_frame_navigation();
@@ -274,6 +281,16 @@ impl Preview {
         self.refresh();
     }
 
+    /// „▦ 3 / 12“ samo nad kadrom, i tek kad mreža završi klizanje (ne preko nje).
+    fn update_position_button(&self) {
+        let imp = self.imp();
+        imp.position_button.set_visible(
+            !imp.grid_mode.get()
+                && !imp.stack.is_transition_running()
+                && imp.stack.visible_child_name().as_deref() == Some("frame"),
+        );
+    }
+
     /// Strelice: vidljive dok je miš iznad kadra, bez one koja vodi preko kraja.
     fn update_nav(&self) {
         let imp = self.imp();
@@ -324,6 +341,7 @@ impl Preview {
             }
             imp.grid_mode.set(false);
             imp.thumb_buttons.borrow_mut().clear();
+            imp.thumb_textures.borrow_mut().clear();
         }
         self.refresh();
     }
@@ -371,7 +389,7 @@ impl Preview {
                 self.fill_info(None);
             }
         }
-        imp.position_button.set_visible(!imp.grid_mode.get() && imp.stack.visible_child_name().as_deref() == Some("frame"));
+        self.update_position_button();
         self.update_nav();
     }
 
@@ -389,7 +407,10 @@ impl Preview {
         const COLUMNS: usize = 4;
         let imp = self.imp();
         for s in fa.samples.iter().skip(imp.shown_thumbs.get()) {
-            let pic = gtk::Picture::for_filename(&s.thumb);
+            let texture = gdk::Texture::from_filename(&s.thumb).ok();
+            let pic = gtk::Picture::new();
+            pic.set_paintable(texture.as_ref());
+            imp.thumb_textures.borrow_mut().push(texture);
             pic.set_can_shrink(true);
             pic.set_content_fit(gtk::ContentFit::Contain);
             pic.set_vexpand(true);
@@ -439,6 +460,15 @@ impl Preview {
             return;
         }
         imp.loaded.replace(Some(s.full.clone()));
+        // Odmah sličica ovog kadra (mala, već učitana), pa pun kadar kad se učita — bez
+        // treptaja prethodnog kadra (npr. dok mreža klizi nazad). U 1:1 sličica bi bila
+        // sitna, pa tamo ostaje prethodni kadar do učitavanja.
+        if !imp.zoom_toggle.is_active() {
+            if let Some(Some(thumb)) = imp.thumb_textures.borrow().get(idx) {
+                imp.picture.set_paintable(Some(thumb));
+                imp.crop_area.queue_draw();
+            }
+        }
         let path = s.full.clone();
         glib::spawn_future_local(clone!(
             #[weak(rename_to = this)]

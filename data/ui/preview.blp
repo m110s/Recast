@@ -94,6 +94,11 @@ template $RecastPreview: Box {
             name: "grid";
 
             child: Grid thumbs_grid {
+              // Neprovidno: kadar ispod ne sme da proviruje kroz razmake dok mreža klizi.
+              styles [
+                "frame-grid",
+              ]
+
               row-homogeneous: true;
               column-homogeneous: true;
               row-spacing: 4;

@@ -253,6 +253,12 @@ button.frame-position {
   min-height: 28px;
 }
 
+/* Mreža sličica: neprovidna crna (inače se tokom klizanja kroz razmake vidi kadar
+ * ispod, koji na kraju naglo nestane — treptaj). */
+grid.frame-grid {
+  background-color: black;
+}
+
 /* Mreža sličica u kartici kadra (crna pozadina): svetao tekst, izabran kadar sa
  * accent okvirom, hover blago istaknut. */
 button.frame-thumb {
