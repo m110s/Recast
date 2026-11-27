@@ -1,85 +1,182 @@
 using Gtk 4.0;
 using Adw 1;
 
+// Kartica Overview (src/window/preview.rs):
+//   kadar u kartici koja prati razmeru videa (AspectFrame) — strelice ‹ › u kadru,
+//   dole „3 / 12 · 0:42 ▾“ otvara sličice svih kadrova;
+//   red alata (crop ovog kadra, Crop Overlay / 1:1 / Open in Player);
+//   kartica Analysis (zaglavlje u kartici, kao u sidebaru).
 template $RecastPreview: Box {
   orientation: vertical;
+  spacing: 12;
+  margin-top: 16;
+  margin-bottom: 16;
+  margin-start: 16;
+  margin-end: 16;
 
-  Stack stack {
+  AspectFrame aspect {
     vexpand: true;
-    transition-type: crossfade;
+    obey-child: false;
+    ratio: 1.778;
 
-    StackPage {
-      name: "loading";
+    child: Frame frame_card {
+      overflow: hidden;
 
-      child: Box {
-        orientation: vertical;
-        spacing: 12;
-        valign: center;
-        halign: center;
+      styles [
+        "card",
+        "frame-card",
+      ]
 
-        Spinner {
-          spinning: true;
-          width-request: 32;
-          height-request: 32;
+      child: Overlay frame_overlay {
+        child: Stack stack {
+          transition-type: crossfade;
+
+          StackPage {
+            name: "loading";
+
+            child: Box {
+              orientation: vertical;
+              spacing: 12;
+              valign: center;
+              halign: center;
+
+              Adw.Spinner {
+                width-request: 32;
+                height-request: 32;
+              }
+
+              Label loading_label {
+                label: _("Extracting frames…");
+
+                styles [
+                  "dim-label",
+                ]
+              }
+            };
+          }
+
+          StackPage {
+            name: "message";
+
+            child: Adw.StatusPage message_page {
+              icon-name: "image-missing-symbolic";
+
+              styles [
+                "compact",
+              ]
+            };
+          }
+
+          StackPage {
+            name: "frame";
+
+            child: ScrolledWindow scroller {
+              hscrollbar-policy: never;
+              vscrollbar-policy: never;
+
+              child: Overlay {
+                child: Picture picture {
+                  can-shrink: true;
+                  content-fit: contain;
+                };
+
+                [overlay]
+                DrawingArea crop_area {
+                  can-target: false;
+                }
+              };
+            };
+          }
+        };
+
+        [overlay]
+        Revealer prev_revealer {
+          halign: start;
+          valign: center;
+          margin-start: 12;
+          transition-type: crossfade;
+
+          child: Button prev_button {
+            icon-name: "go-previous-symbolic";
+            tooltip-text: _("Previous Frame (←)");
+
+            styles [
+              "osd",
+              "frame-nav",
+            ]
+          };
         }
 
-        Label loading_label {
-          label: _("Extracting frames…");
+        [overlay]
+        Revealer next_revealer {
+          halign: end;
+          valign: center;
+          margin-end: 12;
+          transition-type: crossfade;
+
+          child: Button next_button {
+            icon-name: "go-next-symbolic";
+            tooltip-text: _("Next Frame (→)");
+
+            styles [
+              "osd",
+              "frame-nav",
+            ]
+          };
+        }
+
+        [overlay]
+        MenuButton position_button {
+          halign: center;
+          valign: end;
+          margin-bottom: 12;
+          always-show-arrow: true;
+          direction: up;
+          visible: false;
+          tooltip-text: _("All Frames");
+
+          popover: Popover thumbs_popover {
+            child: ScrolledWindow {
+              hscrollbar-policy: never;
+              propagate-natural-height: true;
+              max-content-height: 520;
+
+              child: FlowBox thumbs_box {
+                selection-mode: none;
+                homogeneous: true;
+                min-children-per-line: 4;
+                max-children-per-line: 4;
+                column-spacing: 4;
+                row-spacing: 4;
+                margin-top: 4;
+                margin-bottom: 4;
+                margin-start: 4;
+                margin-end: 4;
+              };
+            };
+          };
 
           styles [
-            "dim-label",
+            "osd",
+            "frame-position",
           ]
         }
       };
-    }
-
-    StackPage {
-      name: "message";
-
-      child: Adw.StatusPage message_page {
-        icon-name: "image-missing-symbolic";
-
-        styles [
-          "compact",
-        ]
-      };
-    }
-
-    StackPage {
-      name: "frame";
-
-      child: ScrolledWindow scroller {
-        hscrollbar-policy: never;
-        vscrollbar-policy: never;
-
-        child: Overlay {
-          child: Picture picture {
-            can-shrink: true;
-            content-fit: contain;
-          };
-
-          [overlay]
-          DrawingArea crop_area {
-            can-target: false;
-          }
-        };
-      };
-    }
+    };
   }
-
-  Separator {}
 
   Box {
     spacing: 12;
-    margin-top: 6;
-    margin-bottom: 6;
-    margin-start: 12;
-    margin-end: 12;
 
     Label frame_label {
       xalign: 0;
       hexpand: true;
       ellipsize: end;
+
+      styles [
+        "dim-label",
+        "numeric",
+      ]
     }
 
     Box {
@@ -99,32 +196,66 @@ template $RecastPreview: Box {
 
       Button player_button {
         label: _("Open in Player");
-        tooltip-text: _("Opens the file in mpv at the selected frame");
+        tooltip-text: _("Opens the file in mpv at the shown frame");
       }
     }
   }
 
-  // Točkić miša bilo gde iznad trake pomera je horizontalno (Preview::setup_thumbs_scroll).
-  ScrolledWindow thumbs_scroller {
-    vscrollbar-policy: never;
-    hscrollbar-policy: automatic;
+  // Analiza — kartica sa zaglavljem kao u sidebaru (Flacsmith stil).
+  Frame {
+    styles [
+      "view",
+      "card",
+    ]
 
-    child: Box thumbs_box {
-      spacing: 6;
-      margin-start: 12;
-      margin-end: 12;
-      margin-bottom: 6;
+    child: Box {
+      orientation: vertical;
+
+      Box {
+        spacing: 8;
+        margin-top: 6;
+        margin-bottom: 6;
+        margin-start: 10;
+        margin-end: 8;
+        height-request: 34;
+
+        Image {
+          icon-name: "system-search-symbolic";
+
+          styles [
+            "accent",
+          ]
+        }
+
+        Label {
+          label: _("Analysis");
+          xalign: 0;
+          hexpand: true;
+
+          styles [
+            "heading",
+          ]
+        }
+
+        Label analysis_state {
+          styles [
+            "dim-label",
+            "caption",
+            "numeric",
+          ]
+        }
+      }
+
+      Separator {}
+
+      Grid info_grid {
+        column-spacing: 24;
+        row-spacing: 4;
+        margin-top: 10;
+        margin-bottom: 12;
+        margin-start: 12;
+        margin-end: 12;
+      }
     };
-  }
-
-  Separator {}
-
-  Grid info_grid {
-    column-spacing: 24;
-    row-spacing: 4;
-    margin-top: 10;
-    margin-bottom: 12;
-    margin-start: 12;
-    margin-end: 12;
   }
 }
