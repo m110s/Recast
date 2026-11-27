@@ -115,7 +115,7 @@ impl Window {
             "Encoder",
             "AV1: smallest files, newer players · HEVC: plays almost everywhere",
             &name_refs,
-            pos(rules::DEFAULT_ENCODER),
+            pos(rules::default_encoder()),
             s.encoder.map(pos),
             |s, v| {
                 s.encoder = v.map(|v| crate::encode::EncoderKind::ALL[v as usize]);

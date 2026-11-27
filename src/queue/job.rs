@@ -230,7 +230,7 @@ impl JobGroup {
         // Zamrznuta podešavanja, razrešena za izvor (CRF po rezoluciji, audio po pravilima).
         let settings = match self.template().and_then(|t| t.info()) {
             Some(info) => crate::encode::plan::describe(&info, &self.settings()),
-            None => "AV1 · Auto".into(),
+            None => format!("{} · Auto", crate::encode::rules::default_encoder().codec()),
         };
         self.set_settings_summary(settings);
     }

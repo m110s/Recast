@@ -1,42 +1,108 @@
 //! Preferences (Ctrl+,) i Keyboard Shortcuts (Ctrl+?).
 //! Spisak prečica mora da prati `main.rs` (set_accels_for_action).
+//!
+//! Preferences — prepisano iz mkv-processor-a (`app/dialogs.rs`): iste stranice
+//! (General / Processing / Streams / Languages), isti widgeti i podešavanja widgeta,
+//! sadržaj prilagođen Recast-u:
+//! - **General**: Appearance + Files (od kog foldera Files tab kreće);
+//! - **Processing**: Engine — podrazumevani enkoder (SVT-AV1 / x265);
+//! - **Streams**: automatski izbor traka (Auto u kartici Tracks) + oznake traka;
+//! - **Languages**: jezici u meniju Language (kartica Tracks), ovim redom.
+//!
+//! Pri otvaranju se pravi SAMO prva stranica; ostale tek kad ih korisnik otvori
+//! (`add_lazy_page`) — bez seckanja animacije otvaranja. Svaka izmena se odmah
+//! snima (settings.toml); posle zatvaranja posao u radu i red dobijaju nova Auto
+//! pravila (kartice iznova, opisi u redu).
 
-use adw::prelude::*;
+use std::{
+    cell::{Cell, RefCell},
+    path::PathBuf,
+    rc::Rc,
+};
 
-use super::Window;
-use crate::settings::{self, ColorScheme};
+use adw::{prelude::*, subclass::prelude::*};
+use gtk::{Align, Button, CheckButton, gio, glib};
+
+use super::{
+    Window,
+    prefs_lists::{self, ListKind},
+};
+use crate::{
+    encode::EncoderKind,
+    settings::{self, ColorScheme},
+};
 
 impl Window {
     pub(super) fn show_preferences(&self) {
-        let current = settings::load();
-
-        let page = adw::PreferencesPage::builder()
-            .title("General")
-            .icon_name("preferences-system-symbolic")
-            .build();
-
-        // Appearance: Light / Auto / Dark kao u Flacsmith-u (AdwToggleGroup direktno u grupi).
-        let appearance = adw::PreferencesGroup::builder().title("Appearance").build();
-        let theme = adw::ToggleGroup::builder().homogeneous(true).hexpand(true).build();
-        theme.add_css_class("theme-toggle-group");
-        for (name, label) in [("light", "Light"), ("auto", "Auto"), ("dark", "Dark")] {
-            theme.add(adw::Toggle::builder().name(name).label(label).build());
-        }
-        theme.set_active_name(Some(current.color_scheme.name()));
-        theme.connect_active_name_notify(|g| {
-            let scheme = ColorScheme::from_name(g.active_name().as_deref().unwrap_or("auto"));
-            scheme.apply();
-            let mut s = settings::load();
-            s.color_scheme = scheme;
-            settings::save(&s);
-        });
-        appearance.add(&theme);
-        page.add(&appearance);
-
         let dialog = adw::PreferencesDialog::new();
-        dialog.add(&page);
+        dialog.set_title("Preferences");
+        dialog.set_content_width(650);
+        // Visina kao da su sve stranice napravljene odjednom (najviša je viša od
+        // prozora); AdwDialog je sam smanji da stane u prozor.
+        dialog.set_content_height(self.height());
+
+        // Izmene Auto pravila se primenjuju posle zatvaranja.
+        let changed = Rc::new(Cell::new(false));
+        let mark: Rc<dyn Fn()> = {
+            let changed = changed.clone();
+            Rc::new(move || changed.set(true))
+        };
+
+        let general = general_page();
+        natural_page_layout(&general);
+        dialog.add(&general);
+        {
+            let mark = mark.clone();
+            let system = self.imp().system.get().cloned();
+            add_lazy_page(&dialog, "Processing", "applications-multimedia-symbolic", move |page| {
+                fill_processing_page(page, system.as_ref(), mark)
+            });
+        }
+        {
+            let mark = mark.clone();
+            let weak_dialog = dialog.downgrade();
+            add_lazy_page(&dialog, "Streams", "view-list-bullet-symbolic", move |page| {
+                if let Some(dialog) = weak_dialog.upgrade() {
+                    fill_streams_page(page, &dialog, mark);
+                }
+            });
+        }
+        {
+            let mark = mark.clone();
+            let weak_dialog = dialog.downgrade();
+            add_lazy_page(&dialog, "Languages", "preferences-desktop-locale-symbolic", move |page| {
+                if let Some(dialog) = weak_dialog.upgrade() {
+                    fill_languages_page(page, &dialog, mark);
+                }
+            });
+        }
+
+        dialog.connect_closed(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |_| {
+                if changed.get() {
+                    win.rules_changed();
+                }
+            }
+        ));
         dialog.present(Some(self));
     }
+
+    /// Preferences su promenile Auto pravila: opisi u redu, traka posla i kartice posla
+    /// u radu iznova (poslovi u redu ih koriste pri enkodu — Auto se razrešava tada).
+    fn rules_changed(&self) {
+        for group in self.queued_groups() {
+            group.refresh_summary();
+        }
+        if let Some(group) = self.work() {
+            group.refresh_summary();
+            self.update_job_bar();
+            self.refresh_job_pages(true);
+        }
+        self.update_queue_header();
+    }
+
 
     pub(super) fn show_shortcuts(&self) {
         let dialog = adw::ShortcutsDialog::new();
@@ -95,4 +161,317 @@ impl Window {
         );
         dialog.present(Some(self));
     }
+}
+
+// ---------------------------------------------------------------- pomoćne funkcije
+
+type PageBuilder = Box<dyn FnOnce(&adw::PreferencesPage)>;
+
+/// Stranica čiji se sadržaj pravi tek kad prvi put postane vidljiva.
+fn add_lazy_page(
+    dialog: &adw::PreferencesDialog,
+    title: &str,
+    icon: &str,
+    build: impl FnOnce(&adw::PreferencesPage) + 'static,
+) {
+    let page = adw::PreferencesPage::builder().title(title).name(title.to_lowercase()).icon_name(icon).build();
+    natural_page_layout(&page);
+    dialog.add(&page);
+
+    let pending: RefCell<Option<PageBuilder>> = RefCell::new(Some(Box::new(build)));
+    let page_weak = page.downgrade();
+    dialog.connect_visible_page_notify(move |d| {
+        let Some(page) = page_weak.upgrade() else { return };
+        if d.visible_page().as_ref() == Some(page.upcast_ref::<adw::PreferencesPage>()) {
+            if let Some(build) = pending.borrow_mut().take() {
+                build(&page);
+            }
+        }
+    });
+}
+
+/// Sadržaj stranice dobija PRIRODNU visinu i stranica skroluje. Podrazumevano
+/// (`vscroll-policy = minimum`) GTK, kad stranica ne staje, sabija decu na minimalnu
+/// visinu — liste sa skrolom tada padnu na jedan red.
+fn natural_page_layout(page: &adw::PreferencesPage) {
+    fn find(w: &gtk::Widget) -> Option<gtk::Scrollable> {
+        if let Ok(s) = w.clone().dynamic_cast::<gtk::Scrollable>() {
+            return Some(s);
+        }
+        let mut child = w.first_child();
+        while let Some(c) = child {
+            if let Some(s) = find(&c) {
+                return Some(s);
+            }
+            child = c.next_sibling();
+        }
+        None
+    }
+    if let Some(scrollable) = find(page.upcast_ref()) {
+        scrollable.set_vscroll_policy(gtk::ScrollablePolicy::Natural);
+    }
+}
+
+fn group(title: &str, description: Option<&str>) -> adw::PreferencesGroup {
+    let g = adw::PreferencesGroup::new();
+    g.set_title(title);
+    g.set_description(description);
+    g
+}
+
+fn switch_row(title: &str, subtitle: &str, active: bool, on_change: impl Fn(bool) + 'static) -> adw::SwitchRow {
+    let row = adw::SwitchRow::builder().title(title).subtitle(subtitle).active(active).build();
+    row.connect_active_notify(move |r| on_change(r.is_active()));
+    row
+}
+
+fn combo_row(title: &str, subtitle: &str, items: &[&str], selected: u32) -> adw::ComboRow {
+    let row = adw::ComboRow::builder().title(title).subtitle(subtitle).model(&gtk::StringList::new(items)).build();
+    row.set_selected(selected);
+    row
+}
+
+/// Red sa putanjom foldera (podnaslov) i dugmetom za izbor; ceo red je aktivan.
+fn folder_row(title: &str, path: Option<&str>, empty: &str, on_pick: impl Fn(PathBuf) + 'static) -> adw::ActionRow {
+    let row = adw::ActionRow::builder().subtitle_lines(1).use_markup(false).build();
+    row.set_title(title);
+    row.set_subtitle(path.unwrap_or(empty));
+    if let Some(p) = path {
+        row.set_tooltip_text(Some(p));
+    }
+    let button = Button::builder()
+        .icon_name("folder-open-symbolic")
+        .tooltip_text("Choose Folder")
+        .valign(Align::Center)
+        .css_classes(["flat"])
+        .build();
+    row.add_suffix(&button);
+    row.set_activatable_widget(Some(&button));
+
+    let on_pick = Rc::new(on_pick);
+    let row_weak = row.downgrade();
+    let dialog_title = format!("Choose {title}");
+    let initial = path.map(PathBuf::from);
+    button.connect_clicked(move |b| {
+        let fd = gtk::FileDialog::new();
+        fd.set_title(&dialog_title);
+        if let Some(dir) = initial.clone().or_else(glib_videos) {
+            fd.set_initial_folder(Some(&gio::File::for_path(dir)));
+        }
+        let parent = b.root().and_downcast::<gtk::Window>();
+        let (row_weak, on_pick) = (row_weak.clone(), on_pick.clone());
+        fd.select_folder(parent.as_ref(), gio::Cancellable::NONE, move |res| {
+            let Some(path) = res.ok().and_then(|f| f.path()) else { return };
+            if let Some(row) = row_weak.upgrade() {
+                let p = path.to_string_lossy();
+                row.set_subtitle(&p);
+                row.set_tooltip_text(Some(&p));
+            }
+            on_pick(path);
+        });
+    });
+    row
+}
+
+fn glib_videos() -> Option<PathBuf> {
+    glib::user_special_dir(glib::UserDirectory::Videos)
+}
+
+// ---------------------------------------------------------------- General
+
+fn general_page() -> adw::PreferencesPage {
+    let page = adw::PreferencesPage::builder().title("General").icon_name("preferences-system-symbolic").build();
+    let cfg = settings::get();
+
+    // Appearance: AdwToggleGroup (Light / Auto / Dark) direktno u grupi — 40 px grupa
+    // sa 34 px toggle-ovima (.theme-toggle-group), isto kao mkv-processor i Flacsmith.
+    let appearance = group("Appearance", None);
+    let theme = adw::ToggleGroup::builder().homogeneous(true).hexpand(true).build();
+    theme.add_css_class("theme-toggle-group");
+    for (name, label) in [("light", "Light"), ("auto", "Auto"), ("dark", "Dark")] {
+        theme.add(adw::Toggle::builder().name(name).label(label).build());
+    }
+    theme.set_active_name(Some(cfg.color_scheme.name()));
+    theme.connect_active_name_notify(|g| {
+        let scheme = ColorScheme::from_name(g.active_name().as_deref().unwrap_or("auto"));
+        scheme.apply();
+        settings::update(|s| s.color_scheme = scheme);
+    });
+    appearance.add(&theme);
+    page.add(&appearance);
+
+    // Files: od kog foldera Files tab kreće (kao Flacsmith: poslednji ili izabran) —
+    // widgeti iz mkv-processor-a (ComboRow + red foldera vidljiv samo za izabran folder).
+    let files = group("Files", None);
+    let start = combo_row(
+        "Files Tab Start Folder",
+        "Folder shown in the Files tab when Recast starts",
+        &["Last used folder", "Chosen folder"],
+        u32::from(cfg.use_start_folder),
+    );
+    let folder = folder_row(
+        "Start Folder",
+        cfg.start_folder.as_deref().and_then(|p| p.to_str()),
+        "No folder selected",
+        |p| settings::update(|s| s.start_folder = Some(p)),
+    );
+    folder.set_visible(cfg.use_start_folder);
+    start.connect_selected_notify(glib::clone!(
+        #[weak]
+        folder,
+        move |c| {
+            let chosen = c.selected() == 1;
+            folder.set_visible(chosen);
+            settings::update(|s| s.use_start_folder = chosen);
+            // Izabran folder bez foldera → odmah ponudi izbor.
+            if chosen && settings::get().start_folder.is_none() {
+                ActionRowExt::activate(&folder);
+            }
+        }
+    ));
+    files.add(&start);
+    files.add(&folder);
+    page.add(&files);
+
+    page
+}
+
+// ---------------------------------------------------------------- Processing
+
+fn fill_processing_page(page: &adw::PreferencesPage, system: Option<&crate::system::SystemInfo>, mark: Rc<dyn Fn()>) {
+    let cfg = settings::get();
+
+    // Engine: kao u mkv-processor-u (ActionRow + prefix CheckButton radio; nedostupan
+    // alat = neaktivan, „Not installed“). Kod nas je to enkoder.
+    let engine = group(
+        "Engine",
+        Some("Encoder for new jobs. The Video tab can still change it for a single job."),
+    );
+    let mut first_radio: Option<CheckButton> = None;
+    for (kind, title, subtitle) in [
+        (EncoderKind::SvtAv1, "SVT-AV1", "AV1 — the smallest files at the same quality; plays on newer devices"),
+        (EncoderKind::X265, "x265", "HEVC (H.265) — plays almost everywhere; larger files"),
+    ] {
+        let available = system.is_none_or(|s| match kind {
+            EncoderKind::SvtAv1 => s.svtav1,
+            EncoderKind::X265 => s.x265,
+        });
+        let row = adw::ActionRow::builder().title(title).subtitle(if available { subtitle } else { "Not installed" }).build();
+        let radio = CheckButton::builder().valign(Align::Center).active(kind == cfg.encoder).build();
+        if let Some(first) = &first_radio {
+            radio.set_group(Some(first));
+        } else {
+            first_radio = Some(radio.clone());
+        }
+        row.add_prefix(&radio);
+        row.set_activatable_widget(Some(&radio));
+        row.set_sensitive(available);
+        let mark = mark.clone();
+        radio.connect_toggled(move |r| {
+            if r.is_active() {
+                settings::update(|s| s.encoder = kind);
+                mark();
+            }
+        });
+        engine.add(&row);
+    }
+    page.add(&engine);
+}
+
+// ---------------------------------------------------------------- Streams
+
+fn fill_streams_page(page: &adw::PreferencesPage, dialog: &adw::PreferencesDialog, mark: Rc<dyn Fn()>) {
+    let cfg = settings::get();
+
+    // Automatski izbor — predlog (Auto) u kartici Tracks.
+    let auto = group(
+        "Automatic Selection",
+        Some(
+            "Applied when a video is added; every choice can still be changed in the Tracks tab. \
+             Video, fonts and chapters are always kept. If no audio track matches, the default \
+             (or first) one is kept.",
+        ),
+    );
+    {
+        let mark = mark.clone();
+        auto.add(&switch_row(
+            "Default Audio Track",
+            "Keep the audio track marked as default in the file",
+            cfg.auto_select_default_audio,
+            move |v| {
+                settings::update(|s| s.auto_select_default_audio = v);
+                mark();
+            },
+        ));
+    }
+    {
+        let mark = mark.clone();
+        auto.add(&switch_row(
+            "Skip Commentary",
+            "Never select tracks whose title mentions commentary",
+            cfg.auto_select_skip_commentary,
+            move |v| {
+                settings::update(|s| s.auto_select_skip_commentary = v);
+                mark();
+            },
+        ));
+    }
+    page.add(&auto);
+
+    page.add(&prefs_lists::create_sortable_group(
+        dialog,
+        ListKind::AutoSelectAudio,
+        "Audio Languages",
+        "Audio tracks in these languages are kept",
+        "None — no audio tracks are kept by language",
+        mark.clone(),
+    ));
+    page.add(&prefs_lists::create_sortable_group(
+        dialog,
+        ListKind::AutoSelectSubtitle,
+        "Subtitle Languages",
+        "Subtitle tracks in these languages are kept",
+        "None — no subtitles are kept by language",
+        mark.clone(),
+    ));
+
+    // Oznake traka u izlazu (u mkv-processor-u Processing › Tracks).
+    let tracks = group("Tracks", None);
+    {
+        let mark = mark.clone();
+        tracks.add(&switch_row(
+            "Remove Video Track Name",
+            "Clear the title of the video track in the output",
+            cfg.clear_video_track_name,
+            move |v| {
+                settings::update(|s| s.clear_video_track_name = v);
+                mark();
+            },
+        ));
+    }
+    tracks.add(&switch_row(
+        "Default Audio Fallback",
+        "Mark the first kept audio track as default when none is marked",
+        cfg.fallback_default_audio,
+        move |v| {
+            settings::update(|s| s.fallback_default_audio = v);
+            mark();
+        },
+    ));
+    page.add(&tracks);
+}
+
+// ---------------------------------------------------------------- Languages
+
+/// Jezici sa redosledom = redosled u meniju Language (kartica Tracks). Dodavanje ide
+/// preko podstranice sa pretragom.
+fn fill_languages_page(page: &adw::PreferencesPage, dialog: &adw::PreferencesDialog, mark: Rc<dyn Fn()>) {
+    page.add(&prefs_lists::create_sortable_group(
+        dialog,
+        ListKind::Language,
+        "Languages",
+        "Offered in the Language menu of the Tracks tab, in this order. Drag to reorder.",
+        "",
+        mark,
+    ));
 }

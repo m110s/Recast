@@ -14,7 +14,7 @@ use crate::{
         frames::CropRect,
         probe::{AudioStream, SubtitleStream, VideoStream},
     },
-    queue::settings::{AudioCodec, Crop, CropChoice, Downmix, JobSettings, TrackEdit},
+    queue::settings::{AudioCodec, Crop, CropChoice, Downmix, JobSettings},
 };
 
 /// Podfolderi izlaza (po kodeku: `AV1/`, `HEVC/`) — skeniranje foldera ih preskače.
@@ -75,6 +75,8 @@ pub struct ResolvedVideo {
 pub struct ResolvedAudio {
     pub stream: AudioStream,
     pub keep: bool,
+    /// Predlog pravila (Preferences › Streams) — `keep` bez ručne izmene.
+    pub auto_keep: bool,
     pub codec: AudioCodec,
     pub bitrate: u32,
     pub downmix: Downmix,
@@ -113,6 +115,7 @@ impl ResolvedAudio {
 pub struct ResolvedSubtitle {
     pub stream: SubtitleStream,
     pub keep: bool,
+    pub auto_keep: bool,
     pub language: Option<String>,
     pub title: Option<String>,
     pub default: bool,
@@ -142,8 +145,9 @@ pub fn resolve(info: &MediaInfo, s: &JobSettings) -> Option<Resolved> {
         Some(CropChoice::Off) => None,
         Some(CropChoice::Custom(r)) => (!r.is_full(v.width, v.height)).then_some(r),
     };
+    let cfg = crate::settings::get();
     let ve = s.track(v.index);
-    let encoder = s.encoder.unwrap_or(rules::DEFAULT_ENCODER);
+    let encoder = s.encoder.unwrap_or(cfg.encoder);
     let video = ResolvedVideo {
         stream: v.clone(),
         encoder,
@@ -155,43 +159,61 @@ pub fn resolve(info: &MediaInfo, s: &JobSettings) -> Option<Resolved> {
         keyint_secs: s.keyint_secs.unwrap_or(rules::DEFAULT_KEYINT_SECS),
         crop,
         language: ve.language.or_else(|| v.language.clone()),
-        title: ve.title.or_else(|| v.title.clone()),
+        // Preferences › Streams › Remove Video Track Name.
+        title: ve.title.or_else(|| if cfg.clear_video_track_name { None } else { v.title.clone() }),
     };
-    let audio = info
+    let audio_keep = rules::auto_keep_audio(&info.audio, &cfg);
+    let mut audio: Vec<ResolvedAudio> = info
         .audio
         .iter()
-        .map(|a| {
+        .zip(audio_keep)
+        .map(|(a, auto_keep)| {
             let e = s.track(a.index);
             let downmix = e.downmix.unwrap_or(Downmix::Keep);
             let codec = e.codec.unwrap_or_else(|| rules::default_codec(a));
+            let keep = e.keep.unwrap_or(auto_keep);
             let mut r = ResolvedAudio {
                 stream: a.clone(),
-                keep: e.keep.unwrap_or(true),
+                keep,
+                auto_keep,
                 // Downmix traži dekodiranje — kopija se tada pretvara u Opus.
                 codec: if codec == AudioCodec::Copy && downmix != Downmix::Keep { AudioCodec::Opus } else { codec },
                 bitrate: 0,
                 downmix,
                 language: e.language.or_else(|| a.language.clone()),
                 title: e.title.or_else(|| a.title.clone()),
-                default: e.default.unwrap_or(a.default),
-                forced: e.forced.unwrap_or(false),
+                // Izbačena traka nije default / forced.
+                default: keep && e.default.unwrap_or(a.default),
+                forced: keep && e.forced.unwrap_or(false),
             };
             r.bitrate = e.bitrate.unwrap_or_else(|| rules::opus_bitrate(r.out_channels()));
             r
         })
         .collect();
+    // Preferences › Streams › Default Audio Fallback: nijedna zadržana traka nije
+    // default (npr. default traka izvora je izbačena) → prva zadržana. Ne kad je
+    // korisnik sam menjao Default oznake.
+    let user_set_default = info.audio.iter().any(|a| s.track(a.index).default.is_some());
+    if cfg.fallback_default_audio && !user_set_default && !audio.iter().any(|a| a.default) {
+        if let Some(first) = audio.iter_mut().find(|a| a.keep) {
+            first.default = true;
+        }
+    }
     let subtitles = info
         .subtitles
         .iter()
         .map(|t| {
             let e = s.track(t.index);
+            let auto_keep = rules::auto_keep_subtitle(t, &cfg);
+            let keep = e.keep.unwrap_or(auto_keep);
             ResolvedSubtitle {
                 stream: t.clone(),
-                keep: e.keep.unwrap_or(true),
+                keep,
+                auto_keep,
                 language: e.language.or_else(|| t.language.clone()),
                 title: e.title.or_else(|| t.title.clone()),
-                default: e.default.unwrap_or(t.default),
-                forced: e.forced.unwrap_or(t.forced),
+                default: keep && e.default.unwrap_or(t.default),
+                forced: keep && e.forced.unwrap_or(t.forced),
             }
         })
         .collect();
@@ -241,7 +263,7 @@ fn audio_summary(audio: &[ResolvedAudio]) -> String {
 
 /// Podrazumevano `AV1/` (ili `HEVC/`) pored izvora.
 pub fn output_dir(input: &Path, s: &JobSettings) -> PathBuf {
-    let codec = s.encoder.unwrap_or(rules::DEFAULT_ENCODER).output_dir();
+    let codec = s.encoder.unwrap_or_else(rules::default_encoder).output_dir();
     s.output_dir.clone().unwrap_or_else(|| input.parent().unwrap_or(Path::new(".")).join(codec))
 }
 
@@ -321,7 +343,7 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
         }
     }
     clear_stale_tags(&mut a, "v:0");
-    track_metadata(&mut a, "v:0", &s.track(src.index), false, false);
+    track_metadata(&mut a, "v:0", changed(&v.language, &src.language), changed(&v.title, &src.title), None);
     let mut video = format!(
         "{} CRF {} · {} · {}",
         v.encoder.label(),
@@ -361,7 +383,8 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
             }
             clear_stale_tags(&mut a, &spec);
         }
-        track_metadata(&mut a, &spec, &s.track(t.stream.index), t.default, t.forced);
+        let flags = ((t.default, t.forced) != (t.stream.default, false)).then_some((t.default, t.forced));
+        track_metadata(&mut a, &spec, changed(&t.language, &t.stream.language), changed(&t.title, &t.stream.title), flags);
     }
 
     // ---- titlovi (mov_text iz MP4 → SRT; ostalo kopija)
@@ -369,7 +392,8 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
         let spec = format!("s:{k}");
         let c = if t.stream.codec == "mov_text" { "srt" } else { "copy" };
         a.extend(["-map".into(), format!("0:{}", t.stream.index), format!("-c:{spec}"), c.into()]);
-        track_metadata(&mut a, &spec, &s.track(t.stream.index), t.default, t.forced);
+        let flags = ((t.default, t.forced) != (t.stream.default, t.stream.forced)).then_some((t.default, t.forced));
+        track_metadata(&mut a, &spec, changed(&t.language, &t.stream.language), changed(&t.title, &t.stream.title), flags);
     }
 
     // ---- prilozi (fontovi za ASS), poglavlja, metapodaci
@@ -382,15 +406,21 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
     Ok(EncodePlan { args: a, output, part, duration, video, audio: audio_summary(&r.audio), warnings })
 }
 
-/// Ručne izmene jezika, naslova i default/forced oznake (samo ono što je menjano).
-fn track_metadata(a: &mut Vec<String>, spec: &str, e: &TrackEdit, default: bool, forced: bool) {
-    if let Some(l) = &e.language {
+/// Razrešena vrednost koja se razlikuje od izvora (`""` = obriši).
+fn changed(resolved: &Option<String>, source: &Option<String>) -> Option<String> {
+    (resolved != source).then(|| resolved.clone().unwrap_or_default())
+}
+
+/// Jezik, naslov i default/forced oznaka — samo ono što se razlikuje od izvora (ručna
+/// izmena ili pravilo iz Preferences); ostalo ffmpeg prenosi iz izvora.
+fn track_metadata(a: &mut Vec<String>, spec: &str, language: Option<String>, title: Option<String>, flags: Option<(bool, bool)>) {
+    if let Some(l) = language {
         a.extend([format!("-metadata:s:{spec}"), format!("language={l}")]);
     }
-    if let Some(t) = &e.title {
+    if let Some(t) = title {
         a.extend([format!("-metadata:s:{spec}"), format!("title={t}")]);
     }
-    if e.default.is_some() || e.forced.is_some() {
+    if let Some((default, forced)) = flags {
         let flags: Vec<&str> = [default.then_some("default"), forced.then_some("forced")].into_iter().flatten().collect();
         a.extend([format!("-disposition:{spec}"), if flags.is_empty() { "0".into() } else { flags.join("+") }]);
     }
@@ -428,6 +458,7 @@ mod tests {
                     codec: "truehd".into(),
                     channels: Some(8),
                     profile: Some("Dolby TrueHD + Dolby Atmos".into()),
+                    language: Some("eng".into()),
                     ..Default::default()
                 },
                 AudioStream {
@@ -435,10 +466,16 @@ mod tests {
                     codec: "ac3".into(),
                     channels: Some(6),
                     layout: Some("5.1(side)".into()),
+                    language: Some("eng".into()),
                     ..Default::default()
                 },
             ],
-            subtitles: vec![SubtitleStream { index: 3, codec: "hdmv_pgs_subtitle".into(), ..Default::default() }],
+            subtitles: vec![SubtitleStream {
+                index: 3,
+                codec: "hdmv_pgs_subtitle".into(),
+                language: Some("srp".into()),
+                ..Default::default()
+            }],
             ..Default::default()
         }
     }
@@ -462,7 +499,9 @@ mod tests {
         assert!(has(a, &["-filter:a:1", "aformat=channel_layouts=5.1"]));
         assert!(has(a, &["-map", "0:3", "-c:s:0", "copy"]));
         assert!(has(a, &["-dolbyvision", "0"]));
-        assert!(!a.iter().any(|x| x.starts_with("-disposition")));
+        // Nijedna audio traka nije default → prva zadržana (Default Audio Fallback).
+        assert!(has(a, &["-disposition:a:0", "default"]));
+        assert_eq!(a.iter().filter(|x| x.starts_with("-disposition")).count(), 1);
         assert_eq!(a.last().unwrap(), "/v/AV1/Film.mkv.part");
         assert!(!a.iter().any(|x| x.contains("enable-hdr")));
         assert_eq!(p.audio, "Copy TrueHD Atmos + Opus 384k");
@@ -553,6 +592,28 @@ mod tests {
         assert!(params.contains("max-cll=1000,400"));
         assert!(!p.args.iter().any(|x| x == "-svtav1-params" || x == "-dolbyvision"));
         assert_eq!(output_dir(Path::new("/v/Film.mkv"), &s), PathBuf::from("/v/HEVC"));
+    }
+
+    #[test]
+    fn auto_track_selection() {
+        // Podrazumevana pravila: audio en (+ default traka), titlovi sr/hr/en, bez naslova videa.
+        let mut i = info();
+        i.video[0].title = Some("Film.2020.1080p.BluRay".into());
+        i.audio[0].language = Some("ger".into());
+        i.audio.push(AudioStream { index: 4, codec: "ac3".into(), language: Some("eng".into()), title: Some("Commentary".into()), ..Default::default() });
+        i.subtitles.push(SubtitleStream { index: 5, codec: "subrip".into(), language: Some("slv".into()), default: true, ..Default::default() });
+        let r = resolve(&i, &JobSettings::default()).unwrap();
+        assert_eq!(r.audio.iter().map(|a| a.keep).collect::<Vec<_>>(), vec![false, true, false]);
+        assert_eq!(r.subtitles.iter().map(|t| t.keep).collect::<Vec<_>>(), vec![true, false]);
+        let p = build(&i, &JobSettings::default(), "/v/AV1/Film.mkv".into()).unwrap();
+        assert!(!has(&p.args, &["-map", "0:1"]) && !has(&p.args, &["-map", "0:4"]) && !has(&p.args, &["-map", "0:5"]));
+        assert!(has(&p.args, &["-map", "0:2", "-c:a:0", "libopus"]));
+        assert!(has(&p.args, &["-disposition:a:0", "default"]));
+        assert!(has(&p.args, &["-metadata:s:v:0", "title="]));
+        // Ručno: zadrži nemački → ostaje, i dalje Auto za ostale.
+        let mut s = JobSettings::default();
+        s.edit_track(1, |t| t.keep = Some(true));
+        assert!(resolve(&i, &s).unwrap().audio[0].keep);
     }
 
     #[test]

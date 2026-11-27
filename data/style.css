@@ -211,3 +211,23 @@ row.changed-row .subtitle {
   color: @accent_color;
   opacity: 1;
 }
+
+/* Preferences: liste jezika (src/window/prefs_lists.rs, iz mkv-processor-a).
+ * Lista je u scroller-u koji nosi izgled kartice (.card) — lista bez svoje. */
+.sortable-scroller > viewport > list.boxed-list {
+  box-shadow: none;
+  border-radius: 0;
+  background: transparent;
+}
+
+.sortable-list row.drag-source-row {
+  opacity: 0.4;
+}
+
+.sortable-list row.drop-before {
+  box-shadow: inset 0 2px 0 0 @accent_color;
+}
+
+.sortable-list row.drop-after {
+  box-shadow: inset 0 -2px 0 0 @accent_color;
+}

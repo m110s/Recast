@@ -49,6 +49,8 @@ pub struct RowData {
     pub index: u32,
     pub kind: Kind,
     pub keep: bool,
+    /// Predlog pravila (Preferences › Streams); `keep` različit od njega = ručna izmena.
+    pub auto_keep: bool,
     pub codec: String,
     pub language: String,
     pub title: String,
@@ -136,6 +138,7 @@ fn rows(info: &MediaInfo, s: &crate::queue::settings::JobSettings) -> Vec<RowDat
         index: v.stream.index,
         kind: Kind::Video,
         keep: true,
+        auto_keep: true,
         codec: codec_display(&v.stream.codec),
         language: lang(&v.language),
         title: v.title.clone().unwrap_or_default(),
@@ -150,6 +153,7 @@ fn rows(info: &MediaInfo, s: &crate::queue::settings::JobSettings) -> Vec<RowDat
             index: a.stream.index,
             kind: Kind::Audio,
             keep: a.keep,
+            auto_keep: a.auto_keep,
             codec: format!("{} {}", a.stream.codec_label(), a.stream.channels_label()),
             language: lang(&a.language),
             title: a.title.clone().unwrap_or_default(),
@@ -164,6 +168,7 @@ fn rows(info: &MediaInfo, s: &crate::queue::settings::JobSettings) -> Vec<RowDat
             index: t.stream.index,
             kind: Kind::Subtitle,
             keep: t.keep,
+            auto_keep: t.auto_keep,
             codec: codec_display(&t.stream.codec),
             language: lang(&t.language),
             title: t.title.clone().unwrap_or_default(),
@@ -486,7 +491,8 @@ impl Window {
                 }
                 let on = c.is_active();
                 win.edit_track(d.index, |t| {
-                    t.keep = (!on).then_some(false);
+                    // Isto kao predlog (Preferences › Streams) = Auto.
+                    t.keep = (on != d.auto_keep).then_some(on);
                     // Isključena traka ne može biti default / forced.
                     if !on {
                         t.default = None;
@@ -586,7 +592,9 @@ impl Window {
             image.set_icon_name(Some("video-x-generic-symbolic"));
             label.set_text(&format!("Video · {} · {}×{}", v.codec_label(), v.width, v.height));
             list.append(&self.language_row(index, &lang_code(&v.language), e.language.as_deref()));
-            list.append(&self.title_row(index, v.title.as_deref().unwrap_or(""), e.title.as_deref()));
+            // Preferences › Streams › Remove Video Track Name: predlog je prazan naslov.
+            let auto_title = if crate::settings::get().clear_video_track_name { "" } else { v.title.as_deref().unwrap_or("") };
+            list.append(&self.title_row(index, auto_title, e.title.as_deref()));
             let open = adw::ButtonRow::builder().title("Video Settings").end_icon_name("go-next-symbolic").build();
             open.connect_activated(clone!(
                 #[weak(rename_to = win)]
@@ -629,14 +637,14 @@ impl Window {
     }
 
     /// Language: katalog iz mkv-processor-a („Serbian — sr“); u fajl ide ISO 639-2/B.
+    /// Meni: trenutni jezik, jezik izvora, pa lista iz Preferences › Languages (tim redom).
     fn language_row(&self, index: u32, source: &str, edited: Option<&str>) -> adw::ComboRow {
         let source_tag = catalog::normalize_language(source).unwrap_or_else(|| source.to_string());
         let current_tag =
             edited.map(|c| catalog::normalize_language(c).unwrap_or_else(|| c.to_string())).unwrap_or(source_tag.clone());
         let mut ids: Vec<String> = vec![current_tag.clone(), source_tag.clone()];
-        for d in ["sr", "hr", "bs", "en", "de", "fr", "it", "es", "ru", "ja", "und"] {
-            ids.push(d.to_string());
-        }
+        ids.extend(crate::settings::get().languages);
+        ids.push("und".into());
         let mut unique: Vec<String> = Vec::new();
         for id in ids {
             if !unique.iter().any(|u| u.eq_ignore_ascii_case(&id)) {

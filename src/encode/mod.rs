@@ -9,12 +9,15 @@ pub mod run;
 use crate::media::probe::{ContentLight, MasteringDisplay};
 
 /// Koji enkoder (a time i koji kodek) — prvi izbor u kartici Video.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// U settings.toml: `encoder = "svt-av1"` / `"x265"`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum EncoderKind {
     /// AV1, libsvtav1.
     #[default]
+    #[serde(rename = "svt-av1")]
     SvtAv1,
     /// HEVC (H.265), libx265.
+    #[serde(rename = "x265")]
     X265,
 }
 

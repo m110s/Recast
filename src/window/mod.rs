@@ -1,5 +1,6 @@
 mod details;
 mod dialogs;
+mod prefs_lists;
 mod encoding;
 mod imp;
 mod info_tab;
@@ -142,7 +143,9 @@ impl Window {
     /// Ctrl + dvoklik / Ctrl + Enter = direktno u red.
     fn setup_files_tab(&self) {
         let imp = self.imp();
-        let tab = sidebar::create_files_tab(self, &imp.toast_overlay, sidebar::load_last_folder());
+        // Preferences › General › Files: izabran folder, inače poslednji.
+        let start = crate::settings::get().startup_folder().or_else(sidebar::load_last_folder);
+        let tab = sidebar::create_files_tab(self, &imp.toast_overlay, start);
         imp.files_box.append(&tab.widget);
         tab.browser.connect_add(clone!(
             #[weak(rename_to = win)]

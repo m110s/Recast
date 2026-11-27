@@ -48,7 +48,7 @@ fn main() -> glib::ExitCode {
         app.set_accels_for_action("win.sidebar-tab::info", &["<Alt>2"]);
         app.set_accels_for_action("win.sidebar-tab::queue", &["<Alt>3"]);
         // Spisak u Keyboard Shortcuts: src/window/dialogs.rs.
-        settings::load().color_scheme.apply();
+        settings::get().color_scheme.apply();
     });
 
     app.connect_activate(|app| main_window(app).present());

@@ -1,14 +1,21 @@
-//! Podrazumevana pravila (Auto = predlog): CRF po rezoluciji, preset, šta sa audio
-//! trakama. Kartice Video / Tracks prikazuju ove vrednosti kao predlog i dozvoljavaju
-//! izmenu; kasnije ih menjaju i Preferences (profili, Tracks rules).
+//! Podrazumevana pravila (Auto = predlog): enkoder, CRF po rezoluciji, preset, koje
+//! trake ostaju i šta sa audio trakama. Kartice Video / Tracks prikazuju ove vrednosti
+//! kao predlog i dozvoljavaju izmenu. Enkoder i izbor traka dolaze iz Preferences
+//! (Processing › Engine, Streams) — `settings::get()`.
 
 use super::EncoderKind;
 use crate::{
-    media::probe::{AudioStream, VideoStream},
+    catalog,
+    media::probe::{AudioStream, SubtitleStream, VideoStream},
     queue::settings::AudioCodec,
+    settings::{self, Settings},
 };
 
-pub const DEFAULT_ENCODER: EncoderKind = EncoderKind::SvtAv1;
+/// Preferences › Processing › Engine.
+pub fn default_encoder() -> EncoderKind {
+    settings::get().encoder
+}
+
 pub const DEFAULT_TUNE: u8 = 0;
 /// Isključeno dok ne stigne merenje šuma.
 pub const DEFAULT_FILM_GRAIN: u8 = 0;
@@ -56,9 +63,98 @@ pub fn is_atmos(a: &AudioStream) -> bool {
     a.profile.as_deref().is_some_and(|p| p.contains("Atmos"))
 }
 
+// ---------------------------------------------------------------- izbor traka
+// Prenos `processing/streams.rs::should_auto_select_stream` iz mkv-processor-a
+// (Preferences › Streams › Automatic Selection).
+
+/// Koje audio trake ostaju (Auto): default traka izvora (ako je tako podešeno) i trake
+/// na jezicima sa liste, bez komentara. Ako pravila ne ostave nijednu, ostaje default
+/// traka izvora ili prva — konverzija nikad ne sme da izgubi sav zvuk.
+pub fn auto_keep_audio(audio: &[AudioStream], cfg: &Settings) -> Vec<bool> {
+    let mut keep: Vec<bool> = audio
+        .iter()
+        .map(|a| {
+            let commentary = cfg.auto_select_skip_commentary && is_commentary(a.title.as_deref());
+            (cfg.auto_select_default_audio && a.default)
+                || (!commentary && language_matches(a.language.as_deref(), &cfg.auto_select_audio_languages))
+        })
+        .collect();
+    if !keep.is_empty() && !keep.contains(&true) {
+        let i = audio.iter().position(|a| a.default).unwrap_or(0);
+        keep[i] = true;
+    }
+    keep
+}
+
+/// Titlovi na jezicima sa liste, bez komentara.
+pub fn auto_keep_subtitle(t: &SubtitleStream, cfg: &Settings) -> bool {
+    let commentary = cfg.auto_select_skip_commentary && is_commentary(t.title.as_deref());
+    !commentary && language_matches(t.language.as_deref(), &cfg.auto_select_subtitle_languages)
+}
+
+/// Jezik trake iz fajla (ISO 639-2 „srp“, 639-1 „sr“, BCP 47 „sr-Latn“…) u odnosu na
+/// listu BCP 47 tagova iz podešavanja — poredi se primarni jezik („srp“ odgovara i
+/// „sr“ i „sr-Latn“ u listi).
+pub fn language_matches(language: Option<&str>, wanted: &[String]) -> bool {
+    let lang = language.unwrap_or("").trim();
+    if lang.is_empty() || wanted.is_empty() {
+        return false;
+    }
+    // Zastareli ISO 639-2 kodovi koji se i dalje sreću u fajlovima.
+    let lang = match lang.to_ascii_lowercase().as_str() {
+        "scc" => "sr".to_string(),
+        "scr" => "hr".to_string(),
+        other => other.to_string(),
+    };
+    let primary = |code: &str| -> String {
+        let p = code.split('-').next().unwrap_or(code);
+        catalog::find_language(p).map(|l| l.tag.to_string()).unwrap_or_else(|| p.to_ascii_lowercase())
+    };
+    let lang_primary = primary(&lang);
+    wanted.iter().any(|w| w.eq_ignore_ascii_case(&lang) || primary(w) == lang_primary)
+}
+
+fn is_commentary(title: Option<&str>) -> bool {
+    let t = title.unwrap_or("").to_lowercase();
+    t.contains("commentary") || t.contains("comment")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn language_matching() {
+        let want = vec!["sr-Latn".to_string(), "en".to_string()];
+        assert!(language_matches(Some("srp"), &want));
+        assert!(language_matches(Some("sr"), &want));
+        assert!(language_matches(Some("scc"), &want));
+        assert!(language_matches(Some("eng"), &want));
+        assert!(!language_matches(Some("hrv"), &want));
+        assert!(!language_matches(Some("und"), &want));
+        assert!(!language_matches(None, &want));
+        assert!(!language_matches(Some("srp"), &[]));
+        assert!(language_matches(Some("cnr"), &["cnr".to_string()]));
+    }
+
+    #[test]
+    fn track_selection() {
+        let cfg = Settings::default(); // audio: en; titlovi: sr, hr, en
+        let a = |lang: &str, default: bool, title: Option<&str>| AudioStream {
+            language: Some(lang.into()),
+            default,
+            title: title.map(Into::into),
+            ..Default::default()
+        };
+        let audio = [a("cze", true, None), a("eng", false, None), a("eng", false, Some("Director's Commentary")), a("ger", false, None)];
+        assert_eq!(auto_keep_audio(&audio, &cfg), vec![true, true, false, false]);
+        // Nijedna ne prolazi → ostaje prva (nema default oznake).
+        assert_eq!(auto_keep_audio(&[a("jpn", false, None), a("ger", false, None)], &cfg), vec![true, false]);
+        let s = |lang: &str| SubtitleStream { language: Some(lang.into()), ..Default::default() };
+        assert!(auto_keep_subtitle(&s("srp"), &cfg));
+        assert!(auto_keep_subtitle(&s("hrv"), &cfg));
+        assert!(!auto_keep_subtitle(&s("slv"), &cfg));
+    }
 
     fn audio(codec: &str, ch: u32, profile: Option<&str>) -> AudioStream {
         AudioStream { codec: codec.into(), channels: Some(ch), profile: profile.map(Into::into), ..Default::default() }
