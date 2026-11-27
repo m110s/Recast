@@ -147,8 +147,9 @@ pub struct SvtAv1;
 impl Encoder for SvtAv1 {
     fn video_args(&self, p: &VideoParams) -> Vec<String> {
         let mut params = vec![format!("tune={}", p.tune), format!("film-grain={}", p.film_grain)];
+        // HDR10: boje idu kroz -color_* (plan.rs), statički metapodaci ovde. `enable-hdr`
+        // ne postoji od SVT-AV1 3.x (ffmpeg ga samo preskoči uz upozorenje).
         if p.hdr {
-            params.push("enable-hdr=1".into());
             if let Some(md) = &p.mastering {
                 params.push(format!("mastering-display={}", md.svt_param()));
             }

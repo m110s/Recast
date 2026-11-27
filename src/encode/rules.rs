@@ -14,8 +14,10 @@ use crate::{
     settings::{self, Settings},
 };
 
-/// Ciljni VMAF pune analize (CRF pretraga).
-pub const TARGET_VMAF: f64 = 95.0;
+/// Ciljni VMAF pune analize (CRF pretraga) — Preferences › Processing › Quality.
+pub fn target_vmaf() -> f64 {
+    settings::get().target_vmaf
+}
 
 /// Preferences › Processing › Engine.
 pub fn default_encoder() -> EncoderKind {
@@ -36,24 +38,22 @@ pub fn default_preset(e: EncoderKind) -> u8 {
     }
 }
 
-/// CRF po visini slike. SVT-AV1: ≤720p 26, ≤1080p 28, 4K 30. x265: 20 / 21 / 22.
+/// CRF po visini slike (≤720 / ≤1200 / veće) — Preferences › Processing › Quality.
 pub fn default_crf(e: EncoderKind, v: &VideoStream) -> u8 {
-    let tier = match v.height {
-        0..=720 => 0,
-        721..=1200 => 1,
-        _ => 2,
-    };
-    match e {
-        EncoderKind::SvtAv1 => [26, 28, 30][tier],
-        EncoderKind::X265 => [20, 21, 22][tier],
-    }
+    settings::get().default_crf(e, v.height)
 }
 
 // ---------------------------------------------------------------- iz analize
 
-/// CRF: iz pune analize (ako je tražen za ovaj enkoder), inače po rezoluciji.
+/// CRF iz pune analize, ako je tražen za ovaj enkoder i trenutni ciljni VMAF.
+pub fn found_crf(e: EncoderKind, d: &Detected) -> Option<u8> {
+    let target = target_vmaf();
+    d.quality.filter(|q| q.applies(e, target)).map(|q| q.crf)
+}
+
+/// CRF: iz pune analize (vidi `found_crf`), inače po rezoluciji.
 pub fn auto_crf(e: EncoderKind, v: &VideoStream, d: &Detected) -> u8 {
-    d.quality.filter(|q| q.0 == e).map(|q| q.1).unwrap_or_else(|| default_crf(e, v))
+    found_crf(e, d).unwrap_or_else(|| default_crf(e, v))
 }
 
 /// SVT-AV1 film-grain iz izmerenog šuma (0 dok merenje ne stigne).

@@ -21,8 +21,8 @@ use crate::{
         analysis::{Estimate, NoiseLevel},
         frames::{CropRect, FrameAnalysis},
     },
-    queue::{ItemState, QueueItem},
-    util::{format_duration, format_size},
+    queue::{ItemState, QueueItem, settings::FoundCrf},
+    util::{format_duration, format_size, vmaf_label},
 };
 
 /// Stanje reda u kartici Analysis.
@@ -773,25 +773,37 @@ impl Preview {
             add(
                 Status::Busy,
                 "Quality",
-                &format!("Finding the CRF for VMAF {:.0} — {text}", rules::TARGET_VMAF),
+                &format!("Finding the CRF for VMAF {} — {text}", vmaf_label(rules::target_vmaf())),
                 Some(action_button("Cancel", "win.cancel-analysis", "Stop the full analysis").upcast()),
             );
             grid.attach(&bar, 1, row.get(), 3, 1);
             row.set(row.get() + 1);
         } else {
+            let target = rules::target_vmaf();
             let (status, text, label) = match (&analysis.quality, &resolved) {
                 (Some(q), Some(r)) if q.encoder != r.video.encoder => (
                     Status::Warning,
                     format!("searched for {} (CRF {}) — the encoder has changed", q.encoder.label(), q.crf),
                     "Full Analysis",
                 ),
+                (Some(q), Some(r)) if !FoundCrf::new(q.encoder, q.crf, q.target).applies(r.video.encoder, target) => (
+                    Status::Warning,
+                    format!(
+                        "searched for VMAF {} (CRF {}) — the target is now VMAF {} (Preferences), so CRF {} is used until the analysis runs again",
+                        vmaf_label(q.target),
+                        q.crf,
+                        vmaf_label(target),
+                        r.video.crf
+                    ),
+                    "Run Again",
+                ),
                 (Some(q), _) if q.capped => (
                     Status::Warning,
                     format!(
-                        "CRF {} · VMAF {:.1} — VMAF {:.0} would need more than {:.0}% of the source video size (the source is already compressed), so the best CRF below that is used · {} test encodes",
+                        "CRF {} · VMAF {:.1} — VMAF {} would need more than {:.0}% of the source video size (the source is already compressed), so the best CRF below that is used · {} test encodes",
                         q.crf,
                         q.vmaf,
-                        q.target,
+                        vmaf_label(q.target),
                         crate::media::analysis::MAX_SIZE_SHARE * 100.0,
                         q.steps.len()
                     ),
@@ -800,8 +812,8 @@ impl Preview {
                 (Some(q), _) if q.vmaf < q.target => (
                     Status::Warning,
                     format!(
-                        "VMAF {:.0} not reached — the best tested CRF {} gives VMAF {:.1} · {} test encodes",
-                        q.target,
+                        "VMAF {} not reached — the best tested CRF {} gives VMAF {:.1} · {} test encodes",
+                        vmaf_label(q.target),
                         q.crf,
                         q.vmaf,
                         q.steps.len()
@@ -811,10 +823,10 @@ impl Preview {
                 (Some(q), _) => (
                     Status::Done,
                     format!(
-                        "CRF {} reaches VMAF {:.1} (target {:.0}) · {} test encodes",
+                        "CRF {} reaches VMAF {:.1} (target {}) · {} test encodes",
                         q.crf,
                         q.vmaf,
-                        q.target,
+                        vmaf_label(q.target),
                         q.steps.len()
                     ),
                     "Run Again",
@@ -822,10 +834,10 @@ impl Preview {
                 (None, Some(r)) => (
                     Status::Waiting,
                     format!(
-                        "not searched — CRF {} is the default for {}p. Full analysis finds the CRF that reaches VMAF {:.0} (test encodes, about 2–10 min).",
+                        "not searched — CRF {} is the default for {}p. Full analysis finds the CRF that reaches VMAF {} (test encodes, about 2–10 min).",
                         rules::default_crf(r.video.encoder, &r.video.stream),
                         r.video.stream.height,
-                        rules::TARGET_VMAF
+                        vmaf_label(target)
                     ),
                     "Full Analysis",
                 ),

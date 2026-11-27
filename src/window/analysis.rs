@@ -149,7 +149,7 @@ impl Window {
             let progress = |e: QualityEvent| {
                 let _ = tx.send_blocking(QualityMsg::Event(e));
             };
-            let search = analysis::QualitySearch { encoder, preset, start_crf: start, target: rules::TARGET_VMAF };
+            let search = analysis::QualitySearch { encoder, preset, start_crf: start, target: rules::target_vmaf() };
             let result = analysis::find_quality(&info, &job, search, &cancel, &progress);
             let _ = tx.send_blocking(QualityMsg::Done(result));
         });
@@ -177,8 +177,8 @@ impl Window {
                             match result {
                                 Ok(q) => {
                                     win.toast(&format!(
-                                        "Full analysis: CRF {} reaches VMAF {:.1} (target {:.0})",
-                                        q.crf, q.vmaf, q.target
+                                        "Full analysis: CRF {} reaches VMAF {:.1} (target {})",
+                                        q.crf, q.vmaf, crate::util::vmaf_label(q.target)
                                     ));
                                     // Nov CRF → stara procena ne važi.
                                     win.update_analysis(&item, |a| {

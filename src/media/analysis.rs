@@ -843,9 +843,9 @@ mod tests {
 
     #[test]
     fn crf_override() {
-        let a: Vec<String> = ["-crf", "28", "-svtav1-params", "tune=0:film-grain=8:enable-hdr=1"].map(String::from).to_vec();
+        let a: Vec<String> = ["-crf", "28", "-svtav1-params", "tune=0:film-grain=8:mastering-display=x"].map(String::from).to_vec();
         let b = with_crf_no_grain(&a, 33);
         assert_eq!(b[1], "33");
-        assert_eq!(b[3], "tune=0:film-grain=0:enable-hdr=1");
+        assert_eq!(b[3], "tune=0:film-grain=0:mastering-display=x");
     }
 }

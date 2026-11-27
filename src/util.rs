@@ -33,6 +33,11 @@ pub fn format_bitrate(bps: u64) -> String {
     }
 }
 
+/// Ciljni VMAF: „95“ / „95.5“.
+pub fn vmaf_label(target: f64) -> String {
+    if (target - target.round()).abs() < 0.01 { format!("{target:.0}") } else { format!("{target:.1}") }
+}
+
 pub fn format_fps(fps: f64) -> String {
     let s = format!("{fps:.3}");
     s.trim_end_matches('0').trim_end_matches('.').to_string()

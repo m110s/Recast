@@ -172,7 +172,7 @@ impl JobGroup {
         let detected = crate::queue::settings::Detected {
             interlace: analysis.interlace,
             noise: analysis.noise.as_ref().map(|n| n.level()),
-            quality: analysis.quality.as_ref().map(|q| (q.encoder, q.crf)),
+            quality: analysis.quality.as_ref().map(|q| crate::queue::settings::FoundCrf::new(q.encoder, q.crf, q.target)),
         };
         JobSettings {
             template: self.is_season().then(|| template.map(|t| t.path_buf())).flatten(),

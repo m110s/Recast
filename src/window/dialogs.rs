@@ -99,6 +99,10 @@ impl Window {
             group.refresh_summary();
             self.update_job_bar();
             self.refresh_job_pages(true);
+            // Kartica Analysis (ciljni VMAF, podrazumevani CRF).
+            for item in group.items() {
+                self.refresh_if_selected(&item);
+            }
         }
         self.update_queue_header();
     }
@@ -376,6 +380,89 @@ fn fill_processing_page(page: &adw::PreferencesPage, system: Option<&crate::syst
         engine.add(&row);
     }
     page.add(&engine);
+    page.add(&quality_group(&cfg, mark));
+}
+
+/// Quality: ciljni VMAF pune analize + CRF bez analize po rezoluciji, po enkoderu.
+/// „Reset to Defaults“ vraća vrednosti u widgetima (njihovi handleri snimaju).
+fn quality_group(cfg: &settings::Settings, mark: Rc<dyn Fn()>) -> adw::PreferencesGroup {
+    let quality = group(
+        "Quality",
+        Some("Full Analysis finds the highest CRF that reaches the target VMAF; without it, the default CRF is used."),
+    );
+    let mut resets: Vec<Box<dyn Fn()>> = Vec::new();
+
+    let vmaf = adw::SpinRow::builder()
+        .title("Target VMAF")
+        .subtitle("93 – 95 good · 96 – 97 very good · 98+ close to the source, much larger files")
+        .adjustment(&gtk::Adjustment::new(cfg.target_vmaf, settings::VMAF_RANGE.0, settings::VMAF_RANGE.1, 0.5, 1.0, 0.0))
+        .digits(1)
+        .build();
+    {
+        let mark = mark.clone();
+        vmaf.connect_value_notify(move |r| {
+            settings::update(|s| s.target_vmaf = r.value());
+            mark();
+        });
+    }
+    resets.push(Box::new(glib::clone!(
+        #[weak]
+        vmaf,
+        move || vmaf.set_value(settings::DEFAULT_TARGET_VMAF)
+    )));
+    quality.add(&vmaf);
+
+    for (kind, tiers, defaults) in [
+        (EncoderKind::SvtAv1, cfg.svt_av1_crf, settings::DEFAULT_SVT_AV1_CRF),
+        (EncoderKind::X265, cfg.x265_crf, settings::DEFAULT_X265_CRF),
+    ] {
+        let summary = |t: settings::CrfTiers| format!("SD {} · HD {} · 4K {} — used without full analysis", t.sd, t.hd, t.uhd);
+        let expander = adw::ExpanderRow::builder().title(format!("{} Default CRF", kind.label())).subtitle(summary(tiers)).build();
+        type Field = fn(&mut settings::CrfTiers) -> &mut u8;
+        let fields: [(&str, u8, u8, Field); 3] = [
+            ("SD", tiers.sd, defaults.sd, |t| &mut t.sd),
+            ("HD (1080p)", tiers.hd, defaults.hd, |t| &mut t.hd),
+            ("4K (2160p)", tiers.uhd, defaults.uhd, |t| &mut t.uhd),
+        ];
+        for (title, value, default, field) in fields {
+            let row = adw::SpinRow::builder()
+                .title(title)
+                .subtitle(format!("Default {default}"))
+                .adjustment(&gtk::Adjustment::new(value as f64, 1.0, kind.max_crf() as f64, 1.0, 5.0, 0.0))
+                .build();
+            let mark = mark.clone();
+            let weak = expander.downgrade();
+            row.connect_value_notify(move |r| {
+                settings::update(|s| {
+                    let t = match kind {
+                        EncoderKind::SvtAv1 => &mut s.svt_av1_crf,
+                        EncoderKind::X265 => &mut s.x265_crf,
+                    };
+                    *field(t) = r.value() as u8;
+                });
+                if let Some(e) = weak.upgrade() {
+                    let cfg = settings::get();
+                    e.set_subtitle(&summary(match kind {
+                        EncoderKind::SvtAv1 => cfg.svt_av1_crf,
+                        EncoderKind::X265 => cfg.x265_crf,
+                    }));
+                }
+                mark();
+            });
+            resets.push(Box::new(glib::clone!(
+                #[weak]
+                row,
+                move || row.set_value(default as f64)
+            )));
+            expander.add_row(&row);
+        }
+        quality.add(&expander);
+    }
+
+    let reset = Button::builder().label("Reset to Defaults").valign(Align::Center).css_classes(["flat"]).build();
+    reset.connect_clicked(move |_| resets.iter().for_each(|f| f()));
+    quality.set_header_suffix(Some(&reset));
+    quality
 }
 
 // ---------------------------------------------------------------- Streams

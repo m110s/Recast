@@ -573,7 +573,7 @@ mod tests {
         s.edit_track(3, |t| t.keep = Some(false));
         let p = build(&i, &s, "/v/AV1/Film.mkv".into()).unwrap();
         let params = p.args.iter().position(|x| x == "-svtav1-params").map(|i| &p.args[i + 1]).unwrap();
-        assert!(params.contains("enable-hdr=1"));
+        assert!(!params.contains("enable-hdr"));
         assert!(params.contains("content-light=1000,400"));
         assert!(has(&p.args, &["-crf", "30"]));
         // Izbačena traka 1 → Opus je jedina, a:0.
@@ -676,7 +676,7 @@ mod tests {
             detected: Detected {
                 interlace: Some(Interlace { order: FieldOrder::Bff, tff: 0, bff: 900, progressive: 100, undetermined: 0 }),
                 noise: Some(NoiseLevel::Moderate),
-                quality: Some((EncoderKind::SvtAv1, 33)),
+                quality: Some(crate::queue::settings::FoundCrf::new(EncoderKind::SvtAv1, 33, rules::target_vmaf())),
             },
             crop: Crop::Rect(CropRect { w: 1920, h: 800, x: 0, y: 140 }),
             ..Default::default()

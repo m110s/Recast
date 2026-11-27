@@ -146,8 +146,8 @@ impl Window {
 
         let quality = adw::PreferencesGroup::builder().title("Quality").build();
         let res = format!("{}p", v.height);
-        let crf_why = if s.detected.quality.is_some_and(|q| q.0 == enc) {
-            format!("Lower = better quality, bigger file · from full analysis (VMAF {:.0})", rules::TARGET_VMAF)
+        let crf_why = if rules::found_crf(enc, &s.detected).is_some() {
+            format!("Lower = better quality, bigger file · from full analysis (VMAF {})", crate::util::vmaf_label(rules::target_vmaf()))
         } else {
             format!("Lower = better quality, bigger file · suggested for {res} (Full Analysis in Overview finds it by quality)")
         };

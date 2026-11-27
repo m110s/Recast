@@ -18,8 +18,27 @@ use crate::{
 pub struct Detected {
     pub interlace: Option<Interlace>,
     pub noise: Option<NoiseLevel>,
-    /// CRF iz pune analize (VMAF cilj) — važi samo za enkoder kojim je tražen.
-    pub quality: Option<(EncoderKind, u8)>,
+    /// CRF iz pune analize — važi samo za enkoder i ciljni VMAF kojim je tražen.
+    pub quality: Option<FoundCrf>,
+}
+
+/// CRF koji je puna analiza našla za enkoder i cilj (VMAF × 10, da `Detected` ostane `Eq`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FoundCrf {
+    pub encoder: EncoderKind,
+    pub crf: u8,
+    pub target_x10: u16,
+}
+
+impl FoundCrf {
+    pub fn new(encoder: EncoderKind, crf: u8, target: f64) -> Self {
+        Self { encoder, crf, target_x10: (target * 10.0).round() as u16 }
+    }
+
+    /// Tražen za ovaj enkoder i ovaj cilj.
+    pub fn applies(&self, encoder: EncoderKind, target: f64) -> bool {
+        self.encoder == encoder && self.target_x10 == (target * 10.0).round() as u16
+    }
 }
 
 /// Rezultat analize crnih traka (zamrznut iz kadrova).
