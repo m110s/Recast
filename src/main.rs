@@ -9,6 +9,7 @@ mod queue;
 mod recent;
 mod settings;
 mod sidebar;
+mod speed;
 mod system;
 mod util;
 mod window;

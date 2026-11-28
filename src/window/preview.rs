@@ -121,9 +121,36 @@ fn estimate_text(e: &Estimate, info: &MediaInfo, r: &plan::Resolved) -> String {
     }
     let fps = r.video.stream.fps.unwrap_or(24.0);
     if e.fps > 0.0 {
-        parts.push(format!("encode ≈ {} ({:.1} fps)", format_duration(d * fps / e.fps), e.fps));
+        // Brzina probnog enkoda × odnos naučen iz pravih enkoda iste grupe (`speed`).
+        let bucket = crate::speed::bucket(r.video.encoder, r.video.preset, r.video.stream.height);
+        let (real, how) = match crate::speed::factor(&bucket) {
+            Some(f) => (e.fps * f.ratio, "calibrated"),
+            None => (e.fps, "uncalibrated"),
+        };
+        parts.push(format!("encode ≈ {} ({real:.1} fps, {how})", format_duration(d * fps / real)));
     }
     parts.join(" · ")
+}
+
+/// Tooltip reda Estimate: odakle je vreme enkoda.
+fn estimate_tip(e: &Estimate, r: &plan::Resolved) -> String {
+    let bucket = crate::speed::bucket(r.video.encoder, r.video.preset, r.video.stream.height);
+    match crate::speed::factor(&bucket) {
+        Some(f) => format!(
+            "Size from a test encode of 3 short clips. Time: the test encode ran at {:.1} fps; real encodes with these settings ({}) were {:.2}× that speed (learned from {} encode{}), so ≈ {:.1} fps.",
+            e.fps,
+            bucket.replace('|', " · "),
+            f.ratio,
+            f.encodes,
+            if f.encodes == 1 { "" } else { "s" },
+            e.fps * f.ratio
+        ),
+        None => format!(
+            "Size from a test encode of 3 short clips. Time: the test encode speed ({:.1} fps) — short clips include encoder start-up, so for 4K the real encode is usually much faster. After the first full encode with these settings ({}) the time is calibrated.",
+            e.fps,
+            bucket.replace('|', " · ")
+        ),
+    }
 }
 
 mod imp {
@@ -851,8 +878,10 @@ impl Preview {
                     "Estimate",
                     &text,
                 );
-                if stale && !estimate_busy {
+                if stale {
                     tip("The video settings changed after the test encode, so the size and time are for the old settings. Re-estimate runs it again.");
+                } else if !estimate_busy {
+                    tip(&estimate_tip(e, r));
                 }
             }
             _ if estimate_busy => add(Status::Busy, "Estimate", "test encode of 3 short clips…"),

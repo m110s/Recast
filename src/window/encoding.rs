@@ -20,7 +20,8 @@ use gtk::{gio, glib, glib::clone};
 use super::Window;
 use crate::{
     encode::{plan, run},
-    queue::{EncodeState, ItemState, QueueItem},
+    media::MediaInfo,
+    queue::{EncodeState, ItemState, JobGroup, QueueItem},
     util::{format_duration, format_size},
 };
 
@@ -306,6 +307,9 @@ impl Window {
         item.set_encode_text(format!("Starting · {} · {}", p.video, p.audio));
 
         let (running, rx) = run::start(p.args.clone(), p.duration);
+        // Za kalibraciju procene: vreme samog enkoda (bez ffprobe-a / analize pre njega).
+        let encode_started = Instant::now();
+        let mut last_frame = 0u64;
         imp.running.replace(Some(running));
         self.update_queue_controls();
         self.refresh_queue_rows();
@@ -324,6 +328,7 @@ impl Window {
                         window.clear();
                     }
                     let now = Instant::now();
+                    last_frame = last_frame.max(pr.frame);
                     window.push_back((now, pr.out_time, pr.frame));
                     while window.len() > 2 && window.front().is_some_and(|f| now - f.0 > Duration::from_secs(30)) {
                         window.pop_front();
@@ -384,6 +389,8 @@ impl Window {
                 ));
                 // Napomene (DV → HDR10, Atmos) se ne ponavljaju ovde — videle su se
                 // u kartici Analysis / Tracks dok se posao podešavao.
+                let secs = encode_started.elapsed().saturating_sub(imp.paused_total.get()).as_secs_f64();
+                self.learn_speed(item, &info, &group, &p, last_frame, secs);
                 self.update_queue_header();
                 Outcome::Done
             }
@@ -400,6 +407,20 @@ impl Window {
                 }
             }
         }
+    }
+
+    /// Kalibracija procene vremena (`speed`): prava brzina prema probnom enkodu sa
+    /// ISTIM video podešavanjima. Kratki izvori se ne uče (meri se pokretanje).
+    fn learn_speed(&self, item: &QueueItem, info: &MediaInfo, group: &JobGroup, p: &plan::EncodePlan, frames: u64, secs: f64) {
+        if p.duration < crate::speed::MIN_SOURCE_SECS || frames == 0 || secs <= 0.0 {
+            return;
+        }
+        let Some(r) = plan::resolve(info, &group.settings()) else { return };
+        let Some(e) = item.analysis().and_then(|a| a.estimate).filter(|e| e.key == plan::video_key(&r.video)) else {
+            return;
+        };
+        let bucket = crate::speed::bucket(r.video.encoder, r.video.preset, r.video.stream.height);
+        crate::speed::learn(&bucket, frames as f64 / secs, e.fps);
     }
 
     fn fail(&self, item: &QueueItem, msg: &str) -> Outcome {
