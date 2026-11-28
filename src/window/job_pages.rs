@@ -293,13 +293,46 @@ impl Window {
             .build();
         align_info_row(&hdr);
         picture.add(&hdr);
-        if v.hdr.dolby_vision.is_some() {
-            let dv = adw::ActionRow::builder()
-                .title("Dolby Vision")
-                .subtitle("Not carried over — the output is HDR10 (base layer). Profile 5 sources will show wrong colors.")
-                .build();
-            align_info_row(&dv);
-            picture.add(&dv);
+        if let Some(dvc) = &v.hdr.dolby_vision {
+            // Zadržavanje DV (korisnik 2026-11-28: podrazumevano isključeno, uključuje se
+            // ručno po poslu): SVT-AV1 + HEVC izvor + dovi_tool.
+            let encoder = s.encoder.unwrap_or(crate::settings::get().encoder);
+            let dovi_tool = system.as_ref().is_none_or(|s| s.dovi_tool);
+            let blocked = if encoder != crate::encode::EncoderKind::SvtAv1 {
+                Some("Only HDR10 with x265 for now — Dolby Vision is kept only with SVT-AV1")
+            } else if v.codec != "hevc" {
+                Some("Only HDR10 — Dolby Vision can be kept only from an HEVC source")
+            } else if v.fps_rational.is_none() {
+                Some("Only HDR10 — the frame rate of the source is unknown")
+            } else if !dovi_tool {
+                Some("Only HDR10 — keeping Dolby Vision needs dovi_tool (sudo pacman -S dovi-tool)")
+            } else {
+                None
+            };
+            match blocked {
+                Some(why) => {
+                    let dv = adw::ActionRow::builder().title("Dolby Vision").build();
+                    dv.set_use_markup(false);
+                    dv.set_subtitle(why);
+                    align_info_row(&dv);
+                    picture.add(&dv);
+                }
+                None => {
+                    let hint = match (dvc.profile, dvc.has_el) {
+                        (5, _) => "P5 → AV1 DV P10.0: no HDR10 base — plays correctly only with Dolby Vision",
+                        (7, true) => "P7 → AV1 DV P10.1 (HDR10 compatible): RPU converted like P8.1, enhancement layer dropped",
+                        _ => "→ AV1 DV P10.1 (HDR10 compatible); players without AV1 Dolby Vision play HDR10",
+                    };
+                    picture.add(&self.combo_row(
+                        "Dolby Vision",
+                        hint,
+                        &["HDR10 Only", "Keep Dolby Vision"],
+                        0,
+                        s.dolby_vision.map(u32::from),
+                        |s, v| s.dolby_vision = v.map(|v| v == 1),
+                    ));
+                }
+            }
         }
         page.add(&picture);
 

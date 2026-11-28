@@ -133,6 +133,8 @@ pub struct JobSettings {
     /// Dodatni parametri enkodera; `None` = Preferences.
     pub extra_params: Option<String>,
     pub ten_bit: Option<bool>,
+    /// Zadrži Dolby Vision (RPU kroz dovi_tool → AV1 DV P10); `None` = isključeno (HDR10).
+    pub dolby_vision: Option<bool>,
     /// Razmak ključnih kadrova u sekundama.
     pub keyint_secs: Option<u32>,
     pub tracks: BTreeMap<u32, TrackEdit>,

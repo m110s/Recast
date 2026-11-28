@@ -306,7 +306,7 @@ impl Window {
         item.set_progress(0.0);
         item.set_encode_text(format!("Starting · {} · {}", p.video, p.audio));
 
-        let (running, rx) = run::start(p.args.clone(), p.duration);
+        let (running, rx) = run::start(p.args.clone(), p.duration, p.dovi.clone());
         // Za kalibraciju procene: vreme samog enkoda (bez ffprobe-a / analize pre njega).
         let encode_started = Instant::now();
         let mut last_frame = 0u64;

@@ -55,6 +55,26 @@ pub struct EncodePlan {
     /// (vide se u Analysis / Tracks dok se posao podešava) — ostaju za testove i dijagnozu.
     #[allow(dead_code)]
     pub warnings: Vec<String>,
+    /// Dolby Vision: video ulaz 1 dolazi kroz pipe (ffmpeg → dovi_tool → stdin).
+    pub dovi: Option<DoviPipe>,
+}
+
+/// Pipe za Dolby Vision: `extract` (ffmpeg, HEVC tok bez enkoda) | `convert` (dovi_tool:
+/// RPU → P8.1 bez NLQ / EL, L5 na 0 posle crop-a) | glavni ffmpeg (`-f hevc -i pipe:0`).
+/// ffmpeg sam ne menja RPU (prenosi NLQ iz P7 FEL i L5 izvora i posle crop-a).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DoviPipe {
+    pub extract: Vec<String>,
+    pub convert: Vec<String>,
+}
+
+/// Kako se Dolby Vision zadržava (razrešeno u `resolve`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DoviKeep {
+    /// dovi_tool `-m`: 2 = P7 / P8 → 8.1 (bez NLQ / EL), 0 = RPU netaknut (P5).
+    pub mode: u8,
+    /// Frame rate sirovog HEVC toka za `-r` („24000/1001“).
+    pub fps: String,
 }
 
 // ---------------------------------------------------------------- razrešene vrednosti
@@ -77,6 +97,8 @@ pub struct ResolvedVideo {
     pub crop: Option<CropRect>,
     /// Deinterlace (bwdif) sa redosledom polja (`None` = progresivno / isključeno).
     pub deinterlace: Option<FieldOrder>,
+    /// Dolby Vision se zadržava (samo SVT-AV1, HEVC izvor sa DV, uključeno u kartici Video).
+    pub dolby_vision: Option<DoviKeep>,
     pub language: Option<String>,
     pub title: Option<String>,
 }
@@ -208,6 +230,7 @@ pub fn resolve(info: &MediaInfo, s: &JobSettings) -> Option<Resolved> {
                 _ => FieldOrder::Tff,
             }
         }),
+        dolby_vision: dovi_keep(v, encoder, s.dolby_vision.unwrap_or(false)),
         language: ve.language.or_else(|| v.language.clone()),
         // Preferences › Streams › Remove Video Track Name.
         title: ve.title.or_else(|| if cfg.clear_video_track_name { None } else { v.title.clone() }),
@@ -273,6 +296,16 @@ pub fn resolve(info: &MediaInfo, s: &JobSettings) -> Option<Resolved> {
     Some(Resolved { video, audio, subtitles })
 }
 
+/// Dolby Vision ostaje samo ako je uključen, enkoder je SVT-AV1 (ffmpeg pravi AV1 DV
+/// P10; x265 traži VBV — kasnije), izvor je HEVC sa DV i frame rate je poznat.
+pub fn dovi_keep(v: &VideoStream, encoder: EncoderKind, on: bool) -> Option<DoviKeep> {
+    let dv = v.hdr.dolby_vision.as_ref()?;
+    if !on || encoder != EncoderKind::SvtAv1 || v.codec != "hevc" {
+        return None;
+    }
+    Some(DoviKeep { mode: if dv.profile == 5 { 0 } else { 2 }, fps: v.fps_rational.clone()? })
+}
+
 /// Kratak opis za red u Queue tabu i traku posla.
 pub fn describe(info: &MediaInfo, s: &JobSettings) -> String {
     let Some(r) = resolve(info, s) else { return "No video stream".into() };
@@ -292,6 +325,9 @@ pub fn describe(info: &MediaInfo, s: &JobSettings) -> String {
     }
     if v.deinterlace.is_some() {
         parts.push("deinterlace".into());
+    }
+    if v.dolby_vision.is_some() {
+        parts.push("DV".into());
     }
     match (s.crop, s.crop_choice, v.crop) {
         (Crop::Detect, None, _) => parts.push("crop: auto".into()),
@@ -400,13 +436,48 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
     a.push("-i".into());
     a.push(info.path.to_string_lossy().into_owned());
 
-    // ---- video
-    a.extend(["-map".into(), format!("0:{}", src.index)]);
-    let job = video_job(v);
+    // ---- video (Dolby Vision: ulaz 1 = HEVC tok sa prerađenim RPU-om iz pipe-a)
+    let mut job = video_job(v);
+    let dovi = v.dolby_vision.as_ref().map(|dk| {
+        a.extend(["-f", "hevc", "-r", dk.fps.as_str(), "-i", "pipe:0"].map(String::from));
+        a.extend(["-map".into(), "1:v:0".into()]);
+        // `-dolbyvision 1`: libsvtav1 piše RPU iz kadrova (AV1 DV profil 10).
+        if let Some(i) = job.codec_args.iter().position(|x| x == "-dolbyvision") {
+            job.codec_args[i + 1] = "1".into();
+        }
+        let mut convert = vec!["-m".to_string(), dk.mode.to_string()];
+        if v.crop.is_some() {
+            // L5 (active area) izvora opisuje crne trake koje crop uklanja.
+            convert.push("--crop".into());
+        }
+        convert.extend(["convert", "--discard", "-", "-o", "/dev/stdout"].map(String::from));
+        DoviPipe {
+            extract: vec![
+                "-v".into(),
+                "error".into(),
+                "-nostdin".into(),
+                "-i".into(),
+                info.path.to_string_lossy().into_owned(),
+                "-map".into(),
+                format!("0:{}", src.index),
+                "-c:v".into(),
+                "copy".into(),
+                "-bsf:v".into(),
+                "hevc_mp4toannexb".into(),
+                "-f".into(),
+                "hevc".into(),
+                "-".into(),
+            ],
+            convert,
+        }
+    });
+    if dovi.is_none() {
+        a.extend(["-map".into(), format!("0:{}", src.index)]);
+    }
     if let Some(f) = &job.filter {
         a.extend(["-filter:v:0".into(), f.clone()]);
     }
-    if src.hdr.dolby_vision.is_some() {
+    if src.hdr.dolby_vision.is_some() && dovi.is_none() {
         warnings.push("Dolby Vision is not carried over — the output is HDR10 (base layer)".into());
     }
     let hdr = src.hdr.transfer.is_some();
@@ -427,7 +498,9 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
         }
     }
     clear_stale_tags(&mut a, "v:0");
-    track_metadata(&mut a, "v:0", changed(&v.language, &src.language), changed(&v.title, &src.title), None);
+    // Iz pipe-a nema oznaka trake izvora, pa se jezik / naslov tada uvek pišu.
+    let (src_lang, src_title) = if dovi.is_some() { (None, None) } else { (src.language.clone(), src.title.clone()) };
+    track_metadata(&mut a, "v:0", changed(&v.language, &src_lang), changed(&v.title, &src_title), None);
     let mut video = format!(
         "{} CRF {} · {} · {}",
         v.encoder.label(),
@@ -444,7 +517,9 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
     if v.deinterlace.is_some() {
         video.push_str(" · deinterlace");
     }
-    if hdr {
+    if dovi.is_some() {
+        video.push_str(" · Dolby Vision");
+    } else if hdr {
         video.push_str(" · HDR10");
     }
 
@@ -493,7 +568,7 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
     }
     a.extend(["-f".into(), "matroska".into(), part.to_string_lossy().into_owned()]);
 
-    Ok(EncodePlan { args: a, output, part, duration, video, audio: audio_summary(&r.audio), warnings })
+    Ok(EncodePlan { args: a, output, part, duration, video, audio: audio_summary(&r.audio), warnings, dovi })
 }
 
 /// Video deo komande (filter + enkoder) — isti za pravi enkod i test enkode analize.
@@ -626,7 +701,9 @@ mod tests {
 
     #[test]
     fn sdr_movie() {
-        let s = JobSettings { crop: Crop::Rect(CropRect { w: 1920, h: 800, x: 0, y: 140 }), ..Default::default() };
+        let mut s = JobSettings { crop: Crop::Rect(CropRect { w: 1920, h: 800, x: 0, y: 140 }), ..Default::default() };
+        // Ista jezik kao TrueHD — po pravilu „jedna traka po jeziku“ bi bila izbačena.
+        s.edit_track(2, |t| t.keep = Some(true));
         let p = build(&info(), &s, "/v/AV1/Film.mkv".into()).unwrap();
         let a = &p.args;
         assert!(has(a, &["-map", "0:0"]));
@@ -665,6 +742,7 @@ mod tests {
         i.video[0].height = 2160;
         let mut s = JobSettings::default();
         s.edit_track(1, |t| t.keep = Some(false));
+        s.edit_track(2, |t| t.keep = Some(true));
         s.edit_track(3, |t| t.keep = Some(false));
         let p = build(&i, &s, "/v/AV1/Film.mkv".into()).unwrap();
         let params = p.args.iter().position(|x| x == "-svtav1-params").map(|i| &p.args[i + 1]).unwrap();
@@ -725,7 +803,10 @@ mod tests {
             t.title = Some("Glavni & 2.0".into());
             t.default = Some(true);
         });
-        s.edit_track(2, |t| t.codec = Some(AudioCodec::Flac));
+        s.edit_track(2, |t| {
+            t.keep = Some(true);
+            t.codec = Some(AudioCodec::Flac);
+        });
         s.edit_track(3, |t| t.forced = Some(true));
         let p = build(&info(), &s, "/v/AV1/Film.mkv".into()).unwrap();
         let a = &p.args;
@@ -743,6 +824,41 @@ mod tests {
         assert!(has(a, &["-disposition:s:0", "forced"]));
         assert!(has(a, &["-metadata", "title=Antz (1998)"]));
         assert_eq!(p.warnings.len(), 1);
+    }
+
+    #[test]
+    fn dolby_vision_kept() {
+        let mut i = info();
+        i.video[0].codec = "hevc".into();
+        i.video[0].fps_rational = Some("24000/1001".into());
+        i.video[0].hdr = HdrInfo {
+            transfer: Some(Transfer::Pq),
+            dolby_vision: Some(crate::media::probe::DoviConfig { profile: 7, level: 6, compat_id: 6, has_el: true }),
+            ..Default::default()
+        };
+        // Podrazumevano isključeno: HDR10, bez pipe-a.
+        let p = build(&i, &JobSettings::default(), "/v/Film_(1).mkv".into()).unwrap();
+        assert!(p.dovi.is_none() && has(&p.args, &["-dolbyvision", "0"]) && has(&p.args, &["-map", "0:0"]));
+        // Uključeno + crop: ulaz 1 iz pipe-a, `-dolbyvision 1`, dovi_tool P8.1 + --crop.
+        let s = JobSettings {
+            dolby_vision: Some(true),
+            crop: Crop::Rect(CropRect { w: 1920, h: 800, x: 0, y: 140 }),
+            ..Default::default()
+        };
+        let p = build(&i, &s, "/v/Film_(1).mkv".into()).unwrap();
+        let a = &p.args;
+        assert!(has(a, &["-f", "hevc", "-r", "24000/1001", "-i", "pipe:0", "-map", "1:v:0"]));
+        assert!(!has(a, &["-map", "0:0"]));
+        assert!(has(a, &["-dolbyvision", "1"]));
+        // Audio i dalje iz izvora (ulaz 0).
+        assert!(has(a, &["-map", "0:1", "-c:a:0", "copy"]));
+        let d = p.dovi.unwrap();
+        assert_eq!(d.convert, ["-m", "2", "--crop", "convert", "--discard", "-", "-o", "/dev/stdout"]);
+        assert!(has(&d.extract, &["-map", "0:0", "-c:v", "copy", "-bsf:v", "hevc_mp4toannexb", "-f", "hevc", "-"]));
+        assert!(p.video.contains("Dolby Vision") && describe(&i, &s).contains("DV"));
+        // x265: DV se ne zadržava.
+        let s = JobSettings { dolby_vision: Some(true), encoder: Some(EncoderKind::X265), ..Default::default() };
+        assert!(build(&i, &s, "/v/Film_(1).mkv".into()).unwrap().dovi.is_none());
     }
 
     #[test]

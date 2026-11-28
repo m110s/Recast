@@ -87,10 +87,39 @@ pub fn auto_deinterlace(d: &Detected) -> bool {
     d.interlace.is_some_and(|i| i.is_interlaced())
 }
 
-/// Atmos (TrueHD / E-AC-3 JOC) se kopira — Opus gubi objekte. Opus ostaje Opus.
-/// Ostalo → Opus.
+/// Atmos (TrueHD / E-AC-3 JOC) se kopira — Opus gubi objekte (Preferences › Streams ›
+/// Atmos Tracks može da ga pretvori u Opus). Opus ostaje Opus. Ostalo → Opus.
 pub fn default_codec(a: &AudioStream) -> AudioCodec {
-    if is_atmos(a) || a.codec == "opus" { AudioCodec::Copy } else { AudioCodec::Opus }
+    default_codec_with(a, crate::settings::get().atmos_to_opus)
+}
+
+fn default_codec_with(a: &AudioStream, atmos_to_opus: bool) -> AudioCodec {
+    if (is_atmos(a) && !atmos_to_opus) || a.codec == "opus" { AudioCodec::Copy } else { AudioCodec::Opus }
+}
+
+/// Kvalitet izvora audio trake (veće = bolje) za izbor jedne trake po jeziku:
+/// lossless sa objektima > lossless > lossy sa objektima > lossy; pa kanali, pa bitrate.
+pub fn audio_quality(a: &AudioStream) -> (u8, u32, u64) {
+    let profile = a.profile.as_deref().unwrap_or("");
+    let tier = match a.codec.as_str() {
+        "truehd" if is_atmos(a) => 100,
+        "dts" if profile.contains("DTS:X") => 98,
+        "truehd" | "mlp" => 90,
+        "dts" if profile.contains("MA") => 90,
+        "flac" | "alac" => 85,
+        c if c.starts_with("pcm_") => 85,
+        "eac3" if is_atmos(a) => 70,
+        "dts" if profile.contains("HRA") => 65,
+        "eac3" => 60,
+        "dts" if profile.contains("Express") => 40,
+        "dts" => 55,
+        "ac3" => 50,
+        "opus" => 45,
+        "aac" => 40,
+        "vorbis" => 35,
+        _ => 30,
+    };
+    (tier, a.channels.unwrap_or(0), a.bit_rate.unwrap_or(0))
 }
 
 /// Opus po kanalima: mono 96k, 2.0 192k, do 5.1 384k, 7.1 512k.
@@ -127,7 +156,39 @@ pub fn auto_keep_audio(audio: &[AudioStream], cfg: &Settings) -> Vec<bool> {
         let i = audio.iter().position(|a| a.default).unwrap_or(0);
         keep[i] = true;
     }
+    // Jedna traka po jeziku: od izabranih istog jezika ostaje najbolja (pri jednakom
+    // kvalitetu prva). Npr. TrueHD Atmos + AC-3 5.1 eng → samo TrueHD Atmos.
+    if cfg.one_audio_per_language {
+        let langs: Vec<String> = audio.iter().map(|a| primary_language(a.language.as_deref())).collect();
+        for i in 0..audio.len() {
+            if !keep[i] {
+                continue;
+            }
+            let better = (0..audio.len()).any(|j| {
+                j != i && keep[j] && langs[j] == langs[i] && {
+                    let (qi, qj) = (audio_quality(&audio[i]), audio_quality(&audio[j]));
+                    qj > qi || (qj == qi && j < i)
+                }
+            });
+            if better {
+                keep[i] = false;
+            }
+        }
+    }
     keep
+}
+
+/// Primarni jezik trake („eng“ / „en“ / „en-US“ → „en“), prazno → „und“.
+fn primary_language(language: Option<&str>) -> String {
+    let lang = language.unwrap_or("").trim().to_ascii_lowercase();
+    let lang = match lang.as_str() {
+        "" => "und".to_string(),
+        "scc" => "sr".to_string(),
+        "scr" => "hr".to_string(),
+        other => other.to_string(),
+    };
+    let p = lang.split('-').next().unwrap_or(&lang).to_string();
+    catalog::find_language(&p).map(|l| l.tag.to_string()).unwrap_or(p)
 }
 
 /// Titlovi na jezicima sa liste, bez komentara.
@@ -202,6 +263,36 @@ mod tests {
 
     fn audio(codec: &str, ch: u32, profile: Option<&str>) -> AudioStream {
         AudioStream { codec: codec.into(), channels: Some(ch), profile: profile.map(Into::into), ..Default::default() }
+    }
+
+    #[test]
+    fn one_audio_per_language() {
+        let cfg = Settings::default();
+        let t = |codec: &str, ch: u32, profile: Option<&str>, lang: &str, default: bool| AudioStream {
+            language: Some(lang.into()),
+            default,
+            ..audio(codec, ch, profile)
+        };
+        // RoP: TrueHD Atmos 7.1 + DD 5.1 (default) eng → samo TrueHD Atmos.
+        let rop = [t("truehd", 8, Some("Dolby TrueHD + Dolby Atmos"), "eng", false), t("ac3", 6, None, "eng", true)];
+        assert_eq!(auto_keep_audio(&rop, &cfg), vec![true, false]);
+        // DTS-HD MA ispred DTS jezgra i E-AC-3; drugi jezik (default) ostaje.
+        let mix = [t("dts", 6, Some("DTS"), "eng", false), t("dts", 8, Some("DTS-HD MA"), "en", false), t("eac3", 6, None, "eng", false), t("ac3", 6, None, "ger", true)];
+        assert_eq!(auto_keep_audio(&mix, &cfg), vec![false, true, false, true]);
+        // Isti kodek: više kanala, pa veći bitrate.
+        let same = [AudioStream { bit_rate: Some(448_000), ..t("ac3", 6, None, "eng", false) }, AudioStream { bit_rate: Some(640_000), ..t("ac3", 6, None, "eng", false) }];
+        assert_eq!(auto_keep_audio(&same, &cfg), vec![false, true]);
+        // Isključeno u Preferences → obe.
+        let all = Settings { one_audio_per_language: false, ..Settings::default() };
+        assert_eq!(auto_keep_audio(&rop, &all), vec![true, true]);
+    }
+
+    #[test]
+    fn atmos_rule() {
+        let atmos = audio("truehd", 8, Some("Dolby TrueHD + Dolby Atmos"));
+        assert_eq!(default_codec_with(&atmos, false), AudioCodec::Copy);
+        assert_eq!(default_codec_with(&atmos, true), AudioCodec::Opus);
+        assert_eq!(default_codec_with(&audio("opus", 2, None), true), AudioCodec::Copy);
     }
 
     #[test]

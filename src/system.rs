@@ -36,6 +36,8 @@ pub struct SystemInfo {
     /// None = vainfo nije dostupan, pa podrška GPU-a nije proverena.
     pub vaapi_gpu: Option<bool>,
     pub mpv: bool,
+    /// dovi_tool — samo za „Keep Dolby Vision“ (RPU → P8.1, L5 posle crop-a).
+    pub dovi_tool: bool,
     pub cpu_model: String,
     pub cores: Option<usize>,
     pub threads: usize,
@@ -48,6 +50,7 @@ impl SystemInfo {
         let mut s = SystemInfo {
             threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
             mpv: glib::find_program_in_path("mpv").is_some(),
+            dovi_tool: glib::find_program_in_path("dovi_tool").is_some(),
             ..Default::default()
         };
 
@@ -143,6 +146,15 @@ impl SystemInfo {
 
         let (value, severity) = flag(self.mpv, Warn, "available", "missing — Open in Player uses the default player, without seeking");
         v.push(Check { name: "mpv", value, severity });
+
+        // Samo za Dolby Vision (opcija u kartici Video) — bez njega izlaz je HDR10.
+        let (value, severity) = flag(
+            self.dovi_tool,
+            Info,
+            "available",
+            "not installed — only needed to keep Dolby Vision (sudo pacman -S dovi-tool)",
+        );
+        v.push(Check { name: "dovi_tool", value, severity });
 
         let cores = self.cores.map(|c| format!("{c} cores / ")).unwrap_or_default();
         let model = if self.cpu_model.is_empty() { String::new() } else { format!(" · {}", self.cpu_model) };

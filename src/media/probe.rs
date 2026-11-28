@@ -45,6 +45,9 @@ pub struct VideoStream {
     pub color: ColorInfo,
     pub field_order: Option<String>,
     pub fps: Option<f64>,
+    /// Frame rate kao razlomak iz ffprobe-a („24000/1001“) — za `-r` sirovog HEVC toka
+    /// (Dolby Vision kroz dovi_tool).
+    pub fps_rational: Option<String>,
     pub sar: Option<String>,
     pub dar: Option<String>,
     pub bit_rate: Option<u64>,
@@ -386,6 +389,11 @@ impl VideoStream {
                 .as_deref()
                 .and_then(parse_rational)
                 .or_else(|| s.r_frame_rate.as_deref().and_then(parse_rational)),
+            fps_rational: [s.avg_frame_rate.as_deref(), s.r_frame_rate.as_deref()]
+                .into_iter()
+                .flatten()
+                .find(|r| parse_rational(r).is_some())
+                .map(String::from),
             sar: s.sample_aspect_ratio.clone(),
             dar: s.display_aspect_ratio.clone(),
             bit_rate: stream_bitrate(&s),

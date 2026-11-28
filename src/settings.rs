@@ -82,6 +82,11 @@ pub struct Settings {
     pub clear_video_track_name: bool,
     /// Prva zadržana audio traka postaje default kad nijedna nije.
     pub fallback_default_audio: bool,
+    /// Jedna audio traka po jeziku — najbolja iz izvora (TrueHD Atmos > TrueHD / DTS-HD MA
+    /// > … > AC-3), ostale istog jezika se izbacuju (korisnik 2026-11-28).
+    pub one_audio_per_language: bool,
+    /// Atmos trake (TrueHD / E-AC-3 JOC) se pretvaraju u Opus (gube objekte) umesto kopije.
+    pub atmos_to_opus: bool,
 
     // ---- Languages: ponuda u meniju Language (kartica Tracks), ovim redom.
     pub languages: Vec<String>,
@@ -147,6 +152,8 @@ impl Default for Settings {
             auto_select_subtitle_languages: to_vec(&["sr", "hr", "en"]),
             clear_video_track_name: true,
             fallback_default_audio: true,
+            one_audio_per_language: true,
+            atmos_to_opus: false,
             languages: to_vec(catalog::DEFAULT_LANGUAGES),
             target_vmaf: DEFAULT_TARGET_VMAF,
             svt_av1_hdr_crf: DEFAULT_SVT_AV1_HDR_CRF,

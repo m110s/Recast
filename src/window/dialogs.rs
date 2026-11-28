@@ -715,6 +715,18 @@ fn fill_streams_page(page: &adw::PreferencesPage, dialog: &adw::PreferencesDialo
             },
         ));
     }
+    {
+        let mark = mark.clone();
+        auto.add(&switch_row(
+            "One Audio Track per Language",
+            "Keep only the best source track of each language (TrueHD Atmos > TrueHD / DTS-HD MA > E-AC-3 > AC-3)",
+            cfg.one_audio_per_language,
+            move |v| {
+                settings::update(|s| s.one_audio_per_language = v);
+                mark();
+            },
+        ));
+    }
     page.add(&auto);
 
     page.add(&prefs_lists::create_sortable_group(
@@ -748,15 +760,30 @@ fn fill_streams_page(page: &adw::PreferencesPage, dialog: &adw::PreferencesDialo
             },
         ));
     }
-    tracks.add(&switch_row(
-        "Default Audio Fallback",
-        "Mark the first kept audio track as default when none is marked",
-        cfg.fallback_default_audio,
-        move |v| {
-            settings::update(|s| s.fallback_default_audio = v);
-            mark();
-        },
-    ));
+    {
+        let mark = mark.clone();
+        tracks.add(&switch_row(
+            "Default Audio Fallback",
+            "Mark the first kept audio track as default when none is marked",
+            cfg.fallback_default_audio,
+            move |v| {
+                settings::update(|s| s.fallback_default_audio = v);
+                mark();
+            },
+        ));
+    }
+    // Atmos: kopija čuva objekte (veliko), Opus ih gubi (ostaje 7.1 osnova).
+    let atmos = combo_row(
+        "Atmos Tracks",
+        "Copy keeps the Atmos objects (large); Opus keeps only the 7.1 bed",
+        &["Copy Original", "Convert to Opus"],
+        u32::from(cfg.atmos_to_opus),
+    );
+    atmos.connect_selected_notify(move |r| {
+        settings::update(|s| s.atmos_to_opus = r.selected() == 1);
+        mark();
+    });
+    tracks.add(&atmos);
     page.add(&tracks);
 }
 
