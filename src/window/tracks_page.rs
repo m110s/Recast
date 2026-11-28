@@ -114,7 +114,7 @@ pub struct TracksState {
     pub store: RefCell<Option<gio::ListStore>>,
     pub selection: RefCell<Option<gtk::SingleSelection>>,
     pub scroller: RefCell<Option<gtk::ScrolledWindow>>,
-    pub panel: RefCell<Option<gtk::Box>>,
+    pub panel: RefCell<Option<gtk::Frame>>,
     pub panel_title: RefCell<Option<(gtk::Image, gtk::Label)>>,
     /// Kratka napomena pored naslova panela („Atmos objects lost“, neutralna oznaka).
     pub panel_note: RefCell<Option<gtk::Label>>,
@@ -264,17 +264,21 @@ impl Window {
         frame.set_vexpand(true);
         frame.set_child(Some(&streams_box));
 
-        // Panel izabrane trake (ispod; vidljiv samo dok je traka izabrana).
+        // Panel izabrane trake (ispod; vidljiv samo dok je traka izabrana) — kartica
+        // kao „Tracks“ (`view card`, korisnik 2026-11-28): zaglavlje u kartici (iste
+        // margine kao zaglavlje tabele), linija, pa redovi bez sopstvenog okvira.
         let panel_header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        panel_header.set_margin_top(8);
+        panel_header.set_margin_bottom(4);
         panel_header.set_margin_start(12);
-        panel_header.set_margin_end(12);
-        panel_header.set_margin_bottom(6);
+        panel_header.set_margin_end(8);
+        // Visina kao zaglavlje tabele (tamo je ravno dugme Reset to Auto).
+        panel_header.set_height_request(34);
         let image = gtk::Image::new();
         image.add_css_class("accent");
         let label = gtk::Label::new(None);
         label.add_css_class("heading");
         label.set_halign(gtk::Align::Start);
-        label.set_hexpand(true);
         label.set_ellipsize(pango::EllipsizeMode::Middle);
         let note = gtk::Label::new(None);
         note.add_css_class("note-tag");
@@ -289,20 +293,27 @@ impl Window {
         panel_header.append(&spacer);
         let list = gtk::ListBox::new();
         list.set_selection_mode(gtk::SelectionMode::None);
-        list.add_css_class("boxed-list");
-        list.add_css_class("frame");
+        list.set_show_separators(true);
+        list.add_css_class("card-list");
         let list_scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_height(true)
             .max_content_height(420)
             .child(&list)
             .build();
-        let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let panel_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        panel_box.append(&panel_header);
+        panel_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        panel_box.append(&list_scroll);
+        let panel = gtk::Frame::new(None);
+        panel.add_css_class("view");
+        panel.add_css_class("card");
+        panel.set_overflow(gtk::Overflow::Hidden);
         panel.set_margin_start(8);
         panel.set_margin_end(8);
         panel.set_margin_top(4);
-        panel.append(&panel_header);
-        panel.append(&list_scroll);
+        panel.set_margin_bottom(4);
+        panel.set_child(Some(&panel_box));
         panel.set_visible(false);
         t.panel.replace(Some(panel.clone()));
         t.panel_title.replace(Some((image, label)));
