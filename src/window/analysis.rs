@@ -40,9 +40,14 @@ impl Window {
         }
         let Some(info) = item.info() else { return };
         if item.analysis().is_none() {
+            // Stanje se postavlja PRE čekanja na keš: inače u tom prozoru drugi pozivalac
+            // (enkod iz reda za isti posao) prođe proveru iznad i pokrene istu analizu
+            // paralelno (duplirana analiza, CLAUDE.md „Otvoreno“ #4).
+            item.set_analysis_stage("Reading the analysis cache…");
             let p = item.path_buf();
             let cached = gio::spawn_blocking(move || analysis::load(&p)).await.ok().flatten();
             item.set_analysis(Some(cached.unwrap_or_default()));
+            item.set_analysis_stage("");
             self.item_updated(item);
         }
 

@@ -254,14 +254,31 @@ impl Window {
             }
         }
 
+        // Analiza istog posla koja je već u toku (posao u radu je i u redu) se sačeka, i
+        // ne pokreće se druga: probni enkod bi se otimao o CPU sa pravim enkodom, a puna
+        // analiza menja CRF (enkod pre njenog kraja bi išao sa starim).
+        if !item.analysis_stage().is_empty() || item.quality_run().is_some() {
+            item.set_encode_state(EncodeState::Analyzing);
+            while !item.analysis_stage().is_empty() || item.quality_run().is_some() {
+                item.set_encode_text(if item.quality_run().is_some() {
+                    "Waiting for the full analysis…"
+                } else {
+                    "Waiting for the analysis…"
+                });
+                if imp.stop_requested.get() {
+                    item.set_encode_state(EncodeState::Stopped);
+                    item.set_encode_text("Stopped");
+                    return Outcome::Stopped;
+                }
+                glib::timeout_future(Duration::from_millis(250)).await;
+            }
+        }
+
         // Interlace + šum (bez probnog enkoda) ako još nisu izmereni — od njih zavise
-        // deinterlace, film grain i tune. Analiza koja je već u toku se sačeka.
+        // deinterlace, film grain i tune.
         if !item.analysis().is_some_and(|a| a.has_light()) {
             item.set_encode_state(EncodeState::Analyzing);
             item.set_encode_text("Checking interlacing and measuring noise…");
-            while !item.analysis_stage().is_empty() {
-                glib::timeout_future(Duration::from_millis(250)).await;
-            }
             self.light_analysis(item, false).await;
             if imp.stop_requested.get() {
                 item.set_encode_state(EncodeState::Stopped);
