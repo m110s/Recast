@@ -182,8 +182,11 @@ impl Window {
                             match result {
                                 Ok(q) => {
                                     win.toast(&format!(
-                                        "Full analysis: CRF {} reaches VMAF {:.1} (target {})",
-                                        q.crf, q.vmaf, crate::util::vmaf_label(q.target)
+                                        "Full analysis: {} {} reaches VMAF {:.1} (target {})",
+                                        q.encoder.quality_name(),
+                                        q.crf,
+                                        q.vmaf,
+                                        crate::util::vmaf_label(q.target)
                                     ));
                                     // Nov CRF → stara procena ne važi.
                                     win.update_analysis(&item, |a| {

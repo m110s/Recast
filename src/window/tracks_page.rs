@@ -144,7 +144,7 @@ fn rows(info: &MediaInfo, s: &crate::queue::settings::JobSettings) -> Vec<RowDat
         codec: codec_display(&v.stream.codec),
         language: lang(&v.language),
         title: v.title.clone().unwrap_or_default(),
-        action: format!("{} · CRF {}", v.encoder.codec(), v.crf),
+        action: format!("{} · {} {}", v.encoder.short(), v.encoder.quality_name(), v.crf),
         action_edited: s.encoder.is_some() || s.crf.is_some(),
         default: false,
         forced: false,

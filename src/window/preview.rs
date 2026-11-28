@@ -915,12 +915,22 @@ impl Preview {
             } else {
                 format!("{} · tested CRF {}", run.text, measured.join(", "))
             };
-            add(Status::Busy, "Quality", &format!("finding the CRF for VMAF {} — {text}", vmaf_label(rules::target_vmaf())));
+            let line = format!("finding the CRF for VMAF {} — {text}", vmaf_label(rules::target_vmaf()));
+            let line = if resolved.as_ref().is_some_and(|r| r.video.encoder.is_hw()) { line.replace("CRF", "QP") } else { line };
+            add(Status::Busy, "Quality", &line);
             set_header_button(&imp.analysis_button, "Cancel", "win.cancel-analysis", "Stop the full analysis", false);
         } else {
             let target = rules::target_vmaf();
             let hdr = resolved.as_ref().is_some_and(|r| rules::is_hdr(&r.video.stream));
             let (status, text, label) = match (&analysis.quality, &resolved) {
+                (_, Some(r)) if hdr && r.video.encoder.is_hw() => (
+                    Status::Done,
+                    format!(
+                        "HDR — QP {} from Preferences. Full Analysis is not used for HDR: VMAF does not detect banding in HDR video.",
+                        rules::default_crf(r.video.encoder, &r.video.stream)
+                    ),
+                    "Full Analysis",
+                ),
                 (_, Some(r)) if hdr => (
                     Status::Done,
                     format!(
@@ -1002,6 +1012,8 @@ impl Preview {
                 },
                 analysis.quality.is_none() && !hdr,
             );
+            // GPU (VAAPI): parametar kvaliteta je QP (qindex), ne CRF.
+            let text = if resolved.as_ref().is_some_and(|r| r.video.encoder.is_hw()) { text.replace("CRF", "QP") } else { text };
             // HDR: tekst se ne menja (nema pune analize), pa sme da se prelama.
             if hdr {
                 add_note(status, "Quality", &text);

@@ -43,6 +43,7 @@ pub fn bucket(encoder: EncoderKind, preset: u8, height: u32) -> String {
     let enc = match encoder {
         EncoderKind::SvtAv1 => "svt-av1",
         EncoderKind::X265 => "x265",
+        EncoderKind::VaapiAv1 => "vaapi-av1",
     };
     format!("{enc}|p{preset}|{class}")
 }

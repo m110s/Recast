@@ -310,7 +310,7 @@ pub fn dovi_keep(v: &VideoStream, encoder: EncoderKind, on: bool) -> Option<Dovi
 pub fn describe(info: &MediaInfo, s: &JobSettings) -> String {
     let Some(r) = resolve(info, s) else { return "No video stream".into() };
     let v = &r.video;
-    let mut parts = vec![format!("{} CRF {} · {}", v.encoder.codec(), v.crf, v.encoder.preset_label(v.preset))];
+    let mut parts = vec![format!("{} {} {} · {}", v.encoder.short(), v.encoder.quality_name(), v.crf, v.encoder.preset_label(v.preset))];
     if !v.ten_bit {
         parts.push("8-bit".into());
     }
@@ -474,8 +474,8 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
     if dovi.is_none() {
         a.extend(["-map".into(), format!("0:{}", src.index)]);
     }
-    if let Some(f) = &job.filter {
-        a.extend(["-filter:v:0".into(), f.clone()]);
+    if let Some(f) = job.encode_filter() {
+        a.extend(["-filter:v:0".into(), f]);
     }
     if src.hdr.dolby_vision.is_some() && dovi.is_none() {
         warnings.push("Dolby Vision is not carried over — the output is HDR10 (base layer)".into());
@@ -502,8 +502,9 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
     let (src_lang, src_title) = if dovi.is_some() { (None, None) } else { (src.language.clone(), src.title.clone()) };
     track_metadata(&mut a, "v:0", changed(&v.language, &src_lang), changed(&v.title, &src_title), None);
     let mut video = format!(
-        "{} CRF {} · {} · {}",
+        "{} {} {} · {} · {}",
         v.encoder.label(),
+        v.encoder.quality_name(),
         v.crf,
         v.encoder.preset_label(v.preset),
         if v.ten_bit { "10-bit" } else { "8-bit" }
@@ -599,6 +600,7 @@ pub fn video_job(v: &ResolvedVideo) -> VideoJob {
     };
     VideoJob {
         filter: (!filters.is_empty()).then(|| filters.join(",")),
+        upload: v.encoder.is_hw().then(|| super::hw_upload(v.ten_bit)),
         codec_args: v.encoder.encoder().video_args(&params),
         key: video_key(v),
     }
@@ -859,6 +861,33 @@ mod tests {
         // x265: DV se ne zadržava.
         let s = JobSettings { dolby_vision: Some(true), encoder: Some(EncoderKind::X265), ..Default::default() };
         assert!(build(&i, &s, "/v/Film_(1).mkv".into()).unwrap().dovi.is_none());
+    }
+
+    #[test]
+    fn vaapi_gpu() {
+        let s = JobSettings {
+            encoder: Some(EncoderKind::VaapiAv1),
+            crop: Crop::Rect(CropRect { w: 1920, h: 800, x: 0, y: 140 }),
+            dolby_vision: Some(true),
+            ..Default::default()
+        };
+        let p = build(&info(), &s, "/v/Film_(1).mkv".into()).unwrap();
+        let a = &p.args;
+        // CPU crop, pa upload na GPU (10-bit → p010); CQP sa QP iz Preferences (HD 70).
+        assert!(has(a, &["-filter:v:0", "crop=1920:800:0:140,format=p010,hwupload"]));
+        assert!(has(a, &["-filter_hw_device", "va", "-c:v", "av1_vaapi", "-rc_mode", "CQP", "-global_quality", "70", "-compression_level", "1"]));
+        assert!(!a.iter().any(|x| x == "-pix_fmt" || x == "-svtav1-params" || x == "-dolbyvision"));
+        assert!(p.dovi.is_none());
+        assert!(describe(&info(), &s).starts_with("AV1 (GPU) QP 70 · speed"));
+        // 8-bit → nv12; preset quality → compression_level 7; VMAF referenca bez upload-a.
+        let s = JobSettings { encoder: Some(EncoderKind::VaapiAv1), ten_bit: Some(false), preset: Some(1), ..Default::default() };
+        let r = resolve(&info(), &s).unwrap();
+        let job = video_job(&r.video);
+        assert_eq!(job.filter, None);
+        assert_eq!(job.encode_filter().as_deref(), Some("format=nv12,hwupload"));
+        assert!(has(&job.codec_args, &["-compression_level", "7"]));
+        assert_eq!(r.video.film_grain, 0);
+        assert_eq!(r.video.variance_boost, None);
     }
 
     #[test]

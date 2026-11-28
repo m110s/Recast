@@ -111,19 +111,17 @@ impl Window {
                 let installed = system.as_ref().is_none_or(|s| match e {
                     crate::encode::EncoderKind::SvtAv1 => s.svtav1,
                     crate::encode::EncoderKind::X265 => s.x265,
+                    crate::encode::EncoderKind::VaapiAv1 => s.vaapi_gpu == Some(true),
                 });
-                let what = match e {
-                    crate::encode::EncoderKind::SvtAv1 => "SVT-AV1 — AV1",
-                    crate::encode::EncoderKind::X265 => "x265 — HEVC (H.265)",
-                };
-                if installed { what.to_string() } else { format!("{what} (not installed)") }
+                let what = e.display_name();
+                if installed { what.to_string() } else { format!("{what} (not available)") }
             })
             .collect();
         let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
         let pos = |e: crate::encode::EncoderKind| crate::encode::EncoderKind::ALL.iter().position(|x| *x == e).unwrap_or(0) as u32;
         let encoder_row = self.combo_row(
             "Encoder",
-            "AV1: smallest files, newer players · HEVC: plays almost everywhere",
+            "AV1: smallest files, newer players · HEVC: plays almost everywhere · GPU: several times faster",
             &name_refs,
             pos(rules::default_encoder()),
             s.encoder.map(pos),
@@ -154,7 +152,14 @@ impl Window {
 
         let quality = adw::PreferencesGroup::builder().title("Quality").build();
         let res = format!("{}p", v.height);
-        let crf_why = if rules::found_crf(enc, v, &s.detected).is_some() {
+        let hw = enc.is_hw();
+        let crf_why = if hw && rules::found_crf(enc, v, &s.detected).is_none() {
+            if rules::is_hdr(v) {
+                "Constant quality (QP 0–255) · lower = better quality, bigger file · HDR value from Preferences".to_string()
+            } else {
+                format!("Constant quality (QP 0–255) · lower = better quality, bigger file · suggested for {res}")
+            }
+        } else if rules::found_crf(enc, v, &s.detected).is_some() {
             format!("Lower = better quality, bigger file · from full analysis (VMAF {})", crate::util::vmaf_label(rules::target_vmaf()))
         } else if rules::is_hdr(v) {
             "Lower = better quality, bigger file · HDR value from Preferences (VMAF does not see banding in HDR, so there is no full analysis)".to_string()
@@ -162,7 +167,7 @@ impl Window {
             format!("Lower = better quality, bigger file · suggested for {res} (Full Analysis in Overview finds it by quality)")
         };
         quality.add(&self.spin_row(
-            "CRF",
+            if hw { "QP" } else { "CRF" },
             &crf_why,
             (0.0, enc.max_crf() as f64, 1.0),
             rules::auto_crf(enc, v, &s.detected) as f64,
@@ -180,7 +185,11 @@ impl Window {
             )),
             Some(names) => quality.add(&self.combo_row(
                 "Preset",
-                "Slower = smaller file at the same quality",
+                if hw {
+                    "Quality: about 3% smaller at the same quality, 2–2.5× slower (still faster than SVT-AV1)"
+                } else {
+                    "Slower = smaller file at the same quality"
+                },
                 names,
                 rules::default_preset(enc) as u32,
                 s.preset.map(u32::from),
@@ -201,17 +210,19 @@ impl Window {
                 |s, v| s.film_grain = v.map(|v| v as u8),
             ));
         }
-        quality.add(&self.combo_row(
-            "Tune",
-            match enc {
-                crate::encode::EncoderKind::SvtAv1 => "VQ looks sharper to the eye; PSNR / SSIM optimize for metrics",
-                crate::encode::EncoderKind::X265 => "Grain keeps film grain; Animation for cartoons",
-            },
-            enc.tunes(),
-            rules::auto_tune(enc, &s.detected) as u32,
-            s.tune.map(u32::from),
-            |s, v| s.tune = v.map(|v| v as u8),
-        ));
+        if !enc.tunes().is_empty() {
+            quality.add(&self.combo_row(
+                "Tune",
+                match enc {
+                    crate::encode::EncoderKind::X265 => "Grain keeps film grain; Animation for cartoons",
+                    _ => "VQ looks sharper to the eye; PSNR / SSIM optimize for metrics",
+                },
+                enc.tunes(),
+                rules::auto_tune(enc, &s.detected) as u32,
+                s.tune.map(u32::from),
+                |s, v| s.tune = v.map(|v| v as u8),
+            ));
+        }
         if enc == crate::encode::EncoderKind::SvtAv1 {
             let cfg = crate::settings::get();
             quality.add(&self.combo_row(
@@ -240,13 +251,21 @@ impl Window {
             ));
         }
         let extra_auto = crate::settings::get().extra_params(enc).to_string();
-        quality.add(&self.entry_row(
+        if hw {
+            let note = adw::ActionRow::builder().title("GPU Encoder").build();
+            note.set_use_markup(false);
+            note.set_subtitle("Encoded on the graphics card (VAAPI) — no film grain synthesis, Variance Boost or extra parameters; frames are decoded and cropped on the CPU");
+            align_info_row(&note);
+            quality.add(&note);
+        } else {
+            quality.add(&self.entry_row(
             &format!("Extra {} Parameters (key=value:key=value)", enc.label()),
             &extra_auto,
             s.extra_params.clone(),
             None,
             |s, v| s.extra_params = v,
         ));
+        }
         page.add(&quality);
 
         let picture = adw::PreferencesGroup::builder().title("Picture").build();
@@ -298,8 +317,10 @@ impl Window {
             // ručno po poslu): SVT-AV1 + HEVC izvor + dovi_tool.
             let encoder = s.encoder.unwrap_or(crate::settings::get().encoder);
             let dovi_tool = system.as_ref().is_none_or(|s| s.dovi_tool);
-            let blocked = if encoder != crate::encode::EncoderKind::SvtAv1 {
+            let blocked = if encoder == crate::encode::EncoderKind::X265 {
                 Some("Only HDR10 with x265 for now — Dolby Vision is kept only with SVT-AV1")
+            } else if encoder != crate::encode::EncoderKind::SvtAv1 {
+                Some("Only HDR10 with the GPU encoder — Dolby Vision is kept only with SVT-AV1")
             } else if v.codec != "hevc" {
                 Some("Only HDR10 — Dolby Vision can be kept only from an HEVC source")
             } else if v.fps_rational.is_none() {

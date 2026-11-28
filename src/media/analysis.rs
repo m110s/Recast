@@ -458,9 +458,22 @@ fn median(v: &[f64]) -> f64 {
 /// koristi pravi enkod (`plan::video_args`).
 #[derive(Debug, Clone)]
 pub struct VideoJob {
+    /// CPU filteri (deinterlace, crop) — isti se primenjuju i na VMAF referencu.
     pub filter: Option<String>,
+    /// Slanje na GPU posle CPU filtera (VAAPI: `format=p010,hwupload`) — samo za enkod.
+    pub upload: Option<String>,
     pub codec_args: Vec<String>,
     pub key: String,
+}
+
+impl VideoJob {
+    /// Ceo `-vf` za enkod: CPU filteri, pa upload na GPU.
+    pub fn encode_filter(&self) -> Option<String> {
+        match (&self.filter, &self.upload) {
+            (Some(f), Some(u)) => Some(format!("{f},{u}")),
+            (f, u) => f.clone().or_else(|| u.clone()),
+        }
+    }
 }
 
 /// 3 isečka po 5 s (25 / 50 / 75%), samo video: bajtova po sekundi i brzina enkoda.
@@ -474,8 +487,8 @@ pub fn estimate(info: &MediaInfo, job: &VideoJob, cancel: &Cancel) -> Result<Est
         let mut args: Vec<String> =
             vec!["-ss".into(), format!("{t:.3}"), "-t".into(), format!("{CLIP}"), "-i".into(), info.path.to_string_lossy().into_owned()];
         args.extend(["-map".into(), stream_spec(info)]);
-        if let Some(f) = &job.filter {
-            args.extend(["-vf".into(), f.clone()]);
+        if let Some(f) = job.encode_filter() {
+            args.extend(["-vf".into(), f]);
         }
         args.extend(job.codec_args.iter().cloned());
         args.extend(["-an".into(), "-sn".into(), "-f".into(), "matroska".into(), out.to_string_lossy().into_owned()]);
@@ -583,8 +596,8 @@ pub fn find_quality(
                 let mut args: Vec<String> =
                     vec!["-i".into(), sample.to_string_lossy().into_owned(), "-t".into(), format!("{SAMPLE_SECS}")];
                 args.extend(["-map".into(), "0:v:0".into()]);
-                if let Some(f) = &job.filter {
-                    args.extend(["-vf".into(), f.clone()]);
+                if let Some(f) = job.encode_filter() {
+                    args.extend(["-vf".into(), f]);
                 }
                 args.extend(with_crf_no_grain(&job.codec_args, crf));
                 args.extend(["-an".into(), "-f".into(), "matroska".into(), enc.to_string_lossy().into_owned()]);
@@ -681,7 +694,8 @@ fn next_crf(known: &[(u8, f64)], target: f64, lo: Option<u8>, hi: Option<u8>, mi
 fn with_crf_no_grain(args: &[String], crf: u8) -> Vec<String> {
     let mut out = args.to_vec();
     for i in 0..out.len() {
-        if out[i] == "-crf" && i + 1 < out.len() {
+        // CRF (SVT / x265) ili QP (VAAPI: `-global_quality`).
+        if (out[i] == "-crf" || out[i] == "-global_quality") && i + 1 < out.len() {
             out[i + 1] = crf.to_string();
         }
         if out[i] == "-svtav1-params" && i + 1 < out.len() {

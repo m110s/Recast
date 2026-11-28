@@ -444,10 +444,12 @@ fn fill_processing_page(page: &adw::PreferencesPage, system: Option<&crate::syst
     for (kind, title, subtitle) in [
         (EncoderKind::SvtAv1, "SVT-AV1", "AV1 — the smallest files at the same quality; plays on newer devices"),
         (EncoderKind::X265, "x265", "HEVC (H.265) — plays almost everywhere; larger files"),
+        (EncoderKind::VaapiAv1, "VAAPI (GPU)", "AV1 on the graphics card — several times faster; no film grain, slightly larger files"),
     ] {
         let available = system.is_none_or(|s| match kind {
             EncoderKind::SvtAv1 => s.svtav1,
             EncoderKind::X265 => s.x265,
+            EncoderKind::VaapiAv1 => s.vaapi_gpu == Some(true),
         });
         let row = adw::ActionRow::builder().title(title).subtitle(if available { subtitle } else { "Not installed" }).build();
         let radio = CheckButton::builder().valign(Align::Center).active(kind == cfg.encoder).build();
@@ -555,6 +557,7 @@ fn parameters_group(cfg: &settings::Settings, mark: Rc<dyn Fn()>) -> adw::Prefer
             settings::update(|s| match kind {
                 EncoderKind::SvtAv1 => s.svt_av1_extra = text.clone(),
                 EncoderKind::X265 => s.x265_extra = text.clone(),
+                EncoderKind::VaapiAv1 => {}
             });
             // Prikaži očišćen tekst.
             r.set_text(settings::get().extra_params(kind));
@@ -612,11 +615,13 @@ fn quality_group(cfg: &settings::Settings, mark: Rc<dyn Fn()>) -> adw::Preferenc
         let (t, hdr) = match kind {
             EncoderKind::SvtAv1 => (c.svt_av1_crf, c.svt_av1_hdr_crf),
             EncoderKind::X265 => (c.x265_crf, c.x265_hdr_crf),
+            EncoderKind::VaapiAv1 => (c.vaapi_qp, c.vaapi_hdr_qp),
         };
-        format!("SD {} · HD {} · 4K {} · HDR {} — used without full analysis", t.sd, t.hd, t.uhd, hdr)
+        let qp = if kind == EncoderKind::VaapiAv1 { " (QP 0–255)" } else { "" };
+        format!("SD {} · HD {} · 4K {} · HDR {}{qp} — used without full analysis", t.sd, t.hd, t.uhd, hdr)
     };
     let d = settings::Settings::default();
-    let encoders: [(EncoderKind, [CrfRow; 4]); 2] = [
+    let encoders: [(EncoderKind, [CrfRow; 4]); 3] = [
         (
             EncoderKind::SvtAv1,
             [
@@ -635,9 +640,19 @@ fn quality_group(cfg: &settings::Settings, mark: Rc<dyn Fn()>) -> adw::Preferenc
                 ("HDR", "HDR10 / HLG / Dolby Vision, any resolution — VMAF does not see banding in HDR", d.x265_hdr_crf, |s| &mut s.x265_hdr_crf),
             ],
         ),
+        (
+            EncoderKind::VaapiAv1,
+            [
+                ("SD", "Up to 720p", d.vaapi_qp.sd, |s| &mut s.vaapi_qp.sd),
+                ("HD (1080p)", "Up to 1200 lines", d.vaapi_qp.hd, |s| &mut s.vaapi_qp.hd),
+                ("4K (2160p)", "Above 1200 lines", d.vaapi_qp.uhd, |s| &mut s.vaapi_qp.uhd),
+                ("HDR", "HDR10 / HLG / Dolby Vision, any resolution — VMAF does not see banding in HDR", d.vaapi_hdr_qp, |s| &mut s.vaapi_hdr_qp),
+            ],
+        ),
     ];
     for (kind, fields) in encoders {
-        let expander = adw::ExpanderRow::builder().title(format!("{} Default CRF", kind.label())).subtitle(summary(kind, cfg)).build();
+        let what = if kind == EncoderKind::VaapiAv1 { "Default QP" } else { "Default CRF" };
+        let expander = adw::ExpanderRow::builder().title(format!("{} {what}", kind.label())).subtitle(summary(kind, cfg)).build();
         for (title, hint, default, field) in fields {
             let mut current = cfg.clone();
             let value = *field(&mut current);

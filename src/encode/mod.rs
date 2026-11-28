@@ -19,27 +19,35 @@ pub enum EncoderKind {
     /// HEVC (H.265), libx265.
     #[serde(rename = "x265")]
     X265,
+    /// AV1 na GPU-u (VAAPI, `av1_vaapi`) — brzo, bez film grain-a / tune / VB.
+    #[serde(rename = "vaapi-av1")]
+    VaapiAv1,
 }
+
+/// VAAPI preseti: `compression_level` 1 (brzo) / 7 (sporije, ~3% manje). Merenje na
+/// RX 9060 XT (2026-11-28): nivoi 0–2 i 3–5 su isti, 6–7 bolji; 4K HDR 84 vs. 36 fps.
+pub const VAAPI_PRESETS: &[&str] = &["speed", "quality"];
 
 /// x265 preseti po redu (indeks se čuva u podešavanjima).
 pub const X265_PRESETS: &[&str] =
     &["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow", "placebo"];
 
 impl EncoderKind {
-    pub const ALL: [EncoderKind; 2] = [EncoderKind::SvtAv1, EncoderKind::X265];
+    pub const ALL: [EncoderKind; 3] = [EncoderKind::SvtAv1, EncoderKind::X265, EncoderKind::VaapiAv1];
 
     /// „SVT-AV1“ / „x265“.
     pub fn label(self) -> &'static str {
         match self {
             Self::SvtAv1 => "SVT-AV1",
             Self::X265 => "x265",
+            Self::VaapiAv1 => "VAAPI",
         }
     }
 
     /// Kodek izlaza: „AV1“ / „HEVC“.
     pub fn codec(self) -> &'static str {
         match self {
-            Self::SvtAv1 => "AV1",
+            Self::SvtAv1 | Self::VaapiAv1 => "AV1",
             Self::X265 => "HEVC",
         }
     }
@@ -49,6 +57,7 @@ impl EncoderKind {
         match self {
             Self::SvtAv1 => "libsvtav1",
             Self::X265 => "libx265",
+            Self::VaapiAv1 => "av1_vaapi",
         }
     }
 
@@ -61,6 +70,8 @@ impl EncoderKind {
         match self {
             Self::SvtAv1 => 63,
             Self::X265 => 51,
+            // VAAPI CQP: `-global_quality` = AV1 qindex 0–255.
+            Self::VaapiAv1 => 255,
         }
     }
 
@@ -69,6 +80,7 @@ impl EncoderKind {
         match self {
             Self::SvtAv1 => None,
             Self::X265 => Some(X265_PRESETS),
+            Self::VaapiAv1 => Some(VAAPI_PRESETS),
         }
     }
 
@@ -76,6 +88,7 @@ impl EncoderKind {
         match self {
             Self::SvtAv1 => 13,
             Self::X265 => (X265_PRESETS.len() - 1) as u8,
+            Self::VaapiAv1 => (VAAPI_PRESETS.len() - 1) as u8,
         }
     }
 
@@ -91,6 +104,7 @@ impl EncoderKind {
         match self {
             Self::SvtAv1 => &["VQ (visual quality)", "PSNR", "SSIM"],
             Self::X265 => &["None", "Grain", "Animation"],
+            Self::VaapiAv1 => &[],
         }
     }
 
@@ -99,6 +113,7 @@ impl EncoderKind {
         match self {
             Self::SvtAv1 => (10, 55),
             Self::X265 => (10, 35),
+            Self::VaapiAv1 => (30, 180),
         }
     }
 
@@ -111,6 +126,31 @@ impl EncoderKind {
         match self {
             Self::SvtAv1 => Box::new(SvtAv1),
             Self::X265 => Box::new(X265),
+            Self::VaapiAv1 => Box::new(VaapiAv1),
+        }
+    }
+
+    /// Ime parametra kvaliteta: „CRF“ (SVT / x265) ili „QP“ (VAAPI CQP, 0–255).
+    pub fn quality_name(self) -> &'static str {
+        if self.is_hw() { "QP" } else { "CRF" }
+    }
+
+    /// Kodek za opis posla: „AV1“ / „HEVC“ / „AV1 (GPU)“.
+    pub fn short(self) -> &'static str {
+        if self.is_hw() { "AV1 (GPU)" } else { self.codec() }
+    }
+
+    /// GPU enkoder: slika se posle CPU filtera (crop, deinterlace) šalje na GPU.
+    pub fn is_hw(self) -> bool {
+        self == Self::VaapiAv1
+    }
+
+    /// Ime u kartici Video / Preferences.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::SvtAv1 => "SVT-AV1 — AV1",
+            Self::X265 => "x265 — HEVC (H.265)",
+            Self::VaapiAv1 => "VAAPI (GPU) — AV1",
         }
     }
 }
@@ -185,6 +225,41 @@ impl Encoder for SvtAv1 {
             "0".into(),
         ]
     }
+}
+
+/// AV1 na GPU-u kroz VAAPI (AMD VCN / Intel). Konstantan kvalitet = `-rc_mode CQP
+/// -global_quality <qindex>` (av1_vaapi nema `-qp`; drajver na RX 9060 XT nema ICQ).
+/// `-init_hw_device` je globalna opcija i radi i posle `-i`, pa komandu dele pravi enkod i
+/// probni enkodi; slika ide na GPU preko `hwupload` na kraju filtera (`VideoJob::encode_filter`).
+/// HDR10: boje kroz `-color_*`, mastering display ffmpeg prenosi iz kadrova izvora.
+/// Merenje (2026-11-28, 1080p SDR, 30 s): QP 60 → 3.63 Mb/s VMAF 98.2, QP 80 → 2.37 / 97.2,
+/// QP 100 → 1.61 / 95.5; SVT CRF 28 p5 + VB → 3.09 / 98.0; GPU 340 fps vs. SVT 59 fps.
+pub struct VaapiAv1;
+
+impl Encoder for VaapiAv1 {
+    fn video_args(&self, p: &VideoParams) -> Vec<String> {
+        vec![
+            "-init_hw_device".into(),
+            format!("vaapi=va:{}", crate::system::vaapi_render_device()),
+            "-filter_hw_device".into(),
+            "va".into(),
+            "-c:v".into(),
+            "av1_vaapi".into(),
+            "-rc_mode".into(),
+            "CQP".into(),
+            "-global_quality".into(),
+            p.crf.to_string(),
+            "-compression_level".into(),
+            if p.preset >= 1 { "7" } else { "1" }.into(),
+            "-g".into(),
+            p.keyint.to_string(),
+        ]
+    }
+}
+
+/// Filter koji sliku sa CPU-a šalje GPU enkoderu (10-bit → p010, 8-bit → nv12).
+pub fn hw_upload(ten_bit: bool) -> String {
+    format!("format={},hwupload", if ten_bit { "p010" } else { "nv12" })
 }
 
 /// libx265 kroz ffmpeg. HDR10: boje + mastering display + MaxCLL u `-x265-params`.

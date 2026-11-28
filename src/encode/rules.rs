@@ -30,11 +30,12 @@ pub const DEFAULT_FILM_GRAIN: u8 = 0;
 pub const DEFAULT_KEYINT_SECS: u32 = 10;
 pub const DEFAULT_TEN_BIT: bool = true;
 
-/// SVT-AV1 preset 5; x265 „slow“.
+/// SVT-AV1 preset 5; x265 „slow“; VAAPI „speed“ (GPU je tu zbog brzine).
 pub fn default_preset(e: EncoderKind) -> u8 {
     match e {
         EncoderKind::SvtAv1 => 5,
         EncoderKind::X265 => 6,
+        EncoderKind::VaapiAv1 => 0,
     }
 }
 

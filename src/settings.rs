@@ -98,6 +98,8 @@ pub struct Settings {
     /// banding (RoP 2026-11-27), pa se HDR ne traži punom analizom.
     pub svt_av1_hdr_crf: u8,
     pub x265_hdr_crf: u8,
+    /// VAAPI (GPU) AV1: QP (qindex 0–255) za HDR.
+    pub vaapi_hdr_qp: u8,
 
     // ---- Processing › Encoder Parameters
     /// SVT-AV1 Variance Boost: bolji blokovi niskog kontrasta (banding u prelazima,
@@ -112,6 +114,8 @@ pub struct Settings {
     /// CRF bez pune analize, po rezoluciji.
     pub svt_av1_crf: CrfTiers,
     pub x265_crf: CrfTiers,
+    /// VAAPI (GPU) AV1: QP po rezoluciji.
+    pub vaapi_qp: CrfTiers,
 }
 
 /// CRF po visini slike: SD (≤ 720), HD (≤ 1200), UHD (veće).
@@ -158,6 +162,7 @@ impl Default for Settings {
             target_vmaf: DEFAULT_TARGET_VMAF,
             svt_av1_hdr_crf: DEFAULT_SVT_AV1_HDR_CRF,
             x265_hdr_crf: DEFAULT_X265_HDR_CRF,
+            vaapi_hdr_qp: DEFAULT_VAAPI_HDR_QP,
             variance_boost: true,
             variance_boost_strength: DEFAULT_VB_STRENGTH,
             variance_octile: DEFAULT_VB_OCTILE,
@@ -165,6 +170,7 @@ impl Default for Settings {
             x265_extra: String::new(),
             svt_av1_crf: DEFAULT_SVT_AV1_CRF,
             x265_crf: DEFAULT_X265_CRF,
+            vaapi_qp: DEFAULT_VAAPI_QP,
         }
     }
 }
@@ -173,6 +179,10 @@ pub const DEFAULT_OUTPUT_NAME_PATTERN: &str = "{name}_({n})";
 pub const DEFAULT_TARGET_VMAF: f64 = 95.0;
 pub const DEFAULT_SVT_AV1_CRF: CrfTiers = CrfTiers { sd: 26, hd: 28, uhd: 30 };
 pub const DEFAULT_X265_CRF: CrfTiers = CrfTiers { sd: 20, hd: 21, uhd: 22 };
+/// VAAPI AV1 (RX 9060 XT, 1080p SDR, 2026-11-28): QP 70 ≈ VMAF 97.7 ≈ SVT CRF 28 p5 + VB
+/// pri sličnoj veličini. 4K: malo više (veća slika podnosi više). HDR: niže (banding).
+pub const DEFAULT_VAAPI_QP: CrfTiers = CrfTiers { sd: 70, hd: 70, uhd: 80 };
+pub const DEFAULT_VAAPI_HDR_QP: u8 = 60;
 /// RoP 4K HDR okom (2026-11-27): CRF 30 jasan banding, 23 + Variance Boost blizu originala.
 pub const DEFAULT_SVT_AV1_HDR_CRF: u8 = 23;
 /// x265 za HDR nije meren; nešto niže od SDR 4K (22).
@@ -209,6 +219,7 @@ impl Settings {
         for (tiers, hdr, max) in [
             (&mut self.svt_av1_crf, &mut self.svt_av1_hdr_crf, EncoderKind::SvtAv1.max_crf()),
             (&mut self.x265_crf, &mut self.x265_hdr_crf, EncoderKind::X265.max_crf()),
+            (&mut self.vaapi_qp, &mut self.vaapi_hdr_qp, EncoderKind::VaapiAv1.max_crf()),
         ] {
             for v in [&mut tiers.sd, &mut tiers.hd, &mut tiers.uhd, hdr] {
                 *v = (*v).clamp(1, max);
@@ -233,6 +244,8 @@ impl Settings {
             (EncoderKind::X265, true) => self.x265_hdr_crf,
             (EncoderKind::SvtAv1, false) => self.svt_av1_crf.for_height(height),
             (EncoderKind::X265, false) => self.x265_crf.for_height(height),
+            (EncoderKind::VaapiAv1, true) => self.vaapi_hdr_qp,
+            (EncoderKind::VaapiAv1, false) => self.vaapi_qp.for_height(height),
         }
     }
 
@@ -241,6 +254,8 @@ impl Settings {
         match e {
             EncoderKind::SvtAv1 => &self.svt_av1_extra,
             EncoderKind::X265 => &self.x265_extra,
+            // GPU enkoder nema slobodne parametre (opcije drajvera su ograničene).
+            EncoderKind::VaapiAv1 => "",
         }
     }
 
