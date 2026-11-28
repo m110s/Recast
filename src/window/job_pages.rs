@@ -101,7 +101,7 @@ impl Window {
         // Prvo enkoder — od njega zavisi kodek (AV1 / HEVC) i sve ispod.
         let encoder = adw::PreferencesGroup::builder()
             .title("Encoder")
-            .description("Every value starts as a suggestion (Auto). Change anything — ↶ brings the suggestion back.")
+            .description("Every value starts as a suggestion. A changed value turns blue — ↶ brings the suggestion back.")
             .build();
         let system = self.imp().system.get().cloned();
         let names: Vec<String> = crate::encode::EncoderKind::ALL
@@ -717,6 +717,11 @@ pub(super) fn fixed_suffix(reset: &gtk::Button) {
     // Eksplicitno: hexpand dece (SpinButton) se ne prenosi na deo sa vrednošću.
     suffixes.set_hexpand(false);
     suffixes.set_width_request(SUFFIX_WIDTH);
+    // Blok sa naslovom / opisom uzima SAV višak širine — inače, kad je opis kratak
+    // (manji font), višak ostane na kraju reda i vrednost se odmakne od ivice („rupa“).
+    if let Some(title) = suffixes.prev_sibling().filter(|w| w.has_css_class("title")) {
+        title.set_hexpand(true);
+    }
     if let Some(b) = suffixes.downcast_ref::<gtk::Box>() {
         b.reorder_child_after(reset, None::<&gtk::Widget>);
     }
@@ -758,13 +763,16 @@ fn set_path_subtitle(row: &adw::ActionRow, path: &str) {
     }
 }
 
-/// „Auto · hint“ (prigušeno) ili „Changed · suggested: X · hint“ (istaknuto).
-pub(super) fn set_auto_subtitle(row: &adw::PreferencesRow, changed: bool, auto: &str, hint: &str) {
-    let text = if changed { format!("Changed · suggested: {auto} · {hint}") } else { format!("Auto · {hint}") };
+/// Opis je ISTI u oba stanja (korisnik 2026-11-28: promena ne sme da prelomi tekst u
+/// drugi red); promenjena vrednost = opis u accent boji (`changed-row`) + ↶, čiji
+/// tooltip kaže predlog („Back to the suggestion (5)“).
+pub(super) fn set_auto_subtitle(row: &adw::PreferencesRow, changed: bool, _auto: &str, hint: &str) {
     if let Some(r) = row.downcast_ref::<adw::ActionRow>() {
         // Bez markup-a: apostrof i `&` se prikazuju kako jesu.
         r.set_use_markup(false);
-        r.set_subtitle(&text);
+        if r.subtitle().as_deref() != Some(hint) {
+            r.set_subtitle(hint);
+        }
     }
     if changed {
         row.add_css_class("changed-row");
