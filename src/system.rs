@@ -33,8 +33,12 @@ pub struct SystemInfo {
     pub zscale: bool,
     pub opus: bool,
     pub vaapi_encoder: bool,
-    /// None = vainfo nije dostupan, pa podrška GPU-a nije proverena.
+    /// Probni AV1 enkod na GPU-u: `None` = nema render uređaja (`/dev/dri/renderD*`).
     pub vaapi_gpu: Option<bool>,
+    /// Uređaj na kom je probni enkod uspeo („/dev/dri/renderD128“).
+    pub vaapi_device: Option<String>,
+    /// I 10-bit (p010) prolazi.
+    pub vaapi_10bit: bool,
     pub mpv: bool,
     /// dovi_tool — samo za „Keep Dolby Vision“ (RPU → P8.1, L5 posle crop-a).
     pub dovi_tool: bool,
@@ -78,10 +82,26 @@ impl SystemInfo {
             .or_else(|| run("pkg-config", &["--modversion", "SvtAv1Enc"]).map(|v| v.trim().to_string()))
             .filter(|v| !v.is_empty());
 
+        // Pravi probni enkod (5 kadrova 640×360, ~70 ms) umesto vainfo-a (libva-utils
+        // često nije instaliran): prolazi samo ako GPU i drajver stvarno enkoduju AV1.
         if s.vaapi_encoder {
-            s.vaapi_gpu = run("vainfo", &[]).map(|o| {
-                o.lines().any(|l| l.contains("VAProfileAV1Profile0") && l.contains("EncSlice"))
-            });
+            let mut nodes: Vec<String> = std::fs::read_dir("/dev/dri")
+                .map(|d| {
+                    d.flatten()
+                        .map(|e| e.path().to_string_lossy().into_owned())
+                        .filter(|p| p.rsplit('/').next().is_some_and(|n| n.starts_with("renderD")))
+                        .collect()
+                })
+                .unwrap_or_default();
+            nodes.sort();
+            if !nodes.is_empty() {
+                s.vaapi_gpu = Some(false);
+                if let Some(dev) = nodes.into_iter().find(|d| vaapi_encodes(d, "nv12")) {
+                    s.vaapi_10bit = vaapi_encodes(&dev, "p010");
+                    s.vaapi_device = Some(dev);
+                    s.vaapi_gpu = Some(true);
+                }
+            }
         }
 
         if let Ok(cpu) = std::fs::read_to_string("/proc/cpuinfo") {
@@ -143,9 +163,16 @@ impl SystemInfo {
         // to samo informacija (ne „note“ u headeru).
         let (value, severity) = match (self.vaapi_encoder, self.vaapi_gpu) {
             (false, _) => ("ffmpeg built without av1_vaapi — for the planned GPU profile".to_string(), Info),
-            (true, Some(true)) => ("GPU supports AV1 encoding".to_string(), Ok),
-            (true, Some(false)) => ("GPU/driver reports no AV1 encoder — for the planned GPU profile".to_string(), Info),
-            (true, None) => ("encoder built · GPU not checked (install libva-utils for vainfo)".to_string(), Info),
+            (true, Some(true)) => (
+                format!(
+                    "test encode OK · {} · {} — for the planned Fast HW profile, not used yet",
+                    if self.vaapi_10bit { "8- and 10-bit" } else { "8-bit only" },
+                    self.vaapi_device.as_deref().unwrap_or("GPU").trim_start_matches("/dev/dri/")
+                ),
+                Ok,
+            ),
+            (true, Some(false)) => ("test encode failed — the GPU/driver cannot encode AV1 (for the planned Fast HW profile)".to_string(), Info),
+            (true, None) => ("no GPU render device (/dev/dri/renderD*) — for the planned Fast HW profile".to_string(), Info),
         };
         v.push(Check { name: "VAAPI AV1", value, severity });
 
@@ -177,6 +204,21 @@ impl SystemInfo {
 
 fn gb(bytes: u64) -> f64 {
     bytes as f64 / 1024.0 / 1024.0 / 1024.0
+}
+
+/// Probni AV1 VAAPI enkod (5 kadrova 640×360 — minimalna širina AMD VCN-a je 320).
+fn vaapi_encodes(device: &str, format: &str) -> bool {
+    Command::new("ffmpeg")
+        .args(["-v", "error", "-nostdin", "-init_hw_device"])
+        .arg(format!("vaapi=va:{device}"))
+        .args(["-filter_hw_device", "va", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=25:d=0.2", "-vf"])
+        .arg(format!("format={format},hwupload"))
+        .args(["-c:v", "av1_vaapi", "-f", "null", "-"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|st| st.success())
 }
 
 /// Izlaz programa samo ako se uspešno završio (stdout, ili stderr ako je stdout prazan).
