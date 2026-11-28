@@ -416,10 +416,17 @@ impl Window {
             return;
         }
         let Some(r) = plan::resolve(info, &group.settings()) else { return };
-        let Some(e) = item.analysis().and_then(|a| a.estimate).filter(|e| e.key == plan::video_key(&r.video)) else {
+        let bucket = crate::speed::bucket(r.video.encoder, r.video.preset, r.video.stream.height);
+        // Isti ključ, ili ista grupa (enkoder · preset · rezolucija) — npr. samo drugi QP /
+        // CRF: brzina se tada malo menja, a bez ovoga promenjen QP nikad ne kalibriše
+        // (korisnikova dva GPU enkoda RoP E01 sa QP 50 uz procenu za QP 60).
+        let Some(e) = item
+            .analysis()
+            .and_then(|a| a.estimate)
+            .filter(|e| e.key == plan::video_key(&r.video) || e.speed_bucket == bucket)
+        else {
             return;
         };
-        let bucket = crate::speed::bucket(r.video.encoder, r.video.preset, r.video.stream.height);
         crate::speed::learn(&bucket, frames as f64 / secs, e.fps);
     }
 

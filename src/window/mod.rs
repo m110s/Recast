@@ -97,6 +97,10 @@ impl Window {
             async move {
                 let info = win.system_info().await;
                 win.fill_system(&info);
+                // Auto enkoder zavisi od GPU-a — do provere je bio SVT-AV1.
+                if crate::settings::get().encoder_auto {
+                    win.rules_changed();
+                }
             }
         ));
     }
@@ -179,6 +183,7 @@ impl Window {
             return info.clone();
         }
         let info = gio::spawn_blocking(SystemInfo::detect).await.unwrap_or_default();
+        crate::system::remember(&info);
         let _ = self.imp().system.set(info.clone());
         self.imp().system.get().cloned().unwrap_or(info)
     }

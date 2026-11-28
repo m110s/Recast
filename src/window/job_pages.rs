@@ -119,11 +119,14 @@ impl Window {
             .collect();
         let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
         let pos = |e: crate::encode::EncoderKind| crate::encode::EncoderKind::ALL.iter().position(|x| *x == e).unwrap_or(0) as u32;
+        // Engine „Auto“: predlog po izvoru, opis kaže zašto.
+        let (auto_enc, auto_why) = rules::auto_encoder_why(&s);
+        let engine_auto = auto_why.is_some();
         let encoder_row = self.combo_row(
             "Encoder",
-            "AV1: smallest files, newer players · HEVC: plays almost everywhere · GPU: several times faster",
+            auto_why.unwrap_or("AV1: smallest files, newer players · HEVC: plays almost everywhere · GPU: several times faster"),
             &name_refs,
-            pos(rules::default_encoder()),
+            pos(auto_enc),
             s.encoder.map(pos),
             |s, v| {
                 s.encoder = v.map(|v| crate::encode::EncoderKind::ALL[v as usize]);
@@ -153,6 +156,13 @@ impl Window {
         let quality = adw::PreferencesGroup::builder().title("Quality").build();
         let res = format!("{}p", v.height);
         let hw = enc.is_hw();
+        // Engine „Auto“: ručna vrednost (QP / CRF, preset, …) važi za OVAJ enkoder — zato ga
+        // zaključava, da ga kasnije merenje šuma ili Preferences ne promene ispod nje.
+        let pin = move |s: &mut JobSettings, set: bool| {
+            if set && engine_auto && s.encoder.is_none() {
+                s.encoder = Some(enc);
+            }
+        };
         let crf_why = if hw && rules::found_crf(enc, v, &s.detected).is_none() {
             if rules::is_hdr(v) {
                 "Constant quality (QP 0–255) · lower = better quality, bigger file · HDR value from Preferences".to_string()
@@ -172,7 +182,10 @@ impl Window {
             (0.0, enc.max_crf() as f64, 1.0),
             rules::auto_crf(enc, v, &s.detected) as f64,
             s.crf.map(f64::from),
-            |s, v| s.crf = v.map(|v| v as u8),
+            move |s, v| {
+                s.crf = v.map(|v| v as u8);
+                pin(s, v.is_some());
+            },
         ));
         match enc.preset_names() {
             None => quality.add(&self.spin_row(
@@ -181,7 +194,10 @@ impl Window {
                 (0.0, enc.max_preset() as f64, 1.0),
                 rules::default_preset(enc) as f64,
                 s.preset.map(f64::from),
-                |s, v| s.preset = v.map(|v| v as u8),
+                move |s, v| {
+                    s.preset = v.map(|v| v as u8);
+                    pin(s, v.is_some());
+                },
             )),
             Some(names) => quality.add(&self.combo_row(
                 "Preset",
@@ -193,7 +209,10 @@ impl Window {
                 names,
                 rules::default_preset(enc) as u32,
                 s.preset.map(u32::from),
-                |s, v| s.preset = v.map(|v| v as u8),
+                move |s, v| {
+                    s.preset = v.map(|v| v as u8);
+                    pin(s, v.is_some());
+                },
             )),
         }
         if enc.has_film_grain() {
@@ -207,7 +226,10 @@ impl Window {
                 (0.0, 50.0, 1.0),
                 rules::auto_film_grain(&s.detected) as f64,
                 s.film_grain.map(f64::from),
-                |s, v| s.film_grain = v.map(|v| v as u8),
+                move |s, v| {
+                    s.film_grain = v.map(|v| v as u8);
+                    pin(s, v.is_some());
+                },
             ));
         }
         if !enc.tunes().is_empty() {
@@ -220,7 +242,10 @@ impl Window {
                 enc.tunes(),
                 rules::auto_tune(enc, &s.detected) as u32,
                 s.tune.map(u32::from),
-                |s, v| s.tune = v.map(|v| v as u8),
+                move |s, v| {
+                    s.tune = v.map(|v| v as u8);
+                    pin(s, v.is_some());
+                },
             ));
         }
         if enc == crate::encode::EncoderKind::SvtAv1 {
@@ -263,7 +288,10 @@ impl Window {
             &extra_auto,
             s.extra_params.clone(),
             None,
-            |s, v| s.extra_params = v,
+            move |s, v| {
+                pin(s, v.is_some());
+                s.extra_params = v;
+            },
         ));
         }
         page.add(&quality);
@@ -305,9 +333,12 @@ impl Window {
         let hdr = adw::ActionRow::builder()
             .title("HDR")
             .subtitle(if v.hdr.transfer.is_some() {
-                "HDR10 — color, mastering display and MaxCLL are copied to the output · CRF from the HDR value in Preferences"
+                format!(
+                    "HDR10 — color, mastering display and MaxCLL are copied to the output · {} from the HDR value in Preferences",
+                    enc.quality_name()
+                )
             } else {
-                "SDR source"
+                "SDR source".to_string()
             })
             .build();
         align_info_row(&hdr);
@@ -315,7 +346,9 @@ impl Window {
         if let Some(dvc) = &v.hdr.dolby_vision {
             // Zadržavanje DV (korisnik 2026-11-28: podrazumevano isključeno, uključuje se
             // ručno po poslu): SVT-AV1 + HEVC izvor + dovi_tool.
-            let encoder = s.encoder.unwrap_or(crate::settings::get().encoder);
+            // Engine „Auto“ prelazi na SVT-AV1 kad se uključi Keep Dolby Vision.
+            let dv_auto = engine_auto && s.encoder.is_none();
+            let encoder = if dv_auto { crate::encode::EncoderKind::SvtAv1 } else { enc };
             let dovi_tool = system.as_ref().is_none_or(|s| s.dovi_tool);
             let blocked = if encoder == crate::encode::EncoderKind::X265 {
                 Some("Only HDR10 with x265 for now — Dolby Vision is kept only with SVT-AV1")
@@ -344,14 +377,30 @@ impl Window {
                         (7, true) => "P7 → AV1 DV P10.1 (HDR10 compatible): RPU converted like P8.1, enhancement layer dropped",
                         _ => "→ AV1 DV P10.1 (HDR10 compatible); players without AV1 Dolby Vision play HDR10",
                     };
-                    picture.add(&self.combo_row(
+                    let hint = if dv_auto && enc.is_hw() { format!("{hint} · Auto switches to SVT-AV1") } else { hint.to_string() };
+                    let dv = self.combo_row(
                         "Dolby Vision",
-                        hint,
+                        &hint,
                         &["HDR10 Only", "Keep Dolby Vision"],
                         0,
                         s.dolby_vision.map(u32::from),
                         |s, v| s.dolby_vision = v.map(|v| v == 1),
-                    ));
+                    );
+                    if dv_auto {
+                        // Auto enkoder se menja (GPU ↔ SVT-AV1) — redovi iznad zavise od njega.
+                        dv.connect_selected_notify(clone!(
+                            #[weak(rename_to = win)]
+                            self,
+                            move |_| {
+                                glib::idle_add_local_once(clone!(
+                                    #[weak]
+                                    win,
+                                    move || win.refresh_job_pages(true)
+                                ));
+                            }
+                        ));
+                    }
+                    picture.add(&dv);
                 }
             }
         }

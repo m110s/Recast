@@ -10,7 +10,7 @@ use crate::{
         analysis::NoiseLevel,
         probe::{AudioStream, SubtitleStream, VideoStream},
     },
-    queue::settings::{AudioCodec, Detected},
+    queue::settings::{AudioCodec, Detected, JobSettings},
     settings::{self, Settings},
 };
 
@@ -19,9 +19,50 @@ pub fn target_vmaf() -> f64 {
     settings::get().target_vmaf
 }
 
-/// Preferences › Processing › Engine.
+/// Preferences › Processing › Engine, bez podataka o poslu (Auto → SVT-AV1; kodek je
+/// isti — AV1). Za posao važi `auto_encoder`.
 pub fn default_encoder() -> EncoderKind {
-    settings::get().encoder
+    let cfg = settings::get();
+    if cfg.encoder_auto { EncoderKind::SvtAv1 } else { cfg.encoder }
+}
+
+/// Enkoder posla kad nije ručno izabran: Engine iz Preferences, a za Engine „Auto“
+/// izbor po izvoru (vidi `auto_choice`).
+pub fn auto_encoder(s: &JobSettings) -> EncoderKind {
+    auto_encoder_why(s).0
+}
+
+/// Kao `auto_encoder`, uz razlog za karticu Video (`None` = Engine nije Auto).
+pub fn auto_encoder_why(s: &JobSettings) -> (EncoderKind, Option<&'static str>) {
+    let cfg = settings::get();
+    if !cfg.encoder_auto {
+        return (cfg.encoder, None);
+    }
+    let (e, why) = auto_choice(s.detected.noise, s.dolby_vision.unwrap_or(false), crate::system::gpu_av1());
+    (e, Some(why))
+}
+
+/// Engine „Auto“ (korisnik 2026-11-28, merenja na RoP 4K HDR i Balkan Line 1080p): GPU je
+/// na čistom izvoru po kvalitetu blizu SVT-AV1 i ~6× brži; SVT-AV1 ostaje za zrnast izvor
+/// (GPU nema sintezu zrna), za zadržavanje Dolby Vision-a i kad GPU nije dostupan. Dok
+/// merenje šuma ne stigne — GPU (brza analiza ga meri pre probnog enkoda).
+pub fn auto_choice(noise: Option<NoiseLevel>, keep_dv: bool, gpu: Option<bool>) -> (EncoderKind, &'static str) {
+    if gpu != Some(true) {
+        return (
+            EncoderKind::SvtAv1,
+            if gpu.is_none() { "Auto: SVT-AV1 — GPU check not finished" } else { "Auto: SVT-AV1 — no GPU AV1 encoder" },
+        );
+    }
+    if keep_dv {
+        return (EncoderKind::SvtAv1, "Auto: SVT-AV1 — Dolby Vision is kept only with SVT-AV1");
+    }
+    match noise {
+        Some(n) if n >= NoiseLevel::Moderate => {
+            (EncoderKind::SvtAv1, "Auto: SVT-AV1 — grainy source, the GPU has no film grain synthesis")
+        }
+        Some(_) => (EncoderKind::VaapiAv1, "Auto: GPU — clean source, several times faster at about the same quality"),
+        None => (EncoderKind::VaapiAv1, "Auto: GPU — changes to SVT-AV1 if the noise check finds grain"),
+    }
 }
 
 pub const DEFAULT_TUNE: u8 = 0;
@@ -313,5 +354,27 @@ mod tests {
         assert_eq!(default_crf(EncoderKind::SvtAv1, &v(1080)), 28);
         assert_eq!(default_crf(EncoderKind::SvtAv1, &v(2160)), 30);
         assert_eq!(default_crf(EncoderKind::X265, &v(1080)), 21);
+    }
+
+    #[test]
+    fn auto_engine() {
+        use EncoderKind::{SvtAv1, VaapiAv1};
+        let pick = |noise, dv, gpu| auto_choice(noise, dv, gpu).0;
+        // Čist ili blag šum → GPU; od srednjeg zrna → SVT-AV1 (sinteza zrna).
+        assert_eq!(pick(Some(NoiseLevel::Clean), false, Some(true)), VaapiAv1);
+        assert_eq!(pick(Some(NoiseLevel::Light), false, Some(true)), VaapiAv1);
+        assert_eq!(pick(Some(NoiseLevel::Moderate), false, Some(true)), SvtAv1);
+        assert_eq!(pick(Some(NoiseLevel::Heavy), false, Some(true)), SvtAv1);
+        // Dok merenje šuma ne stigne — GPU.
+        assert_eq!(pick(None, false, Some(true)), VaapiAv1);
+        // Keep Dolby Vision, GPU nedostupan ili provera nije gotova → SVT-AV1.
+        assert_eq!(pick(Some(NoiseLevel::Clean), true, Some(true)), SvtAv1);
+        assert_eq!(pick(Some(NoiseLevel::Clean), false, Some(false)), SvtAv1);
+        assert_eq!(pick(Some(NoiseLevel::Clean), false, None), SvtAv1);
+        // Engine nije Auto (podrazumevano) → enkoder iz Preferences, bez razloga.
+        assert_eq!(auto_encoder_why(&JobSettings::default()), (SvtAv1, None));
+        // HDR QP za GPU: 50 (korisnik okom, RoP E01).
+        let hdr = VideoStream { height: 2160, ..Default::default() };
+        assert_eq!(settings::get().default_crf(VaapiAv1, hdr.height, true), 50);
     }
 }

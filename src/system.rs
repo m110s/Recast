@@ -206,6 +206,23 @@ fn gb(bytes: u64) -> f64 {
     bytes as f64 / 1024.0 / 1024.0 / 1024.0
 }
 
+/// GPU AV1 posle provere sistema: 0 = provera još nije gotova, 1 = ne, 2 = da (8- i 10-bit).
+static GPU_AV1: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Zapamti rezultat provere sistema za pravila koja nemaju prozor (`rules::auto_encoder`).
+pub fn remember(info: &SystemInfo) {
+    let ok = info.vaapi_gpu == Some(true) && info.vaapi_10bit;
+    GPU_AV1.store(if ok { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// GPU enkoduje AV1 i u 10-bit (`None` dok provera sistema nije gotova).
+pub fn gpu_av1() -> Option<bool> {
+    match GPU_AV1.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => None,
+        v => Some(v == 2),
+    }
+}
+
 /// Render uređaj za VAAPI enkod: onaj na kom je probni enkod uspeo, inače prvi
 /// `/dev/dri/renderD*` (pa `renderD128`).
 pub fn vaapi_render_device() -> String {

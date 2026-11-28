@@ -140,6 +140,11 @@ impl Noise {
 pub struct Estimate {
     /// Opis video podešavanja (`plan::video_key`) — kad se razlikuje, procena je zastarela.
     pub key: String,
+    /// Grupa kalibracije brzine probnog enkoda (`speed::bucket`). Brzina ne zavisi od CRF /
+    /// QP-a toliko kao veličina, pa kalibracija uči i kad se ključ razlikuje samo u njima.
+    /// Stari keš bez nje: prazno (tada važi samo isti `key`).
+    #[serde(default)]
+    pub speed_bucket: String,
     /// Bajtova videa po sekundi izvora.
     pub bytes_per_sec: f64,
     /// Brzina enkoda (kadrova u sekundi).
@@ -464,6 +469,8 @@ pub struct VideoJob {
     pub upload: Option<String>,
     pub codec_args: Vec<String>,
     pub key: String,
+    /// Grupa kalibracije brzine (`speed::bucket`: enkoder · preset · rezolucija).
+    pub speed_bucket: String,
 }
 
 impl VideoJob {
@@ -504,7 +511,13 @@ pub fn estimate(info: &MediaInfo, job: &VideoJob, cancel: &Cancel) -> Result<Est
     if seconds <= 0.0 || elapsed <= 0.0 {
         return Err("Test encode produced nothing".into());
     }
-    Ok(Estimate { key: job.key.clone(), bytes_per_sec: bytes as f64 / seconds, fps: frames / elapsed, seconds })
+    Ok(Estimate {
+        key: job.key.clone(),
+        speed_bucket: job.speed_bucket.clone(),
+        bytes_per_sec: bytes as f64 / seconds,
+        fps: frames / elapsed,
+        seconds,
+    })
 }
 
 fn work_dir(path: &Path, name: &str) -> Result<PathBuf, String> {

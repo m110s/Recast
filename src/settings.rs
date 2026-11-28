@@ -69,6 +69,10 @@ pub struct Settings {
     // ---- Processing
     /// Podrazumevani enkoder (Auto u kartici Video).
     pub encoder: EncoderKind,
+    /// Engine „Auto“ (korisnik 2026-11-28): GPU za čist izvor, SVT-AV1 za zrnast izvor,
+    /// Dolby Vision ili kad GPU nije dostupan (`rules::auto_encoder`). `encoder` se tada ne
+    /// koristi.
+    pub encoder_auto: bool,
 
     // ---- Streams: automatski izbor traka (Auto u kartici Tracks)
     /// Audio traka označena kao default u izvoru se uvek zadržava.
@@ -150,6 +154,7 @@ impl Default for Settings {
             output_folder: None,
             output_name_pattern: DEFAULT_OUTPUT_NAME_PATTERN.to_string(),
             encoder: EncoderKind::SvtAv1,
+            encoder_auto: false,
             auto_select_default_audio: true,
             auto_select_skip_commentary: true,
             auto_select_audio_languages: to_vec(&["en"]),
@@ -180,9 +185,11 @@ pub const DEFAULT_TARGET_VMAF: f64 = 95.0;
 pub const DEFAULT_SVT_AV1_CRF: CrfTiers = CrfTiers { sd: 26, hd: 28, uhd: 30 };
 pub const DEFAULT_X265_CRF: CrfTiers = CrfTiers { sd: 20, hd: 21, uhd: 22 };
 /// VAAPI AV1 (RX 9060 XT, 1080p SDR, 2026-11-28): QP 70 ≈ VMAF 97.7 ≈ SVT CRF 28 p5 + VB
-/// pri sličnoj veličini. 4K: malo više (veća slika podnosi više). HDR: niže (banding).
+/// pri sličnoj veličini. 4K: malo više (veća slika podnosi više).
 pub const DEFAULT_VAAPI_QP: CrfTiers = CrfTiers { sd: 70, hd: 70, uhd: 80 };
-pub const DEFAULT_VAAPI_HDR_QP: u8 = 60;
+/// HDR: korisnik okom (RoP E01 4K, 2026-11-28) — QP 50 bez vidljivog banding-a i artefakata,
+/// video 3.11 GB (SVT CRF 23 + VB: 3.88 GB). Niži QP banding u mraku skoro ne smanjuje.
+pub const DEFAULT_VAAPI_HDR_QP: u8 = 50;
 /// RoP 4K HDR okom (2026-11-27): CRF 30 jasan banding, 23 + Variance Boost blizu originala.
 pub const DEFAULT_SVT_AV1_HDR_CRF: u8 = 23;
 /// x265 za HDR nije meren; nešto niže od SDR 4K (22).

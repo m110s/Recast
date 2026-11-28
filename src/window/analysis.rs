@@ -76,10 +76,15 @@ impl Window {
             self.item_updated(item);
         }
 
-        // Probni enkod tek kad je crop poznat (utiče na veličinu).
+        // Probni enkod tek kad je crop poznat (utiče na veličinu). Ponavlja se i kad je
+        // procena iz keša rađena drugim enkoderom / presetom (npr. Engine Auto sada bira
+        // GPU, a keš je od SVT-AV1) — ostale izmene (CRF / QP …) čekaju Re-estimate.
+        let bucket = item.info().zip(item.group()).and_then(|(info, g)| plan::resolve(&info, &g.current_settings())).map(|r| {
+            crate::speed::bucket(r.video.encoder, r.video.preset, r.video.stream.height)
+        });
         if with_estimate
             && item.frames().is_some_and(|f| f.is_complete())
-            && item.analysis().is_some_and(|a| a.estimate.is_none())
+            && item.analysis().is_some_and(|a| a.estimate.as_ref().is_none_or(|e| Some(&e.speed_bucket) != bucket.as_ref()))
         {
             self.run_estimate(item).await;
         }

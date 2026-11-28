@@ -122,7 +122,7 @@ fn estimate_text(e: &Estimate, info: &MediaInfo, r: &plan::Resolved) -> String {
     let fps = r.video.stream.fps.unwrap_or(24.0);
     if e.fps > 0.0 {
         // Brzina probnog enkoda × odnos naučen iz pravih enkoda iste grupe (`speed`).
-        let bucket = crate::speed::bucket(r.video.encoder, r.video.preset, r.video.stream.height);
+        let bucket = estimate_bucket(e, r);
         let (real, how) = match crate::speed::factor(&bucket) {
             Some(f) => (e.fps * f.ratio, "calibrated"),
             None => (e.fps, "uncalibrated"),
@@ -132,9 +132,20 @@ fn estimate_text(e: &Estimate, info: &MediaInfo, r: &plan::Resolved) -> String {
     parts.join(" · ")
 }
 
+/// Grupa kalibracije za brzinu probnog enkoda: ona sa kojom je probni enkod rađen (posle
+/// promene enkodera stara procena ne sme da dobije faktor novog — SVT 5.8 fps × faktor
+/// GPU-a), a za stari keš bez nje — trenutna.
+fn estimate_bucket(e: &Estimate, r: &plan::Resolved) -> String {
+    if e.speed_bucket.is_empty() {
+        crate::speed::bucket(r.video.encoder, r.video.preset, r.video.stream.height)
+    } else {
+        e.speed_bucket.clone()
+    }
+}
+
 /// Tooltip reda Estimate: odakle je vreme enkoda.
 fn estimate_tip(e: &Estimate, r: &plan::Resolved) -> String {
-    let bucket = crate::speed::bucket(r.video.encoder, r.video.preset, r.video.stream.height);
+    let bucket = estimate_bucket(e, r);
     match crate::speed::factor(&bucket) {
         Some(f) => format!(
             "Size from a test encode of 3 short clips. Time: the test encode ran at {:.1} fps; real encodes with these settings ({}) were {:.2}× that speed (learned from {} encode{}), so ≈ {:.1} fps.",
@@ -885,10 +896,11 @@ impl Preview {
         match (&analysis.estimate, &info, &resolved) {
             (Some(e), Some(info), Some(r)) => {
                 let mut text = estimate_text(e, info, r);
-                // Dok se procena ponovo računa, tekst ostaje isti (bez dodatka).
+                // Dok se procena ponovo računa, tekst ostaje isti (bez dodatka). Oznaka je
+                // na POČETKU — red je u jednom redu sa elipsom, na kraju se nije videla.
                 let stale = e.key != plan::video_key(&r.video) && !estimate_busy;
                 if stale {
-                    text.push_str(" · settings changed");
+                    text = format!("for the old settings: {text}");
                     imp.analysis_reestimate.set_visible(!estimate_busy);
                 }
                 add(

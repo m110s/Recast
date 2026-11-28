@@ -94,7 +94,7 @@ impl Window {
 
     /// Preferences su promenile Auto pravila: opisi u redu, traka posla i kartice posla
     /// u radu iznova (poslovi u redu ih koriste pri enkodu — Auto se razrešava tada).
-    fn rules_changed(&self) {
+    pub(super) fn rules_changed(&self) {
         for group in self.queued_groups() {
             group.refresh_summary();
         }
@@ -441,18 +441,33 @@ fn fill_processing_page(page: &adw::PreferencesPage, system: Option<&crate::syst
         Some("Encoder for new jobs. The Video tab can still change it for a single job."),
     );
     let mut first_radio: Option<CheckButton> = None;
+    // `None` = Auto (GPU za čist izvor, inače SVT-AV1 — `rules::auto_choice`).
     for (kind, title, subtitle) in [
-        (EncoderKind::SvtAv1, "SVT-AV1", "AV1 — the smallest files at the same quality; plays on newer devices"),
-        (EncoderKind::X265, "x265", "HEVC (H.265) — plays almost everywhere; larger files"),
-        (EncoderKind::VaapiAv1, "VAAPI (GPU)", "AV1 on the graphics card — several times faster; no film grain, slightly larger files"),
+        (
+            None,
+            "Auto",
+            "AV1 — the GPU for clean sources (several times faster, about the same quality); SVT-AV1 for grainy \
+             sources, Dolby Vision, or when there is no GPU encoder",
+        ),
+        (Some(EncoderKind::SvtAv1), "SVT-AV1", "AV1 — the smallest files at the same quality; plays on newer devices"),
+        (Some(EncoderKind::X265), "x265", "HEVC (H.265) — plays almost everywhere; larger files"),
+        (
+            Some(EncoderKind::VaapiAv1),
+            "VAAPI (GPU)",
+            "AV1 on the graphics card — several times faster; no film grain, slightly larger files",
+        ),
     ] {
         let available = system.is_none_or(|s| match kind {
-            EncoderKind::SvtAv1 => s.svtav1,
-            EncoderKind::X265 => s.x265,
-            EncoderKind::VaapiAv1 => s.vaapi_gpu == Some(true),
+            None | Some(EncoderKind::SvtAv1) => s.svtav1,
+            Some(EncoderKind::X265) => s.x265,
+            Some(EncoderKind::VaapiAv1) => s.vaapi_gpu == Some(true),
         });
         let row = adw::ActionRow::builder().title(title).subtitle(if available { subtitle } else { "Not installed" }).build();
-        let radio = CheckButton::builder().valign(Align::Center).active(kind == cfg.encoder).build();
+        let active = match kind {
+            None => cfg.encoder_auto,
+            Some(k) => !cfg.encoder_auto && k == cfg.encoder,
+        };
+        let radio = CheckButton::builder().valign(Align::Center).active(active).build();
         if let Some(first) = &first_radio {
             radio.set_group(Some(first));
         } else {
@@ -464,7 +479,13 @@ fn fill_processing_page(page: &adw::PreferencesPage, system: Option<&crate::syst
         let mark = mark.clone();
         radio.connect_toggled(move |r| {
             if r.is_active() {
-                settings::update(|s| s.encoder = kind);
+                settings::update(|s| match kind {
+                    None => s.encoder_auto = true,
+                    Some(k) => {
+                        s.encoder_auto = false;
+                        s.encoder = k;
+                    }
+                });
                 mark();
             }
         });

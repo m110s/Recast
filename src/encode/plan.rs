@@ -199,7 +199,7 @@ pub fn resolve(info: &MediaInfo, s: &JobSettings) -> Option<Resolved> {
     };
     let cfg = crate::settings::get();
     let ve = s.track(v.index);
-    let encoder = s.encoder.unwrap_or(cfg.encoder);
+    let encoder = s.encoder.unwrap_or_else(|| rules::auto_encoder(s));
     let video = ResolvedVideo {
         stream: v.clone(),
         encoder,
@@ -603,6 +603,7 @@ pub fn video_job(v: &ResolvedVideo) -> VideoJob {
         upload: v.encoder.is_hw().then(|| super::hw_upload(v.ten_bit)),
         codec_args: v.encoder.encoder().video_args(&params),
         key: video_key(v),
+        speed_bucket: crate::speed::bucket(v.encoder, v.preset, v.stream.height),
     }
 }
 
