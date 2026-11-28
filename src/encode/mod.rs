@@ -245,13 +245,16 @@ impl Encoder for VaapiAv1 {
             "va".into(),
             "-c:v".into(),
             "av1_vaapi".into(),
-            "-rc_mode".into(),
+            // Sve sa `:v` — opcije bez specifikatora važe za SVE enkodere: `-global_quality`
+            // obara libopus („Quality-based encoding not supported“), a `-compression_level`
+            // bi menjao i libopus / FLAC.
+            "-rc_mode:v".into(),
             "CQP".into(),
-            "-global_quality".into(),
+            "-global_quality:v".into(),
             p.crf.to_string(),
-            "-compression_level".into(),
+            "-compression_level:v".into(),
             if p.preset >= 1 { "7" } else { "1" }.into(),
-            "-g".into(),
+            "-g:v".into(),
             p.keyint.to_string(),
         ]
     }

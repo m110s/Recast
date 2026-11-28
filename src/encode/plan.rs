@@ -876,7 +876,9 @@ mod tests {
         let a = &p.args;
         // CPU crop, pa upload na GPU (10-bit → p010); CQP sa QP iz Preferences (HD 70).
         assert!(has(a, &["-filter:v:0", "crop=1920:800:0:140,format=p010,hwupload"]));
-        assert!(has(a, &["-filter_hw_device", "va", "-c:v", "av1_vaapi", "-rc_mode", "CQP", "-global_quality", "70", "-compression_level", "1"]));
+        assert!(has(a, &["-filter_hw_device", "va", "-c:v", "av1_vaapi", "-rc_mode:v", "CQP", "-global_quality:v", "70", "-compression_level:v", "1"]));
+        // Bez `:v` bi važile i za audio: libopus odbija `-global_quality`.
+        assert!(!a.iter().any(|x| x == "-global_quality" || x == "-compression_level" || x == "-rc_mode"));
         assert!(!a.iter().any(|x| x == "-pix_fmt" || x == "-svtav1-params" || x == "-dolbyvision"));
         assert!(p.dovi.is_none());
         assert!(describe(&info(), &s).starts_with("AV1 (GPU) QP 70 · speed"));
@@ -886,7 +888,7 @@ mod tests {
         let job = video_job(&r.video);
         assert_eq!(job.filter, None);
         assert_eq!(job.encode_filter().as_deref(), Some("format=nv12,hwupload"));
-        assert!(has(&job.codec_args, &["-compression_level", "7"]));
+        assert!(has(&job.codec_args, &["-compression_level:v", "7"]));
         assert_eq!(r.video.film_grain, 0);
         assert_eq!(r.video.variance_boost, None);
     }

@@ -707,8 +707,8 @@ fn next_crf(known: &[(u8, f64)], target: f64, lo: Option<u8>, hi: Option<u8>, mi
 fn with_crf_no_grain(args: &[String], crf: u8) -> Vec<String> {
     let mut out = args.to_vec();
     for i in 0..out.len() {
-        // CRF (SVT / x265) ili QP (VAAPI: `-global_quality`).
-        if (out[i] == "-crf" || out[i] == "-global_quality") && i + 1 < out.len() {
+        // CRF (SVT / x265) ili QP (VAAPI: `-global_quality:v`).
+        if (out[i] == "-crf" || out[i] == "-global_quality:v") && i + 1 < out.len() {
             out[i + 1] = crf.to_string();
         }
         if out[i] == "-svtav1-params" && i + 1 < out.len() {
