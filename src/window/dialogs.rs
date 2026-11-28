@@ -16,7 +16,7 @@
 //! pravila (kartice iznova, opisi u redu).
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::Cell,
     path::PathBuf,
     rc::Rc,
 };
@@ -38,9 +38,11 @@ impl Window {
         let dialog = adw::PreferencesDialog::new();
         dialog.set_title("Preferences");
         dialog.set_content_width(650);
-        // Visina kao da su sve stranice napravljene odjednom (najviša je viša od
-        // prozora); AdwDialog je sam smanji da stane u prozor.
-        dialog.set_content_height(self.height());
+        // Prirodna visina (korisnik 2026-11-28): AdwViewStack uzima visinu NAJVIŠE
+        // stranice, pa je dijalog iste visine na svim tabovima; AdwDialog ga smanji
+        // (stranica skroluje) tek kad prozor nije dovoljno visok. Zato se sve stranice
+        // prave odmah — lenja stranica je prazna dok se ne otvori, pa bi dijalog rastao
+        // pri prvom otvaranju više stranice. Ranije: uvek visina prozora.
 
         // Izmene Auto pravila se primenjuju posle zatvaranja.
         let changed = Rc::new(Cell::new(false));
@@ -55,14 +57,14 @@ impl Window {
         {
             let mark = mark.clone();
             let system = self.imp().system.get().cloned();
-            add_lazy_page(&dialog, "Processing", "applications-multimedia-symbolic", move |page| {
+            add_page(&dialog, "Processing", "applications-multimedia-symbolic", move |page| {
                 fill_processing_page(page, system.as_ref(), mark)
             });
         }
         {
             let mark = mark.clone();
             let weak_dialog = dialog.downgrade();
-            add_lazy_page(&dialog, "Streams", "view-list-bullet-symbolic", move |page| {
+            add_page(&dialog, "Streams", "view-list-bullet-symbolic", move |page| {
                 if let Some(dialog) = weak_dialog.upgrade() {
                     fill_streams_page(page, &dialog, mark);
                 }
@@ -71,7 +73,7 @@ impl Window {
         {
             let mark = mark.clone();
             let weak_dialog = dialog.downgrade();
-            add_lazy_page(&dialog, "Languages", "preferences-desktop-locale-symbolic", move |page| {
+            add_page(&dialog, "Languages", "preferences-desktop-locale-symbolic", move |page| {
                 if let Some(dialog) = weak_dialog.upgrade() {
                     fill_languages_page(page, &dialog, mark);
                 }
@@ -170,29 +172,17 @@ impl Window {
 
 // ---------------------------------------------------------------- pomoćne funkcije
 
-type PageBuilder = Box<dyn FnOnce(&adw::PreferencesPage)>;
-
-/// Stranica čiji se sadržaj pravi tek kad prvi put postane vidljiva.
-fn add_lazy_page(
+/// Stranica sa naslovom / ikonicom; sadržaj se pravi odmah (vidi `show_preferences`).
+fn add_page(
     dialog: &adw::PreferencesDialog,
     title: &str,
     icon: &str,
     build: impl FnOnce(&adw::PreferencesPage) + 'static,
 ) {
     let page = adw::PreferencesPage::builder().title(title).name(title.to_lowercase()).icon_name(icon).build();
-    natural_page_layout(&page);
     dialog.add(&page);
-
-    let pending: RefCell<Option<PageBuilder>> = RefCell::new(Some(Box::new(build)));
-    let page_weak = page.downgrade();
-    dialog.connect_visible_page_notify(move |d| {
-        let Some(page) = page_weak.upgrade() else { return };
-        if d.visible_page().as_ref() == Some(page.upcast_ref::<adw::PreferencesPage>()) {
-            if let Some(build) = pending.borrow_mut().take() {
-                build(&page);
-            }
-        }
-    });
+    build(&page);
+    natural_page_layout(&page);
 }
 
 /// Sadržaj stranice dobija PRIRODNU visinu i stranica skroluje. Podrazumevano
@@ -214,6 +204,10 @@ fn natural_page_layout(page: &adw::PreferencesPage) {
     }
     if let Some(scrollable) = find(page.upcast_ref()) {
         scrollable.set_vscroll_policy(gtk::ScrollablePolicy::Natural);
+        // Skrol oko sadržaja prenosi njegovu visinu → dijalog prirodne visine.
+        if let Some(sw) = scrollable.dynamic_cast_ref::<gtk::Widget>().and_then(|w| w.parent()).and_downcast::<gtk::ScrolledWindow>() {
+            sw.set_propagate_natural_height(true);
+        }
     }
 }
 
