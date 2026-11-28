@@ -38,6 +38,7 @@ pub struct SystemInfo {
     pub mpv: bool,
     /// dovi_tool — samo za „Keep Dolby Vision“ (RPU → P8.1, L5 posle crop-a).
     pub dovi_tool: bool,
+    pub dovi_version: Option<String>,
     pub cpu_model: String,
     pub cores: Option<usize>,
     pub threads: usize,
@@ -53,6 +54,10 @@ impl SystemInfo {
             dovi_tool: glib::find_program_in_path("dovi_tool").is_some(),
             ..Default::default()
         };
+        // „dovi_tool 2.3.4“ → „2.3.4“.
+        if s.dovi_tool {
+            s.dovi_version = run("dovi_tool", &["--version"]).and_then(|o| o.split_whitespace().nth(1).map(str::to_string));
+        }
 
         if let Some(out) = run("ffmpeg", &["-hide_banner", "-version"]) {
             s.ffmpeg_version = out.lines().next().and_then(|l| l.split_whitespace().nth(2)).map(str::to_string);
@@ -147,12 +152,13 @@ impl SystemInfo {
         let (value, severity) = flag(self.mpv, Warn, "available", "missing — Open in Player uses the default player, without seeking");
         v.push(Check { name: "mpv", value, severity });
 
-        // Samo za Dolby Vision (opcija u kartici Video) — bez njega izlaz je HDR10.
+        // Za Dolby Vision (Keep Dolby Vision u kartici Video) — bez njega izlaz je HDR10.
+        let dovi_ver = self.dovi_version.as_deref().map(|v| format!("available · {v}")).unwrap_or_else(|| "available".into());
         let (value, severity) = flag(
             self.dovi_tool,
-            Info,
-            "available",
-            "not installed — only needed to keep Dolby Vision (sudo pacman -S dovi-tool)",
+            Warn,
+            &dovi_ver,
+            "missing — Dolby Vision can't be kept, the output is HDR10 (sudo pacman -S dovi-tool)",
         );
         v.push(Check { name: "dovi_tool", value, severity });
 

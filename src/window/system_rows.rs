@@ -43,6 +43,7 @@ fn help(c: &Check) -> String {
                 "zscale (HDR preview)" => "HDR frames in Overview are tone-mapped with zscale; without it they look washed out. Encoding is not affected.",
                 "Opus" => "Without libopus, audio can only be copied.",
                 "mpv" => "Open in Player uses the default player, without jumping to the frame.",
+                "dovi_tool" => "Keep Dolby Vision (Video tab) needs dovi_tool to convert the Dolby Vision metadata; without it the output is HDR10, which plays everywhere. Install: sudo pacman -S dovi-tool",
                 _ => "Optional.",
             };
             format!("Note — encoding works without it. {what}")
