@@ -267,6 +267,23 @@ template $RecastPreview: Box {
             "numeric",
           ]
         }
+
+        // Dugmad analize u zaglavlju, desno (korisnik 2026-11-28) — tekst redova
+        // ispod ide do kraja kartice. Akciju i tekst postavlja `fill_info`.
+        Button analysis_reestimate {
+          visible: false;
+          valign: center;
+          label: _("Re-estimate");
+          action-name: "win.re-estimate";
+          tooltip-text: _("Run the test encode again with the current settings");
+        }
+
+        Button analysis_button {
+          valign: center;
+          width-request: 130;
+          label: _("Full Analysis");
+          action-name: "win.full-analysis";
+        }
       }
 
       Separator {}

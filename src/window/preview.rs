@@ -74,8 +74,16 @@ impl Status {
     }
 }
 
-fn action_button(label: &str, action: &str, tooltip: &str) -> gtk::Button {
-    gtk::Button::builder().label(label).action_name(action).tooltip_text(tooltip).width_request(130).build()
+/// Dugme analize u zaglavlju kartice: tekst, akcija, tooltip, istaknuto.
+fn set_header_button(b: &gtk::Button, label: &str, action: &str, tooltip: &str, suggested: bool) {
+    b.set_label(label);
+    b.set_action_name(Some(action));
+    b.set_tooltip_text(Some(tooltip));
+    if suggested {
+        b.add_css_class("suggested-action");
+    } else {
+        b.remove_css_class("suggested-action");
+    }
 }
 
 /// Procena bajtova (video iz probnog enkoda, audio po izboru) za ceo fajl.
@@ -163,6 +171,10 @@ mod imp {
         pub analysis_spinner: TemplateChild<adw::Spinner>,
         #[template_child]
         pub analysis_state: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub analysis_reestimate: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub analysis_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub info_grid: TemplateChild<gtk::Grid>,
 
@@ -443,6 +455,13 @@ impl Preview {
         self.refresh();
     }
 
+    /// Samo kartica Analysis (posle izmene podešavanja: procena postaje zastarela →
+    /// Re-estimate u zaglavlju), bez ponovnog prikaza kadra.
+    pub fn refresh_analysis(&self) {
+        let fa = self.imp().item.borrow().as_ref().and_then(|i| i.frames());
+        self.fill_info(fa.as_ref());
+    }
+
     pub fn refresh(&self) {
         let imp = self.imp();
         let item = imp.item.borrow().clone();
@@ -693,7 +712,10 @@ impl Preview {
         });
 
         let row = Cell::new(0);
-        let add = |status: Status, key: &str, value: &str, extra: Option<gtk::Widget>| {
+        // Dugmad su u zaglavlju kartice (Re-estimate / Full Analysis · Run Again · Cancel),
+        // pa tekst redova ide do kraja kartice.
+        imp.analysis_reestimate.set_visible(false);
+        let add = |status: Status, key: &str, value: &str| {
             let r = row.get();
             grid.attach(&status.widget(), 0, r, 1, 1);
             let k = gtk::Label::builder().label(key).xalign(0.0).valign(gtk::Align::Start).css_classes(["dim-label"]).build();
@@ -709,10 +731,6 @@ impl Preview {
                 .selectable(true)
                 .build();
             grid.attach(&v, 2, r, 1, 1);
-            if let Some(w) = extra {
-                w.set_valign(gtk::Align::Center);
-                grid.attach(&w, 3, r, 1, 1);
-            }
             row.set(r + 1);
         };
         // Objašnjenje napomene: tooltip na ikonici i ključu poslednjeg reda.
@@ -727,8 +745,8 @@ impl Preview {
 
         // ---- Crop
         match fa {
-            None if frames_busy => add(Status::Busy, "Crop", "extracting frames and detecting black bars…", None),
-            None => add(Status::Waiting, "Crop", "waiting for the frames…", None),
+            None if frames_busy => add(Status::Busy, "Crop", "extracting frames and detecting black bars…"),
+            None => add(Status::Waiting, "Crop", "waiting for the frames…"),
             Some(fa) => {
                 let s = fa.crop_summary();
                 let value = match s.mode {
@@ -740,10 +758,10 @@ impl Preview {
                     }
                 };
                 let agree = format!("{value} · {}/{} frames agree", s.agree, s.detected);
-                add(if fa.is_complete() { Status::Done } else { Status::Busy }, "Crop", &agree, None);
+                add(if fa.is_complete() { Status::Done } else { Status::Busy }, "Crop", &agree);
                 if s.variable {
                     let safe = s.safe.map(|c| c.label()).unwrap_or_default();
-                    add(Status::Note, "Aspect ratio", &format!("variable (e.g. IMAX scenes) — safe crop that cuts no frame: {safe}"), None);
+                    add(Status::Note, "Aspect ratio", &format!("variable (e.g. IMAX scenes) — safe crop that cuts no frame: {safe}"));
                     tip("Some scenes fill more of the frame than others (IMAX). The suggested crop keeps every frame whole, so the wider scenes keep thin black bars. Change it in Video › Crop.");
                 }
             }
@@ -760,7 +778,6 @@ impl Preview {
                 } else {
                     format!("{} — no HDR10 base layer; colors in the output will be wrong", dv.label())
                 },
-                None,
             );
             tip(if hdr10 {
                 "The output plays as HDR10 everywhere, also on Dolby Vision TVs. Dolby Vision dynamic metadata (per-scene tone mapping) is dropped."
@@ -773,10 +790,10 @@ impl Preview {
         match analysis.interlace {
             Some(i) => {
                 let action = if i.is_interlaced() { " → deinterlace (bwdif)" } else { "" };
-                add(Status::Done, "Interlace", &format!("{}{action}", i.label()), None);
+                add(Status::Done, "Interlace", &format!("{}{action}", i.label()));
             }
-            None if light_busy => add(Status::Busy, "Interlace", "checking…", None),
-            None => add(Status::Waiting, "Interlace", "waiting…", None),
+            None if light_busy => add(Status::Busy, "Interlace", "checking…"),
+            None => add(Status::Waiting, "Interlace", "waiting…"),
         }
 
         // ---- Šum
@@ -789,10 +806,10 @@ impl Preview {
                     Some(EncoderKind::X265) if level >= NoiseLevel::Moderate => " → tune grain".into(),
                     _ => String::new(),
                 };
-                add(Status::Done, "Noise", &format!("{} (σ {:.2}){action}", level.label(), n.sigma), None);
+                add(Status::Done, "Noise", &format!("{} (σ {:.2}){action}", level.label(), n.sigma));
             }
-            None if light_busy => add(Status::Busy, "Noise", "measuring…", None),
-            None => add(Status::Waiting, "Noise", "waiting…", None),
+            None if light_busy => add(Status::Busy, "Noise", "measuring…"),
+            None => add(Status::Waiting, "Noise", "waiting…"),
         }
 
         // ---- Procena (probni enkod)
@@ -800,22 +817,21 @@ impl Preview {
             (Some(e), Some(info), Some(r)) => {
                 let mut text = estimate_text(e, info, r);
                 let stale = e.key != plan::video_key(&r.video);
-                let button = stale.then(|| {
+                if stale {
                     text.push_str(" · settings changed since the test encode");
-                    action_button("Re-estimate", "win.re-estimate", "Run the test encode again with the current settings").upcast()
-                });
+                    imp.analysis_reestimate.set_visible(!estimate_busy);
+                }
                 add(
                     if estimate_busy { Status::Busy } else if stale { Status::Note } else { Status::Done },
                     "Estimate",
                     &text,
-                    button,
                 );
                 if stale && !estimate_busy {
                     tip("The video settings changed after the test encode, so the size and time are for the old settings. Re-estimate runs it again.");
                 }
             }
-            _ if estimate_busy => add(Status::Busy, "Estimate", "test encode of 3 short clips…", None),
-            _ => add(Status::Waiting, "Estimate", "after crop, interlace and noise", None),
+            _ if estimate_busy => add(Status::Busy, "Estimate", "test encode of 3 short clips…"),
+            _ => add(Status::Waiting, "Estimate", "after crop, interlace and noise"),
         }
 
         // ---- Puna analiza (CRF pretraga)
@@ -824,13 +840,9 @@ impl Preview {
             bar.add_css_class("osd");
             let measured: Vec<String> = run.measured.iter().map(|(c, v)| format!("CRF {c} → {v:.1}")).collect();
             let text = if measured.is_empty() { run.text.clone() } else { format!("{} · {}", run.text, measured.join(" · ")) };
-            add(
-                Status::Busy,
-                "Quality",
-                &format!("Finding the CRF for VMAF {} — {text}", vmaf_label(rules::target_vmaf())),
-                Some(action_button("Cancel", "win.cancel-analysis", "Stop the full analysis").upcast()),
-            );
-            grid.attach(&bar, 1, row.get(), 3, 1);
+            add(Status::Busy, "Quality", &format!("Finding the CRF for VMAF {} — {text}", vmaf_label(rules::target_vmaf())));
+            set_header_button(&imp.analysis_button, "Cancel", "win.cancel-analysis", "Stop the full analysis", false);
+            grid.attach(&bar, 1, row.get(), 2, 1);
             row.set(row.get() + 1);
         } else {
             let target = rules::target_vmaf();
@@ -839,7 +851,7 @@ impl Preview {
                 (_, Some(r)) if hdr => (
                     Status::Done,
                     format!(
-                        "HDR — CRF {} from Preferences. VMAF does not see banding in HDR video (Rings of Power: CRF 18 and 30 score almost the same), so Full Analysis is not used; judge by eye.",
+                        "HDR — CRF {} from Preferences, recommended for HDR together with Variance Boost. Full Analysis is not used for HDR: VMAF does not detect banding in HDR video.",
                         rules::default_crf(r.video.encoder, &r.video.stream)
                     ),
                     "Full Analysis",
@@ -906,25 +918,32 @@ impl Preview {
                 ),
                 (None, None) => (Status::Waiting, "not searched".into(), "Full Analysis"),
             };
-            let button = action_button(label, "win.full-analysis", "Test encodes + VMAF: the highest CRF that reaches the quality target");
-            if analysis.quality.is_none() && !hdr {
-                button.add_css_class("suggested-action");
-            }
-            add(status, "Quality", &text, Some(button.upcast()));
+            set_header_button(
+                &imp.analysis_button,
+                label,
+                "win.full-analysis",
+                if hdr {
+                    "Not used for HDR — VMAF does not detect banding in HDR video"
+                } else {
+                    "Test encodes + VMAF: the highest CRF that reaches the quality target"
+                },
+                analysis.quality.is_none() && !hdr,
+            );
+            add(status, "Quality", &text);
             if matches!(status, Status::Note) {
                 tip("The CRF from the earlier full analysis does not fit the current settings (or could not reach the target). The encode still works with the CRF shown; Run Again searches anew.");
             }
         }
 
         if let Some(t) = fa.and_then(|f| f.tonemap.clone()) {
-            add(Status::Info, "Preview", &t, None);
+            add(Status::Info, "Preview", &t);
         }
         let mut errors = analysis.errors.clone();
         if let Some(fa) = fa {
             errors.extend(fa.errors.iter().cloned());
         }
         if !errors.is_empty() {
-            add(Status::Error, "Errors", &errors.join(" · "), None);
+            add(Status::Error, "Errors", &errors.join(" · "));
         }
     }
 

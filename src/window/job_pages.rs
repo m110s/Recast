@@ -34,6 +34,7 @@ impl Window {
         }
         self.update_job_bar();
         self.update_output_preview();
+        self.imp().preview.refresh_analysis();
     }
 
     /// Kartice Video / Tracks / Output se grade kad se promeni posao ili kad stigne
