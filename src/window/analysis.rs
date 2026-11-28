@@ -80,9 +80,11 @@ impl Window {
         // procena iz keša rađena drugim enkoderom / presetom (npr. Engine Auto sada bira
         // GPU, a keš je od SVT-AV1) — ostale izmene (CRF / QP …) čekaju Re-estimate.
         let bucket = item.info().zip(item.group()).and_then(|(info, g)| plan::resolve(&info, &g.current_settings())).map(|r| {
-            crate::speed::bucket(r.video.encoder, r.video.preset, r.video.stream.height)
+            crate::speed::bucket(r.video.encoder, r.video.preset, r.video.tier_height())
         });
+        // Dok red enkodira, probni enkod čeka (`encoder_busy`, `run_deferred_estimate`).
         if with_estimate
+            && !self.encoder_busy()
             && item.frames().is_some_and(|f| f.is_complete())
             && item.analysis().is_some_and(|a| a.estimate.as_ref().is_none_or(|e| Some(&e.speed_bucket) != bucket.as_ref()))
         {
@@ -235,8 +237,10 @@ impl Window {
         let vmaf = self.imp().system.get().is_none_or(|s| s.libvmaf);
         // HDR: VMAF ne vidi banding na PQ slici — CRF iz Preferences, bez pretrage.
         let hdr = item.as_ref().and_then(|i| i.info()).and_then(|i| i.primary_video().map(rules::is_hdr)).unwrap_or(false);
-        self.action_set_enabled("win.full-analysis", ready && !running && vmaf && !hdr);
+        // Probni enkodi čekaju dok red enkodira (ne otimaju CPU, brzina ostaje tačna).
+        let free = !self.encoder_busy();
+        self.action_set_enabled("win.full-analysis", ready && !running && vmaf && !hdr && free);
         self.action_set_enabled("win.cancel-analysis", running);
-        self.action_set_enabled("win.re-estimate", ready && idle && !running);
+        self.action_set_enabled("win.re-estimate", ready && idle && !running && free);
     }
 }

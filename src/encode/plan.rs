@@ -7,7 +7,11 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{EncoderKind, VideoParams, rules};
+use super::{
+    EncoderKind, VideoParams,
+    naming::{self, NameParts},
+    rules,
+};
 use crate::{
     media::{
         MediaInfo,
@@ -95,12 +99,70 @@ pub struct ResolvedVideo {
     pub extra_params: String,
     /// Crop koji se primenjuje (`None` = bez crop-a).
     pub crop: Option<CropRect>,
+    /// Smanjena slika (širina, visina) posle crop-a; `None` = 1:1.
+    pub scale: Option<(u32, u32)>,
     /// Deinterlace (bwdif) sa redosledom polja (`None` = progresivno / isključeno).
     pub deinterlace: Option<FieldOrder>,
     /// Dolby Vision se zadržava (samo SVT-AV1, HEVC izvor sa DV, uključeno u kartici Video).
     pub dolby_vision: Option<DoviKeep>,
     pub language: Option<String>,
     pub title: Option<String>,
+}
+
+impl ResolvedVideo {
+    /// Slika posle crop-a, pre smanjenja.
+    pub fn cropped_size(&self) -> (u32, u32) {
+        self.crop.map(|c| (c.w, c.h)).unwrap_or((self.stream.width, self.stream.height))
+    }
+
+    /// Slika izlaza.
+    pub fn out_size(&self) -> (u32, u32) {
+        self.scale.unwrap_or_else(|| self.cropped_size())
+    }
+
+    /// Visina za CRF / QP po rezoluciji i grupu brzine: visina izvora, a kad se slika
+    /// smanjuje — nova visina.
+    pub fn tier_height(&self) -> u32 {
+        self.scale.map(|(_, h)| h).unwrap_or(self.stream.height)
+    }
+}
+
+/// Klase za smanjenje rezolucije (kartica Video › Resolution), od najveće.
+pub const SCALE_CLASSES: &[u32] = &[1440, 1080, 720, 576, 480];
+
+/// Visina 16:9 slike iste klase: šira slika se meri širinom („3840×1608“ → 2160).
+fn class_height(w: u32, h: u32) -> f64 {
+    (h as f64).max(w as f64 * 9.0 / 16.0)
+}
+
+/// Klasa rezolucije slike: 2160 / 1440 / 1080 / 720 / 576 / 480, inače sama visina.
+pub fn res_class(w: u32, h: u32) -> u32 {
+    let c = class_height(w, h);
+    match c {
+        c if c >= 1800.0 => 2160,
+        c if c >= 1300.0 => 1440,
+        c if c >= 900.0 => 1080,
+        c if c >= 650.0 => 720,
+        c if c >= 540.0 => 576,
+        c if c >= 440.0 => 480,
+        c => (c.round() as u32) & !1,
+    }
+}
+
+/// „2160p“ za ime izlaza.
+pub fn res_label(w: u32, h: u32) -> String {
+    format!("{}p", res_class(w, h))
+}
+
+/// Slika smanjena na klasu `class` (parne dimenzije, ista razmera); `None` kad klasa nije
+/// manja od slike — nema uvećanja.
+pub fn scaled_size(w: u32, h: u32, class: u32) -> Option<(u32, u32)> {
+    if w == 0 || h == 0 || class >= res_class(w, h) {
+        return None;
+    }
+    let f = class as f64 / class_height(w, h);
+    let even = |x: f64| (((x / 2.0).round() as u32) * 2).max(2);
+    Some((even(w as f64 * f), even(h as f64 * f)))
 }
 
 #[derive(Debug, Clone)]
@@ -200,10 +262,13 @@ pub fn resolve(info: &MediaInfo, s: &JobSettings) -> Option<Resolved> {
     let cfg = crate::settings::get();
     let ve = s.track(v.index);
     let encoder = s.encoder.unwrap_or_else(|| rules::auto_encoder(s));
+    let (cw, ch) = crop.map(|c| (c.w, c.h)).unwrap_or((v.width, v.height));
+    let scale = s.scale.and_then(|class| scaled_size(cw, ch, class));
+    let tier_height = scale.map(|(_, h)| h).unwrap_or(v.height);
     let video = ResolvedVideo {
         stream: v.clone(),
         encoder,
-        crf: s.crf.unwrap_or_else(|| rules::auto_crf(encoder, v, &s.detected)).min(encoder.max_crf()),
+        crf: s.crf.unwrap_or_else(|| rules::auto_crf(encoder, v, &s.detected, tier_height)).min(encoder.max_crf()),
         preset: s.preset.unwrap_or_else(|| rules::default_preset(encoder)).min(encoder.max_preset()),
         film_grain: if encoder.has_film_grain() { s.film_grain.unwrap_or_else(|| rules::auto_film_grain(&s.detected)) } else { 0 },
         tune: s.tune.unwrap_or_else(|| rules::auto_tune(encoder, &s.detected)),
@@ -223,6 +288,7 @@ pub fn resolve(info: &MediaInfo, s: &JobSettings) -> Option<Resolved> {
             .flatten(),
         extra_params: crate::settings::clean_params(s.extra_params.as_deref().unwrap_or(cfg.extra_params(encoder))),
         crop,
+        scale,
         deinterlace: s.deinterlace.unwrap_or_else(|| rules::auto_deinterlace(&s.detected)).then(|| {
             // Redosled polja iz analize; bez nje (ručno uključen) — gornje prvo.
             match s.detected.interlace.map(|i| i.order) {
@@ -334,6 +400,9 @@ pub fn describe(info: &MediaInfo, s: &JobSettings) -> String {
         (_, _, Some(c)) => parts.push(format!("crop {}×{}", c.w, c.h)),
         _ => {}
     }
+    if let Some((w, h)) = v.scale {
+        parts.push(format!("scale {w}×{h}"));
+    }
     let audio = audio_summary(&r.audio);
     if !audio.is_empty() {
         parts.push(audio);
@@ -368,21 +437,8 @@ pub fn output_dir(input: &Path, s: &JobSettings) -> PathBuf {
         .unwrap_or_else(|| input.parent().unwrap_or(Path::new(".")).to_path_buf())
 }
 
-/// Ime po šablonu za redni broj `n` (mkv-processor `render_name`): `{name}` = ime,
-/// `{n}` = broj; šablon bez `{n}` → `ime`, pa `ime_(2)`…
-pub fn render_name(pattern: &str, name: &str, n: u32) -> String {
-    let base = pattern.replace("{name}", name);
-    if base.contains("{n}") {
-        base.replace("{n}", &n.to_string())
-    } else if n == 1 {
-        base
-    } else {
-        format!("{base}_({n})")
-    }
-}
-
 /// Ime izvora bez ekstenzije i bez postojećeg `_(N)` sufiksa („Film_(2)“ → „Film“).
-fn clean_stem(input: &Path) -> String {
+pub(crate) fn clean_stem(input: &Path) -> String {
     let stem = input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "output".into());
     strip_number_suffix(&stem).unwrap_or(&stem).to_string()
 }
@@ -397,25 +453,30 @@ pub fn strip_number_suffix(stem: &str) -> Option<&str> {
 
 /// Ime izlaza bez `.mkv`: ručno ime posla ili šablon iz Preferences sa prvim slobodnim
 /// brojem u folderu izlaza.
-pub fn output_name(input: &Path, s: &JobSettings) -> String {
-    output_path(input, s).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+pub fn output_name(info: &MediaInfo, s: &JobSettings) -> String {
+    output_path(info, s).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// Puna putanja izlaza. Ručno ime: `ime.mkv`, pa `ime_(2).mkv`…; šablon: prvi slobodan
-/// `{n}` ≥ 1. Izvor se nikad ne prepisuje (postoji na disku, pa nije slobodan).
-pub fn output_path(input: &Path, s: &JobSettings) -> PathBuf {
+/// Puna putanja izlaza. Ručno ime: `ime.mkv`, pa `ime_(2).mkv`…; šablon
+/// (`naming::render`): prvi slobodan broj. Izvor se nikad ne prepisuje (postoji na
+/// disku, pa nije slobodan).
+pub fn output_path(info: &MediaInfo, s: &JobSettings) -> PathBuf {
+    let input = info.path.as_path();
     let dir = output_dir(input, s);
-    let (pattern, name) = match s.file_name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
-        Some(manual) => ("{name}".to_string(), manual.to_string()),
-        None => (crate::settings::get().output_name_pattern, clean_stem(input)),
+    let (pattern, parts) = match s.file_name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        Some(manual) => ("{name}".to_string(), NameParts { name: manual.to_string(), ..Default::default() }),
+        None => {
+            let cfg = crate::settings::get();
+            (cfg.output_name_pattern, naming::parts(info, s, &cfg.output_name_tag))
+        }
     };
     for n in 1..10_000u32 {
-        let path = dir.join(format!("{}.mkv", render_name(&pattern, &name, n)));
+        let path = dir.join(format!("{}.mkv", naming::render(&pattern, &parts, n)));
         if !path.exists() && path != input {
             return path;
         }
     }
-    dir.join(format!("{name}_({}).mkv", std::process::id()))
+    dir.join(format!("{}_({}).mkv", parts.name, std::process::id()))
 }
 
 // ---------------------------------------------------------------- komanda
@@ -515,6 +576,9 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
     if let Some(c) = v.crop {
         video.push_str(&format!(" · crop {}×{}", c.w, c.h));
     }
+    if let Some((w, h)) = v.scale {
+        video.push_str(&format!(" · scale {w}×{h}"));
+    }
     if v.deinterlace.is_some() {
         video.push_str(" · deinterlace");
     }
@@ -584,6 +648,10 @@ pub fn video_job(v: &ResolvedVideo) -> VideoJob {
     if let Some(c) = v.crop {
         filters.push(c.ffmpeg_filter());
     }
+    // Smanjenje posle crop-a (Lanczos; HDR se skalira u PQ, kao u playerima).
+    if let Some((w, h)) = v.scale {
+        filters.push(format!("scale={w}:{h}:flags=lanczos"));
+    }
     let fps = src.fps.unwrap_or(24.0);
     let params = VideoParams {
         crf: v.crf,
@@ -603,14 +671,14 @@ pub fn video_job(v: &ResolvedVideo) -> VideoJob {
         upload: v.encoder.is_hw().then(|| super::hw_upload(v.ten_bit)),
         codec_args: v.encoder.encoder().video_args(&params),
         key: video_key(v),
-        speed_bucket: crate::speed::bucket(v.encoder, v.preset, v.stream.height),
+        speed_bucket: crate::speed::bucket(v.encoder, v.preset, v.tier_height()),
     }
 }
 
 /// Opis video podešavanja koja utiču na veličinu i brzinu (ključ procene).
 pub fn video_key(v: &ResolvedVideo) -> String {
     format!(
-        "{} CRF {} · {} · grain {} · tune {} · vb {:?} · extra {} · {} · crop {} · deint {}",
+        "{} CRF {} · {} · grain {} · tune {} · vb {:?} · extra {} · {} · crop {} · deint {}{}",
         v.encoder.label(),
         v.crf,
         v.encoder.preset_label(v.preset),
@@ -620,7 +688,9 @@ pub fn video_key(v: &ResolvedVideo) -> String {
         v.extra_params,
         if v.ten_bit { "10-bit" } else { "8-bit" },
         v.crop.map(|c| format!("{}×{}", c.w, c.h)).unwrap_or_else(|| "none".into()),
-        v.deinterlace.is_some()
+        v.deinterlace.is_some(),
+        // Bez smanjenja ključ ostaje isti kao ranije (procene u kešu važe).
+        v.scale.map(|(w, h)| format!(" · scale {w}×{h}")).unwrap_or_default()
     )
 }
 
@@ -975,25 +1045,58 @@ mod tests {
     #[test]
     fn output_paths() {
         let mut s = JobSettings::default();
-        let input = Path::new("/nonexistent/v/Film.mkv");
-        // Podrazumevano (Preferences › Output): folder izvora, šablon {name}_({n}).
-        assert_eq!(output_path(input, &s), PathBuf::from("/nonexistent/v/Film_(1).mkv"));
-        assert_eq!(output_path(Path::new("/nonexistent/v/Film_(3).mkv"), &s), PathBuf::from("/nonexistent/v/Film_(1).mkv"));
+        let mut i = info();
+        i.path = "/nonexistent/v/The.Film.2010.1080p.BluRay.x264-GRP.mkv".into();
+        // Podrazumevano (Preferences › Output): folder izvora, šablon sa poljima; default
+        // audio je TrueHD Atmos 7.1 (kopija).
+        assert_eq!(output_path(&i, &s), PathBuf::from("/nonexistent/v/The.Film.2010.1080p.AV1.TrueHD.Atmos.7.1.m110s.mkv"));
+        // Opus, x265, smanjeno na 720p.
+        s.encoder = Some(EncoderKind::X265);
+        s.scale = Some(720);
+        s.edit_track(1, |t| t.codec = Some(AudioCodec::Opus));
+        assert_eq!(output_path(&i, &s), PathBuf::from("/nonexistent/v/The.Film.2010.720p.x265.Opus.7.1.m110s.mkv"));
         s.output_dir = Some("/nonexistent/out".into());
         s.file_name = Some("Antz (1998)".into());
-        assert_eq!(output_path(input, &s), PathBuf::from("/nonexistent/out/Antz (1998).mkv"));
+        assert_eq!(output_path(&i, &s), PathBuf::from("/nonexistent/out/Antz (1998).mkv"));
         // Isti folder i ime kao izvor → nikad preko izvora.
+        i.path = "/nonexistent/v/Film.mkv".into();
         s.output_dir = Some("/nonexistent/v".into());
         s.file_name = Some("Film".into());
-        assert_eq!(output_path(input, &s), PathBuf::from("/nonexistent/v/Film_(2).mkv"));
+        assert_eq!(output_path(&i, &s), PathBuf::from("/nonexistent/v/Film_(2).mkv"));
+    }
+
+    #[test]
+    fn downscale() {
+        // 4K scope posle crop-a → klasa po širini.
+        assert_eq!(res_label(3840, 1608), "2160p");
+        assert_eq!(res_label(1920, 800), "1080p");
+        assert_eq!(res_label(1440, 1080), "1080p");
+        assert_eq!(res_label(720, 576), "576p");
+        assert_eq!(scaled_size(3840, 1608, 1080), Some((1920, 804)));
+        assert_eq!(scaled_size(3840, 1608, 1440), Some((2560, 1072)));
+        assert_eq!(scaled_size(1920, 800, 720), Some((1280, 534)));
+        assert_eq!(scaled_size(1440, 1080, 720), Some((960, 720)));
+        // Bez uvećanja i bez „smanjenja“ na istu klasu.
+        assert_eq!(scaled_size(1920, 800, 1080), None);
+        assert_eq!(scaled_size(1280, 720, 1080), None);
+        // Filter posle crop-a, CRF za novu visinu (HD), opis.
+        let s = JobSettings {
+            crop: Crop::Rect(CropRect { w: 1920, h: 800, x: 0, y: 140 }),
+            scale: Some(720),
+            ..Default::default()
+        };
+        let p = build(&info(), &s, "/v/Film.mkv".into()).unwrap();
+        assert!(has(&p.args, &["-filter:v:0", "crop=1920:800:0:140,scale=1280:534:flags=lanczos"]));
+        assert!(has(&p.args, &["-crf", "26"]));
+        assert!(p.video.contains("scale 1280×534"));
+        // GPU: smanjenje na CPU-u, pa upload.
+        let s = JobSettings { encoder: Some(EncoderKind::VaapiAv1), ..s };
+        let p = build(&info(), &s, "/v/Film.mkv".into()).unwrap();
+        assert!(has(&p.args, &["-filter:v:0", "crop=1920:800:0:140,scale=1280:534:flags=lanczos,format=p010,hwupload"]));
     }
 
     #[test]
     fn name_rendering() {
-        assert_eq!(render_name("{name}_({n})", "Movie", 3), "Movie_(3)");
-        assert_eq!(render_name("{name} [{n}] remux", "Movie", 1), "Movie [1] remux");
-        assert_eq!(render_name("{name}.av1", "Movie", 1), "Movie.av1");
-        assert_eq!(render_name("{name}.av1", "Movie", 2), "Movie.av1_(2)");
         assert_eq!(strip_number_suffix("Film_(12)"), Some("Film"));
         assert_eq!(strip_number_suffix("Film (12)"), None);
         assert_eq!(strip_number_suffix("_(1)"), None);

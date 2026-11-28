@@ -137,7 +137,7 @@ fn estimate_text(e: &Estimate, info: &MediaInfo, r: &plan::Resolved) -> String {
 /// GPU-a), a za stari keš bez nje — trenutna.
 fn estimate_bucket(e: &Estimate, r: &plan::Resolved) -> String {
     if e.speed_bucket.is_empty() {
-        crate::speed::bucket(r.video.encoder, r.video.preset, r.video.stream.height)
+        crate::speed::bucket(r.video.encoder, r.video.preset, r.video.tier_height())
     } else {
         e.speed_bucket.clone()
     }
@@ -231,6 +231,8 @@ mod imp {
         pub hover: Cell<bool>,
         /// Umesto kadra je prikazana mreža sličica.
         pub grid_mode: Cell<bool>,
+        /// Red enkodira — probni enkod čeka (red Estimate to kaže).
+        pub encoder_busy: Cell<bool>,
         /// Putanja trenutno učitane teksture (da se ne učitava ponovo).
         pub loaded: RefCell<Option<PathBuf>>,
     }
@@ -500,6 +502,15 @@ impl Preview {
 
     /// Samo kartica Analysis (posle izmene podešavanja: procena postaje zastarela →
     /// Re-estimate u zaglavlju), bez ponovnog prikaza kadra.
+    /// Red enkodira / stao (`Window::encoder_busy`). Vraća `true` kad se stanje promenilo.
+    pub fn set_encoder_busy(&self, busy: bool) -> bool {
+        if self.imp().encoder_busy.replace(busy) == busy {
+            return false;
+        }
+        self.refresh_analysis();
+        true
+    }
+
     pub fn refresh_analysis(&self) {
         let fa = self.imp().item.borrow().as_ref().and_then(|i| i.frames());
         self.fill_info(fa.as_ref());
@@ -915,6 +926,10 @@ impl Preview {
                 }
             }
             _ if estimate_busy => add(Status::Busy, "Estimate", "test encode of 3 short clips…"),
+            _ if imp.encoder_busy.get() => {
+                add(Status::Waiting, "Estimate", "waits until the queue finishes or is paused");
+                tip("A test encode now would take CPU from the running encode and measure the wrong speed. It starts by itself when the queue stops or is paused.");
+            }
             _ => add(Status::Waiting, "Estimate", "after crop, interlace and noise"),
         }
 
@@ -939,7 +954,7 @@ impl Preview {
                     Status::Done,
                     format!(
                         "HDR — QP {} from Preferences. Full Analysis is not used for HDR: VMAF does not detect banding in HDR video.",
-                        rules::default_crf(r.video.encoder, &r.video.stream)
+                        rules::default_crf(r.video.encoder, &r.video.stream, r.video.tier_height())
                     ),
                     "Full Analysis",
                 ),
@@ -947,7 +962,7 @@ impl Preview {
                     Status::Done,
                     format!(
                         "HDR — CRF {} from Preferences, recommended for HDR together with Variance Boost. Full Analysis is not used for HDR: VMAF does not detect banding in HDR video.",
-                        rules::default_crf(r.video.encoder, &r.video.stream)
+                        rules::default_crf(r.video.encoder, &r.video.stream, r.video.tier_height())
                     ),
                     "Full Analysis",
                 ),
@@ -1005,8 +1020,8 @@ impl Preview {
                     Status::Waiting,
                     format!(
                         "not searched — CRF {} (default for {}p) · Full Analysis finds the CRF for VMAF {} (2–10 min)",
-                        rules::default_crf(r.video.encoder, &r.video.stream),
-                        r.video.stream.height,
+                        rules::default_crf(r.video.encoder, &r.video.stream, r.video.tier_height()),
+                        { let (w, h) = r.video.out_size(); plan::res_class(w, h) },
                         vmaf_label(target)
                     ),
                     "Full Analysis",

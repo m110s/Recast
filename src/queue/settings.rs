@@ -135,6 +135,9 @@ pub struct JobSettings {
     pub ten_bit: Option<bool>,
     /// Zadrži Dolby Vision (RPU kroz dovi_tool → AV1 DV P10); `None` = isključeno (HDR10).
     pub dolby_vision: Option<bool>,
+    /// Smanjenje rezolucije na klasu (`plan::SCALE_CLASSES`: 1440 / 1080 / 720 / 576 /
+    /// 480); `None` = kao izvor (1:1). Samo naniže.
+    pub scale: Option<u32>,
     /// Razmak ključnih kadrova u sekundama.
     pub keyint_secs: Option<u32>,
     pub tracks: BTreeMap<u32, TrackEdit>,

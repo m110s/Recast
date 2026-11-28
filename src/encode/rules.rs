@@ -81,9 +81,10 @@ pub fn default_preset(e: EncoderKind) -> u8 {
 }
 
 /// CRF po visini slike (≤720 / ≤1200 / veće), za HDR poseban — Preferences ›
-/// Processing › Quality.
-pub fn default_crf(e: EncoderKind, v: &VideoStream) -> u8 {
-    settings::get().default_crf(e, v.height, is_hdr(v))
+/// Processing › Quality. `height` = visina izlaza za izbor klase
+/// (`ResolvedVideo::tier_height` — izvor, ili smanjena slika).
+pub fn default_crf(e: EncoderKind, v: &VideoStream, height: u32) -> u8 {
+    settings::get().default_crf(e, height, is_hdr(v))
 }
 
 /// HDR (PQ / HLG / DV) — VMAF na PQ slici ne vidi banding, pa puna analiza ne važi.
@@ -110,8 +111,8 @@ pub fn found_crf(e: EncoderKind, v: &VideoStream, d: &Detected) -> Option<u8> {
 }
 
 /// CRF: iz pune analize (vidi `found_crf`), inače po rezoluciji / HDR.
-pub fn auto_crf(e: EncoderKind, v: &VideoStream, d: &Detected) -> u8 {
-    found_crf(e, v, d).unwrap_or_else(|| default_crf(e, v))
+pub fn auto_crf(e: EncoderKind, v: &VideoStream, d: &Detected, height: u32) -> u8 {
+    found_crf(e, v, d).unwrap_or_else(|| default_crf(e, v, height))
 }
 
 /// SVT-AV1 film-grain iz izmerenog šuma (0 dok merenje ne stigne).
@@ -350,10 +351,13 @@ mod tests {
     #[test]
     fn crf_by_height() {
         let v = |h| VideoStream { height: h, ..Default::default() };
-        assert_eq!(default_crf(EncoderKind::SvtAv1, &v(720)), 26);
-        assert_eq!(default_crf(EncoderKind::SvtAv1, &v(1080)), 28);
-        assert_eq!(default_crf(EncoderKind::SvtAv1, &v(2160)), 30);
-        assert_eq!(default_crf(EncoderKind::X265, &v(1080)), 21);
+        let crf = |e, h| default_crf(e, &v(h), h);
+        assert_eq!(crf(EncoderKind::SvtAv1, 720), 26);
+        assert_eq!(crf(EncoderKind::SvtAv1, 1080), 28);
+        assert_eq!(crf(EncoderKind::SvtAv1, 2160), 30);
+        assert_eq!(crf(EncoderKind::X265, 1080), 21);
+        // 4K smanjen na 1080p → CRF za HD.
+        assert_eq!(default_crf(EncoderKind::SvtAv1, &v(2160), 804), 28);
     }
 
     #[test]

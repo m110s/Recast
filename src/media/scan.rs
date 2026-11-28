@@ -19,6 +19,11 @@ pub fn is_video(path: &Path) -> bool {
 /// Oznaka epizode u imenu → (sezona, epizoda): „S01E02“, „s1e2“, „S01.E02“, „S01_E02“
 /// (bez obzira na velika slova). Ispred `S` ne sme biti slovo ili cifra („Mess01E02“ nije).
 pub fn episode_tag(name: &str) -> Option<(u32, u32)> {
+    episode_tag_at(name).map(|(_, season, episode)| (season, episode))
+}
+
+/// Kao `episode_tag`, sa bajt-pozicijom slova `S` u imenu.
+pub fn episode_tag_at(name: &str) -> Option<(usize, u32, u32)> {
     let b = name.as_bytes();
     let digits = |mut i: usize| {
         let start = i;
@@ -36,7 +41,7 @@ pub fn episode_tag(name: &str) -> Option<(u32, u32)> {
             j += 1;
         }
         if j < b.len() && b[j].eq_ignore_ascii_case(&b'e') {
-            digits(j + 1).map(|(_, episode)| (season, episode))
+            digits(j + 1).map(|(_, episode)| (i, season, episode))
         } else {
             None
         }
@@ -70,6 +75,7 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     let paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
     let stem = |p: &Path| p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let video_stems: Vec<String> = paths.iter().filter(|p| p.is_file() && is_video(p)).map(|p| stem(p)).collect();
+    let tag = crate::settings::get().output_name_tag;
     for path in paths {
         let hidden = path
             .file_name()
@@ -84,9 +90,13 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         if path.is_dir() {
             walk(&path, depth + 1, out);
         } else if is_video(&path) {
-            // Izlaz pored originala („Film_(1).mkv“ uz „Film.mkv“) nije nov izvor.
+            // Izlaz pored originala nije nov izvor: stari šablon („Film_(1).mkv“ uz
+            // „Film.mkv“) i novi („Film.2010.1080p.AV1.Opus.5.1.m110s.mkv“ uz izvor istog
+            // imena / godine / epizode, sa potpisom na kraju).
             let s = stem(&path);
-            if crate::encode::plan::strip_number_suffix(&s).is_some_and(|base| video_stems.iter().any(|v| v == base)) {
+            if crate::encode::plan::strip_number_suffix(&s).is_some_and(|base| video_stems.iter().any(|v| v == base))
+                || video_stems.iter().any(|v| crate::encode::naming::looks_like_output(&s, v, &tag))
+            {
                 continue;
             }
             out.push(path);

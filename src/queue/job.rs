@@ -72,6 +72,30 @@ impl JobGroup {
         obj
     }
 
+    /// Kopija posla (iste datoteke, podešavanja, šablon) bez stanja enkoda — završen posao
+    /// ostaje u redu kao zapis, a kopija se menja i ponovo šalje u red.
+    pub fn duplicate(&self) -> Self {
+        let obj: Self = glib::Object::builder().property("title", self.title()).build();
+        let imp = obj.imp();
+        imp.season.set(self.season());
+        *imp.folder.borrow_mut() = self.folder();
+        let items: Vec<QueueItem> = self.items().iter().map(QueueItem::duplicate).collect();
+        for it in &items {
+            it.set_group(Some(&obj));
+        }
+        *imp.items.borrow_mut() = items;
+        imp.template.set(self.imp().template.get());
+        imp.checks.replace(self.imp().checks.borrow().clone());
+        imp.settings.replace(self.settings());
+        obj.refresh_summary();
+        obj
+    }
+
+    /// Neki fajl posla je uspešno enkodiran.
+    pub fn is_done(&self) -> bool {
+        self.items().iter().any(|i| i.encode_state() == super::EncodeState::Done)
+    }
+
     pub fn is_season(&self) -> bool {
         self.imp().season.get().is_some()
     }

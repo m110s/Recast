@@ -85,6 +85,26 @@ impl Window {
         }
     }
 
+    /// Red enkodira (i nije pauziran): probni enkodi drugih poslova čekaju — otimali bi
+    /// CPU pravom enkodu, a izmerena brzina (procena vremena i kalibracija) bi bila
+    /// pogrešna. Kadrovi, interlace i šum se rade odmah (kratko).
+    pub(super) fn encoder_busy(&self) -> bool {
+        self.is_encoding() && !self.is_encode_paused()
+    }
+
+    /// Red je stao ili je pauziran: probni enkod posla u radu koji je čekao.
+    fn run_deferred_estimate(&self) {
+        let Some(item) = self.work().and_then(|g| g.template()) else { return };
+        if item.encode_state().is_active() || !item.frames().is_some_and(|f| f.is_complete()) {
+            return;
+        }
+        glib::spawn_future_local(clone!(
+            #[weak(rename_to = win)]
+            self,
+            async move { win.light_analysis(&item, true).await }
+        ));
+    }
+
     /// Enkod je pauziran (ffmpeg stoji).
     pub(super) fn is_encode_paused(&self) -> bool {
         self.imp().running.borrow().as_ref().is_some_and(|r| r.is_paused())
@@ -222,6 +242,13 @@ impl Window {
         self.action_set_enabled("win.start-queue", waiting && !running);
         self.action_set_enabled("win.stop-queue", running);
         self.action_set_enabled("win.clear-queue", !running && !self.queued_items().is_empty());
+        // Analiza posla u radu: probni enkod / puna analiza čekaju dok red enkodira.
+        let busy = self.encoder_busy();
+        let changed = imp.preview.set_encoder_busy(busy);
+        self.update_analysis_actions();
+        if changed && !busy {
+            self.run_deferred_estimate();
+        }
     }
 
     async fn encode_item(&self, item: &QueueItem) -> Outcome {
@@ -291,7 +318,7 @@ impl Window {
         let detected = group.current_settings().detected;
         group.update_settings(|s| s.detected = detected);
 
-        let output = plan::output_path(&item.path_buf(), &group.settings());
+        let output = plan::output_path(&info, &group.settings());
         if let Some(dir) = output.parent() {
             if let Err(e) = std::fs::create_dir_all(dir) {
                 return self.fail(item, &format!("Could not create {}: {e}", dir.display()));
@@ -416,7 +443,7 @@ impl Window {
             return;
         }
         let Some(r) = plan::resolve(info, &group.settings()) else { return };
-        let bucket = crate::speed::bucket(r.video.encoder, r.video.preset, r.video.stream.height);
+        let bucket = crate::speed::bucket(r.video.encoder, r.video.preset, r.video.tier_height());
         // Isti ključ, ili ista grupa (enkoder · preset · rezolucija) — npr. samo drugi QP /
         // CRF: brzina se tada malo menja, a bez ovoga promenjen QP nikad ne kalibriše
         // (korisnikova dva GPU enkoda RoP E01 sa QP 50 uz procenu za QP 60).

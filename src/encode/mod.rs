@@ -2,6 +2,7 @@
 //! `run` je pokreće i čita napredak (`-progress pipe:1`), `rules` su Auto pravila.
 //! Enkoderi su iza `Encoder` trait-a; izbor je `EncoderKind` (kartica Video, prvi red).
 
+pub mod naming;
 pub mod plan;
 pub mod rules;
 pub mod run;

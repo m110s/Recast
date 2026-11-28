@@ -143,6 +143,22 @@ impl QueueItem {
         obj
     }
 
+    /// Nov posao za isti fajl sa svim što je o njemu poznato (ffprobe, kadrovi, analiza),
+    /// bez stanja enkoda i bez grupe.
+    pub fn duplicate(&self) -> Self {
+        let copy = Self::new(&self.path_buf());
+        copy.set_title(self.title());
+        copy.set_summary(self.summary());
+        copy.set_state(self.state());
+        copy.set_error(self.error());
+        copy.set_crop(self.crop());
+        copy.set_note(self.note());
+        copy.set_info(self.info());
+        copy.set_frames(self.frames());
+        copy.set_analysis(self.analysis());
+        copy
+    }
+
     pub fn path_buf(&self) -> PathBuf {
         self.imp().path.borrow().clone()
     }

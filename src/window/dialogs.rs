@@ -278,6 +278,10 @@ fn glib_videos() -> Option<PathBuf> {
 
 // ---------------------------------------------------------------- General
 
+/// Polja šablona imena (red Fields i tooltip šablona).
+const NAME_FIELDS_HELP: &str = "{title} name · {year} · {episode} S01E01 · {res} 2160p · {hdr} HDR / DV.HDR · {codec} AV1 / x265 · {audio} default track, e.g. Opus.7.1 · {tag} · {name} source name · {n} number. An empty field drops the separator before it.";
+
+
 fn general_page(mark: Rc<dyn Fn()>) -> adw::PreferencesPage {
     let page = adw::PreferencesPage::builder().title("General").icon_name("preferences-system-symbolic").build();
     let cfg = settings::get();
@@ -373,37 +377,49 @@ fn general_page(mark: Rc<dyn Fn()>) -> adw::PreferencesPage {
     output.add(&location);
     output.add(&output_folder);
 
-    // Šablon imena: EntryRow + primer ispod.
+    // Šablon imena + potpis ({tag}): EntryRow-ovi sa Apply, opis polja ispod.
     let pattern_row = adw::EntryRow::builder()
-        .title("File Name ({name}, {n})")
+        .title("File Name")
         .text(&cfg.output_name_pattern)
         .show_apply_button(true)
+        .tooltip_text(NAME_FIELDS_HELP)
         .build();
-    let example_row = adw::ActionRow::builder().title("Example").use_markup(false).build();
-    example_row.add_css_class("property");
-    let reset = Button::builder()
-        .icon_name("edit-undo-symbolic")
-        .tooltip_text("Reset to Default")
-        .valign(Align::Center)
-        .css_classes(["flat"])
+    let tag_row = adw::EntryRow::builder()
+        .title("Tag ({tag}, at the end of the name — may be empty)")
+        .text(&cfg.output_name_tag)
+        .show_apply_button(true)
         .build();
+    let fields_row = adw::ActionRow::builder().title("Fields").subtitle(NAME_FIELDS_HELP).use_markup(false).build();
+    fields_row.add_css_class("property");
+    let reset_button = |tooltip: &str| {
+        Button::builder()
+            .icon_name("edit-undo-symbolic")
+            .tooltip_text(tooltip)
+            .valign(Align::Center)
+            .css_classes(["flat"])
+            .build()
+    };
+    let reset = reset_button("Reset to Default");
     pattern_row.add_suffix(&reset);
+    let tag_reset = reset_button(&format!("Reset to Default ({})", settings::DEFAULT_OUTPUT_NAME_TAG));
+    tag_row.add_suffix(&tag_reset);
 
-    let update_example = {
-        let example_row = example_row.clone();
+    // ↶ samo kad se tekst razlikuje od podrazumevanog. Primer imena je izbačen (korisnik
+    // 2026-11-28) — ime se vidi u kartici Output posla.
+    let update_resets = {
         let reset = reset.clone();
-        move |text: &str| {
-            let pattern = settings::sanitize_name_pattern(text);
-            let first = crate::encode::plan::render_name(&pattern, "Movie", 1);
-            let second = crate::encode::plan::render_name(&pattern, "Movie", 2);
-            example_row.set_subtitle(&format!("{first}.mkv, then {second}.mkv"));
-            reset.set_visible(pattern != settings::DEFAULT_OUTPUT_NAME_PATTERN);
+        let tag_reset = tag_reset.clone();
+        let pattern_row = pattern_row.clone();
+        let tag_row = tag_row.clone();
+        move || {
+            reset.set_visible(settings::sanitize_name_pattern(&pattern_row.text()) != settings::DEFAULT_OUTPUT_NAME_PATTERN);
+            tag_reset.set_visible(settings::sanitize_name_tag(&tag_row.text()) != settings::DEFAULT_OUTPUT_NAME_TAG);
         }
     };
-    update_example(&cfg.output_name_pattern);
-    {
-        let update_example = update_example.clone();
-        pattern_row.connect_changed(move |r| update_example(&r.text()));
+    update_resets();
+    for row in [&pattern_row, &tag_row] {
+        let update_resets = update_resets.clone();
+        row.connect_changed(move |_| update_resets());
     }
     {
         let mark = mark.clone();
@@ -415,15 +431,34 @@ fn general_page(mark: Rc<dyn Fn()>) -> adw::PreferencesPage {
         });
     }
     {
+        let mark = mark.clone();
+        tag_row.connect_apply(move |r| {
+            let tag = settings::sanitize_name_tag(&r.text());
+            r.set_text(&tag);
+            settings::update(|s| s.output_name_tag = tag);
+            mark();
+        });
+    }
+    {
         let pattern_row = pattern_row.clone();
+        let mark = mark.clone();
         reset.connect_clicked(move |_| {
             pattern_row.set_text(settings::DEFAULT_OUTPUT_NAME_PATTERN);
             settings::update(|s| s.output_name_pattern = settings::DEFAULT_OUTPUT_NAME_PATTERN.to_string());
             mark();
         });
     }
+    {
+        let tag_row = tag_row.clone();
+        tag_reset.connect_clicked(move |_| {
+            tag_row.set_text(settings::DEFAULT_OUTPUT_NAME_TAG);
+            settings::update(|s| s.output_name_tag = settings::DEFAULT_OUTPUT_NAME_TAG.to_string());
+            mark();
+        });
+    }
     output.add(&pattern_row);
-    output.add(&example_row);
+    output.add(&tag_row);
+    output.add(&fields_row);
     page.add(&output);
 
     page

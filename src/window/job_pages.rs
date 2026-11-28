@@ -23,6 +23,8 @@ impl Window {
     /// Izmena podešavanja posla u radu (iz kartica). Posao postaje „promenjen“ — zamena
     /// posla pita šta s tim (Add to Queue / Discard).
     pub(super) fn edit_settings(&self, f: impl FnOnce(&mut JobSettings)) {
+        // Završen posao: izmena ide u njegovu kopiju (zapis ostaje u redu).
+        self.fork_finished_work();
         let Some(group) = self.work() else { return };
         group.update_settings(f);
         if self.work_is_queued() {
@@ -52,13 +54,7 @@ impl Window {
             return;
         };
         let template = group.template();
-        let key = format!(
-            "{:?}|{}|{}|{:?}",
-            group.as_ptr(),
-            template.as_ref().is_some_and(|t| t.info().is_some()),
-            template.as_ref().map(|t| t.crop()).unwrap_or_default(),
-            template.as_ref().map(|t| t.state())
-        ) + &format!("|{:?}", group.current_settings().detected);
+        let key = self.job_pages_key(&group);
         if !force && *imp.pages_key.borrow() == key {
             return;
         }
@@ -86,6 +82,18 @@ impl Window {
         imp.video_bin.set_child(Some(&self.video_page(&group, &info)));
         imp.tracks_bin.set_child(Some(&self.tracks_page(&group, &info)));
         imp.output_bin.set_child(Some(&self.output_page(&group, &info)));
+    }
+
+    /// Stanje posla za koje su kartice izgrađene (vidi `refresh_job_pages`).
+    pub(super) fn job_pages_key(&self, group: &JobGroup) -> String {
+        let template = group.template();
+        format!(
+            "{:?}|{}|{}|{:?}",
+            group.as_ptr(),
+            template.as_ref().is_some_and(|t| t.info().is_some()),
+            template.as_ref().map(|t| t.crop()).unwrap_or_default(),
+            template.as_ref().map(|t| t.state())
+        ) + &format!("|{:?}", group.current_settings().detected)
     }
 
     // ------------------------------------------------------------ Video
@@ -154,7 +162,10 @@ impl Window {
         page.add(&encoder);
 
         let quality = adw::PreferencesGroup::builder().title("Quality").build();
-        let res = format!("{}p", v.height);
+        let res = {
+            let (w, h) = r.video.out_size();
+            plan::res_label(w, h)
+        };
         let hw = enc.is_hw();
         // Engine „Auto“: ručna vrednost (QP / CRF, preset, …) važi za OVAJ enkoder — zato ga
         // zaključava, da ga kasnije merenje šuma ili Preferences ne promene ispod nje.
@@ -180,7 +191,7 @@ impl Window {
             if hw { "QP" } else { "CRF" },
             &crf_why,
             (0.0, enc.max_crf() as f64, 1.0),
-            rules::auto_crf(enc, v, &s.detected) as f64,
+            rules::auto_crf(enc, v, &s.detected, r.video.tier_height()) as f64,
             s.crf.map(f64::from),
             move |s, v| {
                 s.crf = v.map(|v| v as u8);
@@ -330,6 +341,7 @@ impl Window {
             |s, v| s.deinterlace = v.map(|v| v == 1),
         ));
         self.add_crop_rows(&picture, group, info, &s);
+        self.add_resolution_row(&picture, &r.video, &s);
         let hdr = adw::ActionRow::builder()
             .title("HDR")
             .subtitle(if v.hdr.transfer.is_some() {
@@ -497,6 +509,40 @@ impl Window {
         }
     }
 
+    /// Resolution: Source (1:1) ili manja klasa — samo naniže, posle crop-a. Bez manjih
+    /// klasa (SD izvor) red se ne prikazuje.
+    fn add_resolution_row(&self, group: &adw::PreferencesGroup, v: &plan::ResolvedVideo, s: &JobSettings) {
+        let (cw, ch) = v.cropped_size();
+        let classes: Vec<u32> = plan::SCALE_CLASSES.iter().copied().filter(|&c| plan::scaled_size(cw, ch, c).is_some()).collect();
+        if classes.is_empty() {
+            return;
+        }
+        let mut names = vec![format!("Source ({})", plan::res_label(cw, ch))];
+        names.extend(classes.iter().map(|c| format!("{c}p")));
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let current = s.scale.and_then(|c| classes.iter().position(|x| *x == c)).map(|i| i as u32 + 1);
+        let hint = match v.scale {
+            Some((w, h)) => format!("Downscale only, after crop (Lanczos) · {cw}×{ch} → {w}×{h} · smaller file, less detail"),
+            None => format!("Downscale only, after crop (Lanczos) · now {cw}×{ch}, the same as the source"),
+        };
+        let row = self.combo_row("Resolution", &hint, &refs, 0, current, move |s, v| {
+            s.scale = v.map(|v| classes[v as usize - 1]);
+        });
+        // Opis (nova veličina), predlog CRF / QP po rezoluciji i procena zavise od izbora.
+        row.connect_selected_notify(clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |_| {
+                glib::idle_add_local_once(clone!(
+                    #[weak]
+                    win,
+                    move || win.refresh_job_pages(true)
+                ));
+            }
+        ));
+        group.add(&row);
+    }
+
     // ------------------------------------------------------------ Output
 
     fn output_page(&self, group: &JobGroup, info: &MediaInfo) -> gtk::Widget {
@@ -517,8 +563,9 @@ impl Window {
         let choose = gtk::Button::builder().label("Choose…").valign(gtk::Align::Center).build();
         let reset = reset_button(&format!("Back to the suggestion: {}", auto_dir.display()));
         show_reset(&reset, s.output_dir.is_some());
-        folder.add_suffix(&choose);
+        // ↶ levo od Choose… (mesto rezervisano) — Choose… je uvek uz desnu ivicu.
         folder.add_suffix(&reset);
+        folder.add_suffix(&choose);
         choose.connect_clicked(clone!(
             #[weak(rename_to = win)]
             self,
@@ -569,9 +616,10 @@ impl Window {
         ));
         location.add(&folder);
 
-        // Ime fajla (bez .mkv): predlog je šablon iz Preferences („Film_(1)“).
-        let auto_name =
-            plan::output_name(&input, &JobSettings { output_dir: s.output_dir.clone(), ..JobSettings::default() });
+        // Ime fajla (bez .mkv): predlog je šablon iz Preferences sa podešavanjima posla
+        // („The.Rings.Of.Power.S01E01.2160p.HDR.AV1.Opus.7.1.m110s“).
+        let auto_name = plan::output_name(info, &JobSettings { file_name: None, ..s.clone() });
+        self.imp().output_auto_name.replace(auto_name.clone());
         location.add(&self.entry_row(
             "File Name",
             &auto_name,
@@ -640,8 +688,18 @@ impl Window {
     pub(super) fn update_output_preview(&self) {
         let Some(row) = self.imp().output_preview.borrow().clone() else { return };
         let Some(group) = self.work() else { return };
-        let Some(t) = group.template() else { return };
-        let path: PathBuf = plan::output_path(&t.path_buf(), &group.settings());
+        let Some(info) = group.template().and_then(|t| t.info()) else { return };
+        let s = group.settings();
+        // Predlog imena zavisi od enkodera, rezolucije, audia… — kad se promeni (izmena u
+        // drugoj kartici), kartica Output se gradi iznova da red File Name pokaže novi.
+        if s.file_name.is_none() {
+            let auto = plan::output_name(&info, &s);
+            if *self.imp().output_auto_name.borrow() != auto {
+                self.imp().output_bin.set_child(Some(&self.output_page(&group, &info)));
+                return;
+            }
+        }
+        let path: PathBuf = plan::output_path(&info, &s);
         set_path_subtitle(&row, &path.to_string_lossy());
     }
 
@@ -761,7 +819,9 @@ impl Window {
         } else {
             format!("Back to the suggestion: {auto}")
         });
-        show_reset(&reset, current.as_deref().is_some_and(|c| c != auto));
+        // ↶ bez rezervisanog mesta (korisnik 2026-11-28): olovka i „.mkv“ su uz desnu
+        // ivicu; ↶ se pojavi iza njih tek kad je tekst promenjen.
+        reset.set_visible(current.as_deref().is_some_and(|c| c != auto));
         row.add_suffix(&reset);
         let auto = auto.to_owned();
         row.connect_changed(clone!(
@@ -774,7 +834,7 @@ impl Window {
             move |row| {
                 let text = row.text().to_string();
                 let changed = text != auto;
-                show_reset(&reset, changed);
+                reset.set_visible(changed);
                 let apply = apply.clone();
                 win.edit_settings(move |s| apply(s, changed.then_some(text)));
             }

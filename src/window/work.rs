@@ -134,6 +134,16 @@ impl Window {
             self.toast("This job is being encoded — stop the queue first");
             return;
         }
+        // Završen posao ostaje u redu (zapis „Done“) — prikazuje se kao posao u redu, a
+        // izmena pravi kopiju (`fork_finished_work`).
+        if group.is_done() {
+            self.replace_work(move |win| {
+                let item = show.and_then(|path| group.items().into_iter().find(|i| i.path_buf() == path));
+                win.set_work(group, None, item);
+                win.watch_queued_work();
+            });
+            return;
+        }
         self.replace_work(move |win| {
             // Prethodni posao se možda vratio u red ispred ovog — pozicija se traži iznova.
             let Some(p) = win.queue_position(&group) else { return };
@@ -275,13 +285,26 @@ impl Window {
         group.freeze();
         group.reset_encode();
         let origin = imp.work_origin.take();
-        imp.work_queued.set(true);
-        imp.work_dirty.set(false);
         match origin {
             Some(pos) => self.queue().insert(pos.min(self.queue().n_items()), &group),
             None => self.queue().append(&group),
         }
-        // Traka posla prati stanje enkoda.
+        self.watch_queued_work();
+        let what = if group.is_season() { format!(" ({} episodes)", group.len()) } else { String::new() };
+        self.toast(&format!("Added to queue: {}{what}", group.title()));
+        self.show_sidebar_tab("queue");
+    }
+
+    /// Posao u centru je (sada) u redu: izmene idu direktno u njega, traka posla prati
+    /// stanje enkoda.
+    fn watch_queued_work(&self) {
+        let imp = self.imp();
+        let Some(group) = self.work() else { return };
+        imp.work_queued.set(true);
+        imp.work_dirty.set(false);
+        for (item, id) in imp.work_watch.take() {
+            item.disconnect(id);
+        }
         for item in group.items() {
             let id = item.connect_notify_local(
                 Some("encode-text"),
@@ -299,9 +322,36 @@ impl Window {
         }
         self.update_work_buttons();
         self.update_job_bar();
-        let what = if group.is_season() { format!(" ({} episodes)", group.len()) } else { String::new() };
-        self.toast(&format!("Added to queue: {}{what}", group.title()));
-        self.show_sidebar_tab("queue");
+    }
+
+    /// Prva izmena završenog posla (korisnik 2026-11-28: „zar ne bi bilo logično da
+    /// možemo da editujemo“): završen posao ostaje u redu kao zapis („Done · 3.37 GB“),
+    /// a u centru se dalje menja njegova kopija — nov posao sa istim podešavanjima i
+    /// analizom, koji Add to Queue šalje u red (npr. isti fajl sa drugim QP-om).
+    /// Vraća `true` kad je kopija napravljena.
+    pub(super) fn fork_finished_work(&self) -> bool {
+        let imp = self.imp();
+        let Some(old) = self.work() else { return false };
+        if !imp.work_queued.get() || !old.is_done() || old.is_encoding() {
+            return false;
+        }
+        let copy = old.duplicate();
+        for (item, id) in imp.work_watch.take() {
+            item.disconnect(id);
+        }
+        let shown = imp.shown.borrow().as_ref().and_then(|s| old.position_of(s));
+        imp.work.replace(Some(copy.clone()));
+        imp.work_origin.set(None);
+        imp.work_queued.set(false);
+        imp.work_dirty.set(true);
+        // Ista kartica ostaje (fokus u polju koje se menja) — samo ključ za novu grupu.
+        imp.pages_key.replace(self.job_pages_key(&copy));
+        imp.shown.replace(None);
+        self.show_item(shown.and_then(|p| copy.items().get(p).cloned()).or_else(|| copy.template()));
+        self.update_work_buttons();
+        self.refresh_queue_rows();
+        self.toast("Editing a copy — the finished job stays in the queue, Add to Queue encodes the copy");
+        true
     }
 
     /// „Remove“: posao se zatvara bez slanja u red (vraćen iz reda → uklonjen iz reda).
@@ -460,7 +510,9 @@ impl Window {
         let mut state: Option<(bool, String)> = None; // (spinner, tekst)
         if imp.work_queued.get() {
             let items = group.items();
-            locked = items.iter().any(|i| i.encode_state().is_active() || i.encode_state() == EncodeState::Done);
+            // Završen posao se menja kao kopija (`fork_finished_work`) — zaključan je samo
+            // dok se enkodira.
+            locked = items.iter().any(|i| i.encode_state().is_active());
             let active = items.iter().find(|i| i.encode_state().is_active());
             if let Some(i) = active {
                 progress = Some(i.progress());

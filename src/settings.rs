@@ -63,8 +63,14 @@ pub struct Settings {
     /// Output (iz mkv-processor-a): izlaz u folderu izvora ili u izabranom folderu.
     pub output_custom: bool,
     pub output_folder: Option<PathBuf>,
-    /// Ime izlaza bez „.mkv“: `{name}` = ime izvora, `{n}` = prvi slobodan broj.
+    /// Ime izlaza bez „.mkv“ — polja u `encode::plan::NameParts` (`{title}`, `{year}`,
+    /// `{episode}`, `{res}`, `{hdr}`, `{codec}`, `{audio}`, `{tag}`, `{name}`, `{n}`).
     pub output_name_pattern: String,
+    /// `{tag}` u imenu izlaza (potpis na kraju; prazno = bez njega).
+    pub output_name_tag: String,
+    /// Verzija fajla podešavanja (migracije). Fajl bez nje = 0.
+    #[serde(default)]
+    pub version: u32,
 
     // ---- Processing
     /// Podrazumevani enkoder (Auto u kartici Video).
@@ -153,6 +159,8 @@ impl Default for Settings {
             output_custom: false,
             output_folder: None,
             output_name_pattern: DEFAULT_OUTPUT_NAME_PATTERN.to_string(),
+            output_name_tag: DEFAULT_OUTPUT_NAME_TAG.to_string(),
+            version: SETTINGS_VERSION,
             encoder: EncoderKind::SvtAv1,
             encoder_auto: false,
             auto_select_default_audio: true,
@@ -180,7 +188,14 @@ impl Default for Settings {
     }
 }
 
-pub const DEFAULT_OUTPUT_NAME_PATTERN: &str = "{name}_({n})";
+/// Korisnik 2026-11-28: očišćeno ime (+ godina, SxxEyy) i opis enkoda, tačke između;
+/// isto ime → `_(2)`, `_(3)`… (`plan::render_name`).
+pub const DEFAULT_OUTPUT_NAME_PATTERN: &str = "{title}.{year}.{episode}.{res}.{hdr}.{codec}.{audio}.{tag}";
+pub const DEFAULT_OUTPUT_NAME_TAG: &str = "m110s";
+/// Šablon do 0.18 — fajl sa njim prelazi na novi podrazumevani (`migrate`).
+const OLD_OUTPUT_NAME_PATTERN: &str = "{name}_({n})";
+/// 1 = šablon imena sa poljima (0.19.0).
+const SETTINGS_VERSION: u32 = 1;
 pub const DEFAULT_TARGET_VMAF: f64 = 95.0;
 pub const DEFAULT_SVT_AV1_CRF: CrfTiers = CrfTiers { sd: 26, hd: 28, uhd: 30 };
 pub const DEFAULT_X265_CRF: CrfTiers = CrfTiers { sd: 20, hd: 21, uhd: 22 };
@@ -198,6 +213,15 @@ pub const DEFAULT_VB_STRENGTH: u8 = 2;
 pub const DEFAULT_VB_OCTILE: u8 = 6;
 
 impl Settings {
+    /// Fajl starije verzije: podrazumevane vrednosti koje su se promenile. Ručno
+    /// podešene vrednosti ostaju.
+    fn migrate(&mut self) {
+        if self.version < 1 && self.output_name_pattern == OLD_OUTPUT_NAME_PATTERN {
+            self.output_name_pattern = DEFAULT_OUTPUT_NAME_PATTERN.to_string();
+        }
+        self.version = SETTINGS_VERSION;
+    }
+
     /// Popravi nevalidne vrednosti (ručno menjan fajl): jezici normalizovani, bez duplikata.
     fn sanitize(&mut self) {
         let fix = |list: &mut Vec<String>| {
@@ -237,6 +261,7 @@ impl Settings {
         self.svt_av1_extra = clean_params(&self.svt_av1_extra);
         self.x265_extra = clean_params(&self.x265_extra);
         self.output_name_pattern = sanitize_name_pattern(&self.output_name_pattern);
+        self.output_name_tag = sanitize_name_tag(&self.output_name_tag);
     }
 
     /// Izabran izlazni folder (Output › Custom folder), ako je tako podešeno.
@@ -289,6 +314,13 @@ pub fn sanitize_name_pattern(pattern: &str) -> String {
     if p.is_empty() { DEFAULT_OUTPUT_NAME_PATTERN.to_string() } else { p }
 }
 
+/// `{tag}`: bez separatora putanje i bez tačaka / razmaka na krajevima (tačku ispred
+/// daje šablon); prazno je dozvoljeno.
+pub fn sanitize_name_tag(tag: &str) -> String {
+    let t: String = tag.chars().filter(|c| !matches!(c, '/' | '\\' | '\0')).collect();
+    t.trim_matches(|c: char| c == '.' || c.is_whitespace()).to_string()
+}
+
 // ---------------------------------------------------------------- globalno stanje
 
 static STORE: OnceLock<Mutex<Settings>> = OnceLock::new();
@@ -332,7 +364,12 @@ fn load_from_disk() -> Settings {
     let Ok(text) = fs::read_to_string(&path) else { return Settings::default() };
     match toml::from_str::<Settings>(&text) {
         Ok(mut s) => {
+            let old = s.version;
+            s.migrate();
             s.sanitize();
+            if old != s.version {
+                save_to_disk(&s);
+            }
             s
         }
         Err(e) => {
@@ -369,6 +406,25 @@ mod tests {
         assert_eq!(s.color_scheme, ColorScheme::Dark);
         assert_eq!(s.encoder, EncoderKind::SvtAv1);
         assert_eq!(s.auto_select_audio_languages, vec!["en"]);
+    }
+
+    #[test]
+    fn name_pattern_migration() {
+        // Fajl do 0.18 sa starim podrazumevanim šablonom → novi; ručni šablon ostaje.
+        let mut s: Settings = toml::from_str("output_name_pattern = \"{name}_({n})\"\n").unwrap();
+        assert_eq!(s.version, 0);
+        s.migrate();
+        assert_eq!(s.output_name_pattern, DEFAULT_OUTPUT_NAME_PATTERN);
+        assert_eq!(s.output_name_tag, "m110s");
+        let mut s: Settings = toml::from_str("output_name_pattern = \"{name}.av1\"\n").unwrap();
+        s.migrate();
+        assert_eq!(s.output_name_pattern, "{name}.av1");
+        // Posle migracije (verzija 1) stari šablon je izbor korisnika.
+        let mut s: Settings = toml::from_str("version = 1\noutput_name_pattern = \"{name}_({n})\"\n").unwrap();
+        s.migrate();
+        assert_eq!(s.output_name_pattern, "{name}_({n})");
+        assert_eq!(sanitize_name_tag(" .m110s. "), "m110s");
+        assert_eq!(sanitize_name_tag(""), "");
     }
 
     #[test]
