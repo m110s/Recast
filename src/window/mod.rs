@@ -234,6 +234,21 @@ impl Window {
     }
 
     fn show_system_dialog(&self) {
+        /// Prvi `ScrolledWindow` u stablu (AdwPreferencesPage ga ima unutra).
+        fn propagate_natural_height(w: &gtk::Widget) -> bool {
+            if let Some(sw) = w.downcast_ref::<gtk::ScrolledWindow>() {
+                sw.set_propagate_natural_height(true);
+                return true;
+            }
+            let mut c = w.first_child();
+            while let Some(ch) = c {
+                if propagate_natural_height(&ch) {
+                    return true;
+                }
+                c = ch.next_sibling();
+            }
+            false
+        }
         glib::spawn_future_local(clone!(
             #[weak(rename_to = win)]
             self,
@@ -248,12 +263,14 @@ impl Window {
                 }
                 let page = adw::PreferencesPage::new();
                 page.add(&group);
-                // Kao Preferences: visina prozora, AdwDialog ga sam smanji da stane.
+                // Prirodna visina (korisnik 2026-11-28: „razvučen“ kad je bio visine
+                // prozora): skrol stranice prenosi visinu sadržaja, a AdwDialog ga sam
+                // smanji (i stranica skroluje) tek kad prozor nije dovoljno visok.
+                propagate_natural_height(page.upcast_ref());
                 let dialog = adw::PreferencesDialog::builder()
                     .title("System Check")
                     .search_enabled(false)
                     .content_width(560)
-                    .content_height(win.height())
                     .build();
                 dialog.add(&page);
                 dialog.present(Some(&win));
