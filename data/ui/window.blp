@@ -504,11 +504,12 @@ template $RecastWindow: Adw.ApplicationWindow {
                 // Traka posla (0.15.0): red 1 = podešavanja posla (+ procena veličine),
                 // prati svaku izmenu u karticama; red 2 = stanje (analiza / enkod).
                 // Napomene o izvoru (DV, promenljiv AR) su samo u kartici Analysis.
+                // Linija (kao gornja, od ivice do ivice) odvaja opis od dugmadi.
                 Box {
                   orientation: vertical;
                   spacing: 8;
-                  margin-top: 12;
-                  margin-bottom: 12;
+                  margin-top: 10;
+                  margin-bottom: 10;
                   margin-start: 24;
                   margin-end: 24;
 
@@ -544,28 +545,32 @@ template $RecastWindow: Adw.ApplicationWindow {
                     margin-start: 48;
                     margin-end: 48;
                   }
+                }
 
-                  Box {
-                    halign: center;
-                    homogeneous: true;
-                    spacing: 12;
+                Separator {}
 
-                    Button job_remove {
-                      label: _("Remove");
-                      action-name: "win.job-remove";
-                      width-request: 170;
-                    }
+                Box {
+                  halign: center;
+                  homogeneous: true;
+                  spacing: 12;
+                  margin-top: 12;
+                  margin-bottom: 12;
 
-                    Button job_queue {
-                      label: _("Add to Queue");
-                      action-name: "win.job-add-to-queue";
-                      tooltip-text: _("Freeze these settings and add the job to the queue (Ctrl+Enter)");
-                      width-request: 170;
+                  Button job_remove {
+                    label: _("Remove");
+                    action-name: "win.job-remove";
+                    width-request: 170;
+                  }
 
-                      styles [
-                        "suggested-action",
-                      ]
-                    }
+                  Button job_queue {
+                    label: _("Add to Queue");
+                    action-name: "win.job-add-to-queue";
+                    tooltip-text: _("Freeze these settings and add the job to the queue (Ctrl+Enter)");
+                    width-request: 170;
+
+                    styles [
+                      "suggested-action",
+                    ]
                   }
                 }
               };
