@@ -228,62 +228,76 @@ template $RecastPreview: Box {
     child: Box {
       orientation: vertical;
 
-      Box {
-        spacing: 8;
-        margin-top: 6;
-        margin-bottom: 6;
-        margin-start: 10;
-        margin-end: 8;
-        height-request: 34;
-
-        Image {
-          icon-name: "system-search-symbolic";
-
-          styles [
-            "accent",
-          ]
-        }
-
-        Label {
-          label: _("Analysis");
-          xalign: 0;
-          hexpand: true;
-
-          styles [
-            "heading",
-          ]
-        }
-
-        Adw.Spinner analysis_spinner {
+      // Napredak pune analize = tanka traka na donjoj ivici zaglavlja (Overlay): ne
+      // dodaje red, pa se kartica i kadar iznad ne pomeraju (korisnik 2026-11-28).
+      Overlay {
+        [overlay]
+        ProgressBar analysis_progress {
           visible: false;
-          width-request: 16;
-          height-request: 16;
-        }
+          valign: end;
 
-        Label analysis_state {
           styles [
-            "dim-label",
-            "caption",
-            "numeric",
+            "osd",
           ]
         }
 
-        // Dugmad analize u zaglavlju, desno (korisnik 2026-11-28) — tekst redova
-        // ispod ide do kraja kartice. Akciju i tekst postavlja `fill_info`.
-        Button analysis_reestimate {
-          visible: false;
-          valign: center;
-          label: _("Re-estimate");
-          action-name: "win.re-estimate";
-          tooltip-text: _("Run the test encode again with the current settings");
-        }
+        child: Box {
+          spacing: 8;
+          margin-top: 6;
+          margin-bottom: 6;
+          margin-start: 10;
+          margin-end: 8;
+          height-request: 34;
 
-        Button analysis_button {
-          valign: center;
-          width-request: 130;
-          label: _("Full Analysis");
-          action-name: "win.full-analysis";
-        }
+          Image {
+            icon-name: "system-search-symbolic";
+
+            styles [
+              "accent",
+            ]
+          }
+
+          Label {
+            label: _("Analysis");
+            xalign: 0;
+            hexpand: true;
+
+            styles [
+              "heading",
+            ]
+          }
+
+          Adw.Spinner analysis_spinner {
+            visible: false;
+            width-request: 16;
+            height-request: 16;
+          }
+
+          Label analysis_state {
+            styles [
+              "dim-label",
+              "caption",
+              "numeric",
+            ]
+          }
+
+          // Dugmad analize u zaglavlju, desno (korisnik 2026-11-28) — tekst redova
+          // ispod ide do kraja kartice. Akciju i tekst postavlja `fill_info`.
+          Button analysis_reestimate {
+            visible: false;
+            valign: center;
+            label: _("Re-estimate");
+            action-name: "win.re-estimate";
+            tooltip-text: _("Run the test encode again with the current settings");
+          }
+
+          Button analysis_button {
+            valign: center;
+            width-request: 130;
+            label: _("Full Analysis");
+            action-name: "win.full-analysis";
+          }
+        };
       }
 
       Separator {}

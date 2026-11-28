@@ -43,16 +43,12 @@ impl Status {
         let icon = |name: &str, class: &str| {
             let i = gtk::Image::from_icon_name(name);
             i.add_css_class(class);
-            i.set_valign(gtk::Align::Start);
-            i.set_margin_top(2);
             i.upcast::<gtk::Widget>()
         };
-        let w = match self {
+        let inner = match self {
             Self::Busy => {
                 let s = adw::Spinner::new();
                 s.set_size_request(16, 16);
-                s.set_valign(gtk::Align::Start);
-                s.set_margin_top(2);
                 s.upcast()
             }
             Self::Done => icon("emblem-ok-symbolic", "success"),
@@ -61,6 +57,13 @@ impl Status {
             Self::Waiting => icon("content-loading-symbolic", "dim-label"),
             Self::Info => icon("dialog-information-symbolic", "dim-label"),
         };
+        // Spinner i ikonica u istom kontejneru: red ima istu visinu u svakom stanju
+        // (ikonica je davala red od 19 px, spinner 18 — kartica je „disala“ za 1 px).
+        inner.set_halign(gtk::Align::Center);
+        inner.set_valign(gtk::Align::Center);
+        let w = gtk::Box::builder().width_request(16).height_request(16).valign(gtk::Align::Start).margin_top(2).build();
+        w.append(&inner);
+        let w = w.upcast::<gtk::Widget>();
         // Podrazumevan tooltip; napomene dobijaju svoj (objašnjenje) preko `tip`.
         w.set_tooltip_text(Some(match self {
             Self::Busy => "Working…",
@@ -171,6 +174,8 @@ mod imp {
         pub analysis_spinner: TemplateChild<adw::Spinner>,
         #[template_child]
         pub analysis_state: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub analysis_progress: TemplateChild<gtk::ProgressBar>,
         #[template_child]
         pub analysis_reestimate: TemplateChild<gtk::Button>,
         #[template_child]
@@ -699,8 +704,12 @@ impl Preview {
         // Zaglavlje: spinner dok bilo šta radi.
         let busy = frames_busy || !stage.is_empty() || run.is_some();
         imp.analysis_spinner.set_visible(busy);
-        imp.analysis_state.set_label(&if run.is_some() {
-            "Full analysis…".to_string()
+        // Napredak pune analize: tanka traka na ivici zaglavlja + procenat u stanju —
+        // ne dodaje red u karticu.
+        imp.analysis_progress.set_visible(run.is_some());
+        imp.analysis_progress.set_fraction(run.as_ref().map(|r| r.fraction).unwrap_or(0.0));
+        imp.analysis_state.set_label(&if let Some(run) = &run {
+            format!("Full analysis · {:.0}%", run.fraction * 100.0)
         } else if busy {
             "Quick analysis…".to_string()
         } else if analysis.quality.is_some() {
@@ -715,24 +724,39 @@ impl Preview {
         // Dugmad su u zaglavlju kartice (Re-estimate / Full Analysis · Run Again · Cancel),
         // pa tekst redova ide do kraja kartice.
         imp.analysis_reestimate.set_visible(false);
-        let add = |status: Status, key: &str, value: &str| {
+        // Redovi čiji se tekst menja dok analiza radi (Crop, Interlace, Noise, Estimate,
+        // Quality) su UVEK u jednom redu (elipsa, ceo tekst u tooltip-u) — prelamanje u
+        // drugi red je menjalo visinu kartice i pomeralo kadar iznad (korisnik
+        // 2026-11-28). Prelamaju se samo napomene koje se ne menjaju (`add_note`).
+        let put = |status: Status, key: &str, value: &str, wrap: bool| {
             let r = row.get();
             grid.attach(&status.widget(), 0, r, 1, 1);
             let k = gtk::Label::builder().label(key).xalign(0.0).valign(gtk::Align::Start).css_classes(["dim-label"]).build();
             grid.attach(&k, 1, r, 1, 1);
-            let v = gtk::Label::builder()
-                .label(value)
-                .xalign(0.0)
-                .hexpand(true)
-                .wrap(true)
-                .wrap_mode(pango::WrapMode::WordChar)
+            let v = gtk::Label::builder().label(value).xalign(0.0).hexpand(true).selectable(true).build();
+            if wrap {
+                v.set_wrap(true);
+                v.set_wrap_mode(pango::WrapMode::WordChar);
                 // Bez ovoga je minimalna širina jedna reč, pa minimalna visina naraste preko visine prozora.
-                .width_chars(30)
-                .selectable(true)
-                .build();
+                v.set_width_chars(30);
+            } else {
+                v.set_ellipsize(pango::EllipsizeMode::End);
+                v.set_single_line_mode(true);
+                // Tooltip sa celim tekstom, samo kad je stvarno skraćen.
+                v.set_has_tooltip(true);
+                v.connect_query_tooltip(|l, _, _, _, tooltip| {
+                    if !l.layout().is_ellipsized() {
+                        return false;
+                    }
+                    tooltip.set_text(Some(&l.label()));
+                    true
+                });
+            }
             grid.attach(&v, 2, r, 1, 1);
             row.set(r + 1);
         };
+        let add = |status: Status, key: &str, value: &str| put(status, key, value, false);
+        let add_note = |status: Status, key: &str, value: &str| put(status, key, value, true);
         // Objašnjenje napomene: tooltip na ikonici i ključu poslednjeg reda.
         let tip = |text: &str| {
             let r = row.get() - 1;
@@ -761,7 +785,7 @@ impl Preview {
                 add(if fa.is_complete() { Status::Done } else { Status::Busy }, "Crop", &agree);
                 if s.variable {
                     let safe = s.safe.map(|c| c.label()).unwrap_or_default();
-                    add(Status::Note, "Aspect ratio", &format!("variable (e.g. IMAX scenes) — safe crop that cuts no frame: {safe}"));
+                    add_note(Status::Note, "Aspect ratio", &format!("variable (e.g. IMAX scenes) — safe crop that cuts no frame: {safe}"));
                     tip("Some scenes fill more of the frame than others (IMAX). The suggested crop keeps every frame whole, so the wider scenes keep thin black bars. Change it in Video › Crop.");
                 }
             }
@@ -770,7 +794,7 @@ impl Preview {
         // ---- Dolby Vision (jedino mesto gde se napominje; traka posla i red to ne ponavljaju)
         if let Some(dv) = info.as_ref().and_then(|i| i.primary_video()).and_then(|v| v.hdr.dolby_vision.clone()) {
             let hdr10 = dv.profile != 5;
-            add(
+            add_note(
                 Status::Note,
                 "Dolby Vision",
                 &if hdr10 {
@@ -816,9 +840,10 @@ impl Preview {
         match (&analysis.estimate, &info, &resolved) {
             (Some(e), Some(info), Some(r)) => {
                 let mut text = estimate_text(e, info, r);
-                let stale = e.key != plan::video_key(&r.video);
+                // Dok se procena ponovo računa, tekst ostaje isti (bez dodatka).
+                let stale = e.key != plan::video_key(&r.video) && !estimate_busy;
                 if stale {
-                    text.push_str(" · settings changed since the test encode");
+                    text.push_str(" · settings changed");
                     imp.analysis_reestimate.set_visible(!estimate_busy);
                 }
                 add(
@@ -836,14 +861,15 @@ impl Preview {
 
         // ---- Puna analiza (CRF pretraga)
         if let Some(run) = &run {
-            let bar = gtk::ProgressBar::builder().fraction(run.fraction).hexpand(true).build();
-            bar.add_css_class("osd");
-            let measured: Vec<String> = run.measured.iter().map(|(c, v)| format!("CRF {c} → {v:.1}")).collect();
-            let text = if measured.is_empty() { run.text.clone() } else { format!("{} · {}", run.text, measured.join(" · ")) };
-            add(Status::Busy, "Quality", &format!("Finding the CRF for VMAF {} — {text}", vmaf_label(rules::target_vmaf())));
+            // Jedan red (napredak je traka u zaglavlju): korak, pa izmereno kratko.
+            let measured: Vec<String> = run.measured.iter().map(|(c, v)| format!("{c} → {v:.1}")).collect();
+            let text = if measured.is_empty() {
+                run.text.clone()
+            } else {
+                format!("{} · tested CRF {}", run.text, measured.join(", "))
+            };
+            add(Status::Busy, "Quality", &format!("finding the CRF for VMAF {} — {text}", vmaf_label(rules::target_vmaf())));
             set_header_button(&imp.analysis_button, "Cancel", "win.cancel-analysis", "Stop the full analysis", false);
-            grid.attach(&bar, 1, row.get(), 2, 1);
-            row.set(row.get() + 1);
         } else {
             let target = rules::target_vmaf();
             let hdr = resolved.as_ref().is_some_and(|r| rules::is_hdr(&r.video.stream));
@@ -909,7 +935,7 @@ impl Preview {
                 (None, Some(r)) => (
                     Status::Waiting,
                     format!(
-                        "not searched — CRF {} is the default for {}p. Full analysis finds the CRF that reaches VMAF {} (test encodes, about 2–10 min).",
+                        "not searched — CRF {} (default for {}p) · Full Analysis finds the CRF for VMAF {} (2–10 min)",
                         rules::default_crf(r.video.encoder, &r.video.stream),
                         r.video.stream.height,
                         vmaf_label(target)
@@ -929,21 +955,26 @@ impl Preview {
                 },
                 analysis.quality.is_none() && !hdr,
             );
-            add(status, "Quality", &text);
+            // HDR: tekst se ne menja (nema pune analize), pa sme da se prelama.
+            if hdr {
+                add_note(status, "Quality", &text);
+            } else {
+                add(status, "Quality", &text);
+            }
             if matches!(status, Status::Note) {
                 tip("The CRF from the earlier full analysis does not fit the current settings (or could not reach the target). The encode still works with the CRF shown; Run Again searches anew.");
             }
         }
 
         if let Some(t) = fa.and_then(|f| f.tonemap.clone()) {
-            add(Status::Info, "Preview", &t);
+            add_note(Status::Info, "Preview", &t);
         }
         let mut errors = analysis.errors.clone();
         if let Some(fa) = fa {
             errors.extend(fa.errors.iter().cloned());
         }
         if !errors.is_empty() {
-            add(Status::Error, "Errors", &errors.join(" · "));
+            add_note(Status::Error, "Errors", &errors.join(" · "));
         }
     }
 

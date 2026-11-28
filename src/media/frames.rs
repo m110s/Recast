@@ -122,9 +122,10 @@ impl FrameAnalysis {
         });
         let tol_w = (self.source_w / 100).max(4);
         let tol_h = (self.source_h / 100).max(4);
-        let variable = mode.is_some_and(|m| {
-            crops.iter().any(|c| c.w.abs_diff(m.w) > tol_w || c.h.abs_diff(m.h) > tol_h)
-        });
+        // Kad je bezbedan crop isti kao predlog (npr. predlog je ceo kadar, a jedan
+        // taman kadar je dao uži crop), razlika ništa ne menja — nije promenljiv AR.
+        let variable = safe != mode
+            && mode.is_some_and(|m| crops.iter().any(|c| c.w.abs_diff(m.w) > tol_w || c.h.abs_diff(m.h) > tol_h));
         CropSummary {
             agree: mode.map(|m| counts[&m]).unwrap_or(0),
             detected: crops.len(),
@@ -352,6 +353,15 @@ mod tests {
         assert_eq!((s.agree, s.detected), (3, 4));
         assert!(s.variable);
         assert_eq!(s.safe, Some(CropRect { w: 3840, h: 2160, x: 0, y: 0 }));
+    }
+
+    #[test]
+    fn full_frame_with_one_narrow_frame_is_not_variable() {
+        // Predlog je ceo kadar, jedan taman kadar daje uži crop → bezbedan = predlog.
+        let a = analysis(&[(3840, 2160, 0, 0), (3840, 2160, 0, 0), (3840, 1600, 0, 280)]);
+        let s = a.crop_summary();
+        assert_eq!(s.safe, s.mode);
+        assert!(!s.variable);
     }
 
     #[test]

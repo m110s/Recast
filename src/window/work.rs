@@ -473,11 +473,10 @@ impl Window {
                     None => "In the queue · waiting for Start Queue".into(),
                 },
             ));
-        } else if let Some(t) = &template {
-            if t.frames_busy() || !t.analysis_stage().is_empty() || t.quality_run().is_some() {
-                state = Some((true, "Analyzing…".into()));
-            }
         }
+        // „Analyzing…“ je izbačeno (korisnik 2026-11-28): red se pojavljivao i nestajao
+        // dok analiza radi i pomerao ceo sadržaj iznad. Stanje analize je spinner u
+        // zaglavlju kartice Analysis.
         imp.job_state.set_visible(state.is_some());
         if let Some((spin, text)) = &state {
             imp.job_spinner.set_visible(*spin);
