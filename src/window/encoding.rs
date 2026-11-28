@@ -38,6 +38,44 @@ impl Window {
 
     /// Start Queue: radi sve poslove koji čekaju (i one dodate dok red radi).
     pub(super) fn start_queue(&self) {
+        self.run_queue(None);
+    }
+
+    /// Desni klik na posao u Queue tabu (korisnik 2026-11-28: umesto „Return to Work“ —
+    /// „pokrene samo taj video, dole je za ceo queue“): red stoji → enkodira se SAMO taj
+    /// posao; red radi → posao ide odmah iza onog koji se enkodira. Završen / neuspeo
+    /// posao se radi ponovo (novo ime izlaza, stari fajl ostaje).
+    pub(super) fn queue_encode_one(&self, pos: u32) {
+        let Some(group) = self.queue().item(pos).and_downcast::<JobGroup>() else { return };
+        if group.is_encoding() {
+            return;
+        }
+        for i in group.items() {
+            if matches!(i.encode_state(), EncodeState::Done | EncodeState::Failed) {
+                i.set_encode_state(EncodeState::Waiting);
+                i.set_progress(0.0);
+                i.set_encode_text("");
+                i.set_output(None);
+            }
+        }
+        if self.is_encoding() {
+            let current = self.queued_groups().iter().position(|g| g.is_encoding());
+            if let (Some(cur), Some(from)) = (current, self.queue_position(&group)) {
+                let to = if (from as usize) > cur { cur + 1 } else { cur };
+                self.queue().remove(from);
+                self.queue().insert(to as u32, &group);
+            }
+            self.toast(&format!("Encoded next: {}", group.title()));
+            self.update_queue_controls();
+            self.refresh_queue_rows();
+            self.update_job_bar();
+        } else {
+            self.run_queue(Some(group));
+        }
+    }
+
+    /// Petlja reda: svi poslovi koji čekaju, ili samo `only`.
+    fn run_queue(&self, only: Option<JobGroup>) {
         let imp = self.imp();
         if imp.encoding.replace(true) {
             return;
@@ -54,10 +92,14 @@ impl Window {
                     if win.imp().stop_requested.get() {
                         break;
                     }
-                    let next = win
-                        .queued_items()
-                        .into_iter()
-                        .find(|i| matches!(i.encode_state(), EncodeState::Waiting | EncodeState::Stopped));
+                    let candidates = match &only {
+                        // Samo taj posao, dok je u redu.
+                        Some(g) if win.queue_position(g).is_some() => g.items(),
+                        Some(_) => Vec::new(),
+                        None => win.queued_items(),
+                    };
+                    let next =
+                        candidates.into_iter().find(|i| matches!(i.encode_state(), EncodeState::Waiting | EncodeState::Stopped));
                     let Some(item) = next else { break };
                     match win.encode_item(&item).await {
                         Outcome::Done => done += 1,
@@ -149,6 +191,8 @@ impl Window {
         imp.encoding.set(false);
         self.inhibit_suspend(false);
         self.update_queue_controls();
+        // Meni na desni klik zavisi od toga da li red radi (Encode Next / Encode This Video).
+        self.refresh_queue_rows();
         if done + failed == 0 {
             return;
         }

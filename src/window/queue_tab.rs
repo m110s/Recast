@@ -1,6 +1,7 @@
 //! Queue tab: poslovi sa zamrznutim podešavanjima. Red je film ili sezona; sezona se
 //! širi strelicom u spisak epizoda (svaka epizoda je svoj posao, sezona se pušta cela).
-//! Dvoklik / Enter = vrati u rad; desni klik: Return to Work, Move Up/Down, Remove.
+//! Klik / Enter = prikaži posao u centru (ostaje u redu, izmena pravi kopiju — vidi
+//! `Window::fork_queued_work`); desni klik: Encode This Video / Next / Again, Move Up/Down, Remove.
 
 use adw::{prelude::*, subclass::prelude::*};
 use gtk::{gdk, gio, glib, glib::clone, pango};
@@ -81,16 +82,14 @@ impl Window {
 
     fn refresh_queue_list(&self, groups: &[JobGroup]) {
         let imp = self.imp();
-        let selected = imp.queue_list.selected_row().map(|r| r.index());
         drop_row_menus(&*imp.queue_list);
         imp.queue_list.remove_all();
         for (pos, group) in groups.iter().enumerate() {
             let row = self.group_row(group, pos as u32, groups.len() as u32);
             imp.queue_list.append(&row);
         }
-        if let Some(row) = selected.and_then(|i| imp.queue_list.row_at_index(i.min(groups.len() as i32 - 1))) {
-            imp.queue_list.select_row(Some(&row));
-        }
+        // Izabran je posao prikazan u centru (klik na posao ga prikazuje).
+        self.sync_queue_selection();
     }
 
     /// Red posla: naslov, opis („Season 1 · 8 episodes · 64.2 GB“), zamrznuta
@@ -189,9 +188,19 @@ impl Window {
             enc.append(Some("_Stop Encoding…"), Some("win.stop-queue"));
             menu.append_section(None, &enc);
         }
-        let edit = gio::Menu::new();
-        edit.append_item(&item("_Return to Work", "win.queue-edit"));
-        menu.append_section(None, &edit);
+        // Samo ovaj posao (Start Queue dole je za ceo red); otvaranje je dvoklik.
+        if !group.is_encoding() {
+            let encode = gio::Menu::new();
+            let label = if self.is_encoding() {
+                "_Encode Next"
+            } else if group.is_done() {
+                "_Encode Again"
+            } else {
+                "_Encode This Video"
+            };
+            encode.append_item(&item(label, "win.queue-encode"));
+            menu.append_section(None, &encode);
+        }
         let order = gio::Menu::new();
         if pos > 0 {
             order.append_item(&item("Move _Up", "win.queue-move-up"));

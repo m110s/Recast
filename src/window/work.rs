@@ -130,27 +130,34 @@ impl Window {
             self.imp().split_view.set_show_content(true);
             return;
         }
-        if group.is_encoding() {
-            self.toast("This job is being encoded — stop the queue first");
-            return;
-        }
-        // Završen posao ostaje u redu (zapis „Done“) — prikazuje se kao posao u redu, a
-        // izmena pravi kopiju (`fork_finished_work`).
-        if group.is_done() {
-            self.replace_work(move |win| {
-                let item = show.and_then(|path| group.items().into_iter().find(|i| i.path_buf() == path));
-                win.set_work(group, None, item);
-                win.watch_queued_work();
-            });
-            return;
-        }
+        // Klik na posao u Queue tabu (korisnik 2026-11-28): posao OSTAJE u redu i prikazuje
+        // se kao posle Add to Queue — sva podešavanja, stanje i traka napretka. Dok se
+        // enkodira samo se gleda (kartice zaključane); izmena inače pravi kopiju
+        // (`fork_queued_work`), koju Add to Queue vraća na isto mesto.
+        let from_queue_tab = show.is_none();
         self.replace_work(move |win| {
-            // Prethodni posao se možda vratio u red ispred ovog — pozicija se traži iznova.
-            let Some(p) = win.queue_position(&group) else { return };
-            win.queue().remove(p);
             let item = show.and_then(|path| group.items().into_iter().find(|i| i.path_buf() == path));
-            win.set_work(group, Some(p), item);
+            win.set_work(group, None, item);
+            win.watch_queued_work();
+            // Klik u Queue tabu: sidebar ostaje na redu (lako se prelazi s posla na posao).
+            if from_queue_tab {
+                win.show_sidebar_tab("queue");
+            }
         });
+    }
+
+    /// Red posla prikazanog u centru je izabran u Queue tabu (ostali ne).
+    pub(super) fn sync_queue_selection(&self) {
+        let list = &self.imp().queue_list;
+        let row = self
+            .work()
+            .filter(|_| self.work_is_queued())
+            .and_then(|g| self.queue_position(&g))
+            .and_then(|p| list.row_at_index(p as i32));
+        match row {
+            Some(r) => list.select_row(Some(&r)),
+            None => list.unselect_all(),
+        }
     }
 
     // ------------------------------------------------------------ zamena posla
@@ -164,7 +171,7 @@ impl Window {
             return;
         };
         if !self.imp().work_dirty.get() {
-            self.release_work(true);
+            self.release_work(true, true);
             then(self);
             return;
         }
@@ -189,7 +196,7 @@ impl Window {
                 move |_, response| {
                     match response {
                         "queue" => win.queue_work(),
-                        "discard" => win.release_work(true),
+                        "discard" => win.release_work(true, true),
                         _ => return,
                     }
                     if let Some(f) = then.take() {
@@ -202,12 +209,13 @@ impl Window {
     }
 
     /// Skida posao iz rada. `back_to_queue`: posao vraćen iz reda ide nazad na svoje
-    /// mesto, sa podešavanjima kakva su bila (promene se odbacuju).
-    fn release_work(&self, back_to_queue: bool) {
+    /// mesto, sa podešavanjima kakva su bila (promene se odbacuju). `switching`: odmah
+    /// se prikazuje drugi posao — prikaz se ne vraća na prazan ekran (vidi `clear_work_view`).
+    fn release_work(&self, back_to_queue: bool, switching: bool) {
         let imp = self.imp();
         // Posao koji je već u redu samo nestaje iz centra.
         if imp.work_queued.get() {
-            self.clear_work_view();
+            self.clear_work_view(switching);
             return;
         }
         let Some(group) = imp.work.take() else { return };
@@ -221,18 +229,28 @@ impl Window {
             let pos = pos.min(self.queue().n_items());
             self.queue().insert(pos, &group);
         }
-        self.clear_work_view();
+        self.clear_work_view(switching);
     }
 
-    fn clear_work_view(&self) {
+    /// Posao više nije u centru. `switching` (prelaz na drugi posao, npr. klik u Queue
+    /// tabu): samo stanje — bez praznog ekrana i praznog kadra, jer centralni stack i
+    /// kadar imaju crossfade, pa bi se prazan ekran video na trenutak (korisnik
+    /// 2026-11-28: „pojavi se prvo ekran praznog playera … jako iritantno“). Nov posao
+    /// (`set_work`) iscrtava sve preko starog.
+    fn clear_work_view(&self, switching: bool) {
         let imp = self.imp();
         imp.work.replace(None);
         imp.work_origin.set(None);
         imp.work_dirty.set(false);
         imp.work_queued.set(false);
+        imp.work_fork_of.replace(None);
         for (item, id) in imp.work_watch.take() {
             item.disconnect(id);
         }
+        if switching {
+            return;
+        }
+        self.sync_queue_selection();
         self.set_job_pages_locked(false);
         imp.shown.replace(None);
         imp.preview.set_item(None);
@@ -252,6 +270,12 @@ impl Window {
         imp.work_origin.set(origin);
         imp.work_dirty.set(false);
         imp.work_queued.set(false);
+        imp.work_fork_of.replace(None);
+        // Posmatranje enkoda prethodnog posla (npr. Add to Queue iz dijaloga pa prelaz).
+        for (item, id) in imp.work_watch.take() {
+            item.disconnect(id);
+        }
+        self.sync_queue_selection();
         imp.view_switcher.set_visible(true);
         imp.switcher_bar.set_visible(true);
         imp.content_page.set_title(&group.title());
@@ -285,13 +309,34 @@ impl Window {
         group.freeze();
         group.reset_encode();
         let origin = imp.work_origin.take();
-        match origin {
-            Some(pos) => self.queue().insert(pos.min(self.queue().n_items()), &group),
-            None => self.queue().append(&group),
-        }
-        self.watch_queued_work();
         let what = if group.is_season() { format!(" ({} episodes)", group.len()) } else { String::new() };
-        self.toast(&format!("Added to queue: {}{what}", group.title()));
+        // Izmenjena kopija posla iz reda zamenjuje original na istom mestu; završen
+        // original ostaje kao zapis, a original koji se upravo enkodira se ne dira.
+        let original = imp.work_fork_of.take();
+        let replace = original
+            .as_ref()
+            .filter(|o| !o.is_done() && !o.is_encoding())
+            .and_then(|o| self.queue_position(o));
+        let toast = match (replace, &original) {
+            (Some(pos), _) => {
+                self.queue().remove(pos);
+                self.queue().insert(pos, &group);
+                format!("Queue updated: {}{what}", group.title())
+            }
+            (None, Some(o)) if o.is_encoding() => {
+                self.queue().append(&group);
+                format!("The queued “{}” is already being encoded — the changes were added as a new job", group.title())
+            }
+            _ => {
+                match origin {
+                    Some(pos) => self.queue().insert(pos.min(self.queue().n_items()), &group),
+                    None => self.queue().append(&group),
+                }
+                format!("Added to queue: {}{what}", group.title())
+            }
+        };
+        self.watch_queued_work();
+        self.toast(&toast);
         self.show_sidebar_tab("queue");
     }
 
@@ -322,20 +367,25 @@ impl Window {
         }
         self.update_work_buttons();
         self.update_job_bar();
+        self.sync_queue_selection();
     }
 
-    /// Prva izmena završenog posla (korisnik 2026-11-28: „zar ne bi bilo logično da
-    /// možemo da editujemo“): završen posao ostaje u redu kao zapis („Done · 3.37 GB“),
-    /// a u centru se dalje menja njegova kopija — nov posao sa istim podešavanjima i
-    /// analizom, koji Add to Queue šalje u red (npr. isti fajl sa drugim QP-om).
-    /// Vraća `true` kad je kopija napravljena.
-    pub(super) fn fork_finished_work(&self) -> bool {
+    /// Prva izmena posla iz reda (korisnik 2026-11-28: „hoću da mogu da vratim film koji
+    /// je u queue … ako ih editujem pojavi se ponovo dugme add to queue kao novi posao“):
+    /// posao u redu se NE menja, u centru se dalje menja njegova kopija (podešavanja i
+    /// analiza). Add to Queue: kopija zamenjuje original na istom mestu; završen original
+    /// ostaje kao zapis („Done · 3.37 GB“), a kopija ide na kraj (npr. isti fajl sa drugim
+    /// QP-om). Discard Changes: original ostaje kakav je bio. Posao koji se enkodira se
+    /// ne menja (kartice su zaključane). Vraća `true` kad je kopija napravljena.
+    pub(super) fn fork_queued_work(&self) -> bool {
         let imp = self.imp();
         let Some(old) = self.work() else { return false };
-        if !imp.work_queued.get() || !old.is_done() || old.is_encoding() {
+        if !imp.work_queued.get() || old.is_encoding() {
             return false;
         }
+        let done = old.is_done();
         let copy = old.duplicate();
+        imp.work_fork_of.replace(Some(old.clone()));
         for (item, id) in imp.work_watch.take() {
             item.disconnect(id);
         }
@@ -350,19 +400,28 @@ impl Window {
         self.show_item(shown.and_then(|p| copy.items().get(p).cloned()).or_else(|| copy.template()));
         self.update_work_buttons();
         self.refresh_queue_rows();
-        self.toast("Editing a copy — the finished job stays in the queue, Add to Queue encodes the copy");
+        self.sync_queue_selection();
+        self.toast(if done {
+            "Editing a copy — the finished job stays in the queue, Add to Queue encodes the copy"
+        } else {
+            "Editing — Add to Queue updates the queued job, Discard Changes keeps it as it was"
+        });
         true
     }
 
     /// „Remove“: posao se zatvara bez slanja u red (vraćen iz reda → uklonjen iz reda).
-    /// Za posao koji je već u redu to je „Close“: nestaje iz centra, ostaje u redu.
+    /// Za posao koji je već u redu to je „Close“: nestaje iz centra, ostaje u redu. Za
+    /// kopiju posla iz reda „Discard Changes“: posao u redu ostaje kakav je bio.
     pub(super) fn remove_work(&self) {
         let Some(group) = self.work() else { return };
         let queued = self.imp().work_queued.get();
         let from_queue = self.imp().work_origin.get().is_some();
-        self.release_work(false);
+        let fork = self.imp().work_fork_of.borrow().is_some();
+        self.release_work(false, false);
         if from_queue && !queued {
             self.toast(&format!("Removed from the queue: {}", group.title()));
+        } else if fork {
+            self.toast(&format!("Changes discarded — “{}” stays in the queue as it was", group.title()));
         }
     }
 
@@ -390,7 +449,19 @@ impl Window {
             imp.job_remove.set_label("Close");
             imp.job_remove.set_tooltip_text(Some("Close this view — the job stays in the queue (remove it in the Queue tab)"));
             imp.job_queue.set_label("In the Queue");
-            imp.job_queue.set_tooltip_text(Some("Changes made here go straight to the queued job until encoding starts"));
+            imp.job_queue.set_tooltip_text(Some(
+                "A change here starts an edited copy — Add to Queue then updates the queued job (not while it is being encoded)",
+            ));
+        } else if let Some(original) = imp.work_fork_of.borrow().as_ref() {
+            // Kopija posla iz reda: Add to Queue zamenjuje original (završen ostaje zapis).
+            imp.job_remove.set_label("Discard Changes");
+            imp.job_remove.set_tooltip_text(Some("Drop these changes — the queued job stays as it was"));
+            imp.job_queue.set_label("Add to Queue");
+            imp.job_queue.set_tooltip_text(Some(if original.is_done() {
+                "Add the edited copy to the queue as a new job — the finished one stays (Ctrl+Enter)"
+            } else {
+                "Replace the queued job with these settings, at the same place in the queue (Ctrl+Enter)"
+            }));
         } else {
             imp.job_remove.set_label("Remove");
             imp.job_remove.set_tooltip_text(Some(if imp.work_origin.get().is_some() {
@@ -512,7 +583,7 @@ impl Window {
         let mut state: Option<(bool, String)> = None; // (spinner, tekst)
         if imp.work_queued.get() {
             let items = group.items();
-            // Završen posao se menja kao kopija (`fork_finished_work`) — zaključan je samo
+            // Posao iz reda se menja kao kopija (`fork_queued_work`) — zaključan je samo
             // dok se enkodira.
             locked = items.iter().any(|i| i.encode_state().is_active());
             let active = items.iter().find(|i| i.encode_state().is_active());

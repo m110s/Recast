@@ -192,8 +192,8 @@ template $RecastWindow: Adw.ApplicationWindow {
 
                         child: ListBox queue_list {
                           selection-mode: single;
-                          // Dvoklik / Enter vraća posao u rad; jedan klik samo bira.
-                          activate-on-single-click: false;
+                          // Klik / Enter prikazuje posao u centru (ostaje u redu).
+                          activate-on-single-click: true;
 
                           styles [
                             "navigation-sidebar",

@@ -98,9 +98,13 @@ pub struct Window {
     pub work_origin: Cell<Option<u32>>,
     /// Korisnik je nešto promenio (npr. šablon-epizodu) — zamena posla pita šta s tim.
     pub work_dirty: Cell<bool>,
-    /// Prikazani posao je već u redu (posle Add to Queue ostaje u centru dok ga
-    /// korisnik ne zatvori ili ne otvori drugi); izmene idu direktno u posao u redu.
+    /// Prikazani posao je već u redu (posle Add to Queue ili klika na posao u Queue tabu);
+    /// prva izmena pravi kopiju (`fork_queued_work`), posao u redu se ne menja.
     pub work_queued: Cell<bool>,
+    /// Posao u centru je kopija ovog posla iz reda: Add to Queue ga ZAMENJUJE na istom
+    /// mestu (završen posao ostaje kao zapis — kopija ide na kraj), Discard Changes ga
+    /// ostavlja kakav je bio.
+    pub work_fork_of: RefCell<Option<JobGroup>>,
     /// `notify::encode-text` na fajlovima posla u redu → traka posla prati enkod.
     pub work_watch: RefCell<Vec<(crate::queue::QueueItem, glib::SignalHandlerId)>>,
     /// Fajl posla koji je prikazan u centru (za sezonu: izabrana epizoda).
@@ -174,6 +178,7 @@ impl ObjectSubclass for Window {
         // Queue tab (desni klik na posao): parametar je pozicija u redu.
         for (name, f) in [
             ("win.queue-edit", super::Window::edit_queued as fn(&super::Window, u32)),
+            ("win.queue-encode", super::Window::queue_encode_one),
             ("win.queue-move-up", super::Window::queue_move_up),
             ("win.queue-move-down", super::Window::queue_move_down),
             ("win.queue-remove", super::Window::queue_remove),

@@ -23,8 +23,8 @@ impl Window {
     /// Izmena podešavanja posla u radu (iz kartica). Posao postaje „promenjen“ — zamena
     /// posla pita šta s tim (Add to Queue / Discard).
     pub(super) fn edit_settings(&self, f: impl FnOnce(&mut JobSettings)) {
-        // Završen posao: izmena ide u njegovu kopiju (zapis ostaje u redu).
-        self.fork_finished_work();
+        // Posao iz reda: izmena ide u njegovu kopiju (posao u redu se ne menja).
+        self.fork_queued_work();
         let Some(group) = self.work() else { return };
         group.update_settings(f);
         if self.work_is_queued() {
