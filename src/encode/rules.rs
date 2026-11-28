@@ -87,6 +87,19 @@ pub fn default_crf(e: EncoderKind, v: &VideoStream, height: u32) -> u8 {
     settings::get().default_crf(e, height, is_hdr(v))
 }
 
+/// Poglavlja (Preferences › Streams › Chapters): izvor sa poglavljima → Keep Chapters;
+/// bez njih → napravi na svakih N minuta ako je uključeno.
+pub fn auto_chapters(source_has: bool) -> crate::queue::settings::Chapters {
+    use crate::queue::settings::Chapters;
+    let cfg = settings::get();
+    match (source_has, cfg.create_chapters_minutes) {
+        (true, _) if cfg.keep_chapters => Chapters::Copy,
+        (true, _) => Chapters::Drop,
+        (false, 0) => Chapters::Drop,
+        (false, n) => Chapters::Every(n),
+    }
+}
+
 /// HDR (PQ / HLG / DV) — VMAF na PQ slici ne vidi banding, pa puna analiza ne važi.
 pub fn is_hdr(v: &VideoStream) -> bool {
     v.hdr.is_hdr()

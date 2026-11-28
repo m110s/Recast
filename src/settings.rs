@@ -97,6 +97,10 @@ pub struct Settings {
     pub one_audio_per_language: bool,
     /// Atmos trake (TrueHD / E-AC-3 JOC) se pretvaraju u Opus (gube objekte) umesto kopije.
     pub atmos_to_opus: bool,
+    /// Poglavlja izvora se prenose (red Chapters u kartici Tracks je uključen).
+    pub keep_chapters: bool,
+    /// Izvor bez poglavlja: napravi ih na svakih N minuta (0 = ne pravi).
+    pub create_chapters_minutes: u32,
 
     // ---- Languages: ponuda u meniju Language (kartica Tracks), ovim redom.
     pub languages: Vec<String>,
@@ -171,6 +175,8 @@ impl Default for Settings {
             fallback_default_audio: true,
             one_audio_per_language: true,
             atmos_to_opus: false,
+            keep_chapters: true,
+            create_chapters_minutes: 0,
             languages: to_vec(catalog::DEFAULT_LANGUAGES),
             target_vmaf: DEFAULT_TARGET_VMAF,
             svt_av1_hdr_crf: DEFAULT_SVT_AV1_HDR_CRF,
@@ -192,6 +198,8 @@ impl Default for Settings {
 /// isto ime → `_(2)`, `_(3)`… (`plan::render_name`).
 pub const DEFAULT_OUTPUT_NAME_PATTERN: &str = "{title}.{year}.{episode}.{res}.{hdr}.{codec}.{audio}.{tag}";
 pub const DEFAULT_OUTPUT_NAME_TAG: &str = "m110s";
+/// Ponuđeni razmaci napravljenih poglavlja (minuti); 0 = ne pravi.
+pub const CHAPTER_INTERVALS: &[u32] = &[0, 5, 10, 15];
 /// Šablon do 0.18 — fajl sa njim prelazi na novi podrazumevani (`migrate`).
 const OLD_OUTPUT_NAME_PATTERN: &str = "{name}_({n})";
 /// 1 = šablon imena sa poljima (0.19.0).
@@ -262,6 +270,9 @@ impl Settings {
         self.x265_extra = clean_params(&self.x265_extra);
         self.output_name_pattern = sanitize_name_pattern(&self.output_name_pattern);
         self.output_name_tag = sanitize_name_tag(&self.output_name_tag);
+        if !CHAPTER_INTERVALS.contains(&self.create_chapters_minutes) {
+            self.create_chapters_minutes = 0;
+        }
     }
 
     /// Izabran izlazni folder (Output › Custom folder), ako je tako podešeno.

@@ -30,7 +30,7 @@ use crate::{
     media::{MediaInfo, probe::codec_display},
     queue::{
         JobGroup,
-        settings::{AudioCodec, Downmix, TrackEdit},
+        settings::{AudioCodec, Chapters, Downmix, TrackEdit},
     },
     util::{format_bitrate, format_size},
 };
@@ -41,6 +41,25 @@ pub enum Kind {
     Video,
     Audio,
     Subtitle,
+    /// Poglavlja (kao u mkv-processor-u: red u tabeli, uključen = prenose se).
+    Chapters,
+}
+
+/// „Indeks“ reda Chapters (nije tok izvora; kolona Index ga ne prikazuje).
+const CHAPTERS_ROW: u32 = u32::MAX;
+
+/// „12 chapters“ / „1 chapter“.
+fn chapters_label(n: usize) -> String {
+    format!("{n} chapter{}", if n == 1 { "" } else { "s" })
+}
+
+/// Šta se radi sa poglavljima (kolona Action, panel).
+fn chapters_action(c: Chapters) -> String {
+    match c {
+        Chapters::Copy => "Copy".into(),
+        Chapters::Every(n) => format!("Every {n} min"),
+        Chapters::Drop => "Drop".into(),
+    }
 }
 
 /// Sadržaj jednog reda tabele (osvežava se posle svake izmene).
@@ -186,6 +205,29 @@ fn rows(info: &MediaInfo, s: &crate::queue::settings::JobSettings) -> Vec<RowDat
             forced: t.forced,
         });
     }
+    // Poglavlja: red i kad ih izvor nema (mogu da se naprave).
+    let made = match r.chapters {
+        Chapters::Every(n) => info.duration.map(|d| plan::generated_chapters(d, n).len()).unwrap_or(0),
+        _ => 0,
+    };
+    out.push(RowData {
+        index: CHAPTERS_ROW,
+        kind: Kind::Chapters,
+        keep: r.chapters != Chapters::Drop,
+        auto_keep: r.auto_chapters != Chapters::Drop,
+        codec: String::new(),
+        language: String::new(),
+        title: match (info.chapters, r.chapters) {
+            (_, Chapters::Every(_)) if made == 0 => "None — video too short".into(),
+            (_, Chapters::Every(_)) => format!("{} (created)", chapters_label(made)),
+            (0, _) => "None in the source".into(),
+            (n, _) => chapters_label(n),
+        },
+        action: chapters_action(r.chapters),
+        action_edited: s.chapters.is_some_and(|c| c != r.auto_chapters),
+        default: false,
+        forced: false,
+    });
     out
 }
 
@@ -237,12 +279,15 @@ impl Window {
         let reset = gtk::Button::with_label("Reset to Auto");
         reset.add_css_class("flat");
         reset.set_tooltip_text(Some("Every track back to the suggestion (rules)"));
-        reset.set_sensitive(!group.settings().tracks.is_empty());
+        reset.set_sensitive({ let s = group.settings(); !s.tracks.is_empty() || s.chapters.is_some() });
         reset.connect_clicked(clone!(
             #[weak(rename_to = win)]
             self,
             move |_| {
-                win.edit_settings(|s| s.tracks.clear());
+                win.edit_settings(|s| {
+                    s.tracks.clear();
+                    s.chapters = None;
+                });
                 win.refresh_track_rows();
                 win.fill_track_panel();
             }
@@ -375,7 +420,115 @@ impl Window {
             }
         }
         if let Some(reset) = t.reset.borrow().as_ref() {
-            reset.set_sensitive(!s.tracks.is_empty());
+            reset.set_sensitive(!s.tracks.is_empty() || s.chapters.is_some());
+        }
+    }
+
+    /// Poglavlja posla: isto kao predlog = Auto (`None`).
+    fn set_chapters(&self, c: Chapters) {
+        let Some(info) = self.work().and_then(|g| g.template()).and_then(|t| t.info()) else { return };
+        let auto = rules::auto_chapters(info.chapters > 0);
+        self.edit_settings(|s| s.chapters = (c != auto).then_some(c));
+        self.refresh_track_rows();
+        self.fill_track_panel();
+    }
+
+    /// Checkbox reda Chapters: uključen = poglavlja izvora, a bez njih napravljena (razmak
+    /// iz Preferences, inače 10 min); isključen = bez poglavlja.
+    fn set_chapters_kept(&self, on: bool) {
+        let Some(info) = self.work().and_then(|g| g.template()).and_then(|t| t.info()) else { return };
+        let minutes = match crate::settings::get().create_chapters_minutes {
+            0 => 10,
+            n => n,
+        };
+        self.set_chapters(match (on, info.chapters > 0) {
+            (false, _) => Chapters::Drop,
+            (true, true) => Chapters::Copy,
+            (true, false) => Chapters::Every(minutes),
+        });
+    }
+
+    /// Panel reda Chapters: izbor (Copy / Create every N min / None) i spisak poglavlja
+    /// koja će biti u izlazu.
+    fn chapters_panel(&self, list: &gtk::ListBox, info: &MediaInfo, r: &plan::Resolved) {
+        let source_has = info.chapters > 0;
+        let mut choices: Vec<(Chapters, String)> = Vec::new();
+        if source_has {
+            choices.push((Chapters::Copy, "Copy from the source".into()));
+        }
+        for &n in crate::settings::CHAPTER_INTERVALS.iter().filter(|&&n| n > 0) {
+            choices.push((Chapters::Every(n), format!("Create every {n} minutes")));
+        }
+        choices.push((Chapters::Drop, "None".into()));
+        let labels: Vec<&str> = choices.iter().map(|(_, l)| l.as_str()).collect();
+        let pos = |c: Chapters| choices.iter().position(|(x, _)| *x == c).unwrap_or(0) as u32;
+        let auto = pos(r.auto_chapters);
+        let row = adw::ComboRow::new();
+        row.set_title("Chapters");
+        row.set_use_markup(false);
+        row.set_subtitle(if source_has {
+            "Created chapters replace the ones from the source"
+        } else {
+            "The source has no chapters — created ones (Chapter 01, 02…) help skipping in players"
+        });
+        row.set_model(Some(&gtk::StringList::new(&labels)));
+        set_combo_factories(&row, |s| s.to_string());
+        row.set_selected(pos(r.chapters));
+        let reset = reset_button(&format!("Back to the suggestion ({})", labels[auto as usize]));
+        reset.set_visible(row.selected() != auto);
+        row.add_suffix(&reset);
+        let values: Vec<Chapters> = choices.iter().map(|(c, _)| *c).collect();
+        row.connect_selected_notify(clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |r| {
+                let Some(&c) = values.get(r.selected() as usize) else { return };
+                // Panel se gradi iznova (spisak poglavlja) — posle zatvaranja popover-a.
+                glib::idle_add_local_once(clone!(
+                    #[weak]
+                    win,
+                    move || win.set_chapters(c)
+                ));
+            }
+        ));
+        reset.connect_clicked(clone!(
+            #[weak]
+            row,
+            move |_| row.set_selected(auto)
+        ));
+        list.append(&row);
+
+        let marks: Vec<(f64, String)> = match r.chapters {
+            Chapters::Copy => info
+                .chapter_list
+                .iter()
+                .enumerate()
+                .map(|(i, c)| (c.start, c.title.clone().unwrap_or_else(|| format!("Chapter {:02}", i + 1))))
+                .collect(),
+            Chapters::Every(n) => info
+                .duration
+                .map(|d| plan::generated_chapters(d, n))
+                .unwrap_or_default()
+                .into_iter()
+                .enumerate()
+                .map(|(i, t)| (t, format!("Chapter {:02}", i + 1)))
+                .collect(),
+            Chapters::Drop => Vec::new(),
+        };
+        if marks.is_empty() {
+            list.append(&dim_row(if r.chapters == Chapters::Drop {
+                "No chapters in the output"
+            } else {
+                "The video is too short for chapters at this interval"
+            }));
+        }
+        for (start, title) in marks {
+            let item = adw::ActionRow::builder().title(title).use_markup(false).activatable(false).build();
+            let time = gtk::Label::new(Some(&crate::util::format_duration(start)));
+            time.add_css_class("dim-label");
+            time.add_css_class("numeric");
+            item.add_suffix(&time);
+            list.append(&item);
         }
     }
 
@@ -468,7 +621,7 @@ impl Window {
 
     fn build_track_columns(&self, view: &gtk::ColumnView) {
         self.add_select_column(view);
-        add_label_column(view, "Index", 50, |d| d.index.to_string(), false);
+        add_label_column(view, "Index", 50, |d| if d.kind == Kind::Chapters { String::new() } else { d.index.to_string() }, false);
         add_label_column(
             view,
             "Type",
@@ -478,6 +631,7 @@ impl Window {
                     Kind::Video => "Video",
                     Kind::Audio => "Audio",
                     Kind::Subtitle => "Subtitle",
+                    Kind::Chapters => "Chapters",
                 }
                 .into()
             },
@@ -511,6 +665,10 @@ impl Window {
                     return;
                 }
                 let on = c.is_active();
+                if d.kind == Kind::Chapters {
+                    win.set_chapters_kept(on);
+                    return;
+                }
                 win.edit_track(d.index, |t| {
                     // Isto kao predlog (Preferences › Streams) = Auto.
                     t.keep = (on != d.auto_keep).then_some(on);
@@ -574,7 +732,7 @@ impl Window {
             cell.set_child(Some(&radio));
         });
         bind_cell(&factory, move |r: &gtk::CheckButton, d: &RowData| {
-            let applies = if forced { d.kind == Kind::Subtitle } else { d.kind != Kind::Video };
+            let applies = if forced { d.kind == Kind::Subtitle } else { matches!(d.kind, Kind::Audio | Kind::Subtitle) };
             r.set_visible(applies);
             r.set_sensitive(d.keep);
             let value = if forced { d.forced } else { d.default };
@@ -616,7 +774,14 @@ impl Window {
         let e = s.track(index);
         let lang_code = |l: &Option<String>| l.clone().unwrap_or_else(|| "und".into());
 
-        if r.video.stream.index == index {
+        if index == CHAPTERS_ROW {
+            image.set_icon_name(Some("view-list-symbolic"));
+            label.set_text(&match info.chapters {
+                0 => "Chapters · none in the source".to_string(),
+                n => format!("Chapters · {} in the source", n),
+            });
+            self.chapters_panel(&list, &info, &r);
+        } else if r.video.stream.index == index {
             let v = &r.video.stream;
             image.set_icon_name(Some("video-x-generic-symbolic"));
             label.set_text(&format!("Video · {} · {}×{}", v.codec_label(), v.width, v.height));

@@ -19,7 +19,7 @@ use crate::{
         probe::{AudioStream, SubtitleStream, VideoStream},
     },
     media::analysis::{FieldOrder, VideoJob},
-    queue::settings::{AudioCodec, Crop, CropChoice, Downmix, JobSettings},
+    queue::settings::{AudioCodec, Chapters, Crop, CropChoice, Downmix, JobSettings},
 };
 
 /// Podfolderi izlaza (po kodeku: `AV1/`, `HEVC/`) — skeniranje foldera ih preskače.
@@ -61,6 +61,8 @@ pub struct EncodePlan {
     pub warnings: Vec<String>,
     /// Dolby Vision: video ulaz 1 dolazi kroz pipe (ffmpeg → dovi_tool → stdin).
     pub dovi: Option<DoviPipe>,
+    /// Napravljena poglavlja — fajl se piše pre pokretanja (ulaz `-f ffmetadata`).
+    pub chapters_file: Option<ChaptersFile>,
 }
 
 /// Pipe za Dolby Vision: `extract` (ffmpeg, HEVC tok bez enkoda) | `convert` (dovi_tool:
@@ -241,6 +243,41 @@ pub struct Resolved {
     pub video: ResolvedVideo,
     pub audio: Vec<ResolvedAudio>,
     pub subtitles: Vec<ResolvedSubtitle>,
+    /// Poglavlja izlaza (`Copy` samo kad izvor ima poglavlja).
+    pub chapters: Chapters,
+    /// Predlog (Preferences) — `chapters` različit od njega = ručna izmena.
+    pub auto_chapters: Chapters,
+}
+
+/// Počeci napravljenih poglavlja na svakih `minutes` (sekunde). Poslednje poglavlje kraće
+/// od minuta se ne pravi; jedno poglavlje nema smisla — prazno.
+pub fn generated_chapters(duration: f64, minutes: u32) -> Vec<f64> {
+    let step = minutes.max(1) as f64 * 60.0;
+    let mut starts = Vec::new();
+    let mut t = 0.0;
+    while t == 0.0 || t < duration - 60.0 {
+        starts.push(t);
+        t += step;
+    }
+    if starts.len() < 2 { Vec::new() } else { starts }
+}
+
+/// FFMETADATA sa poglavljima („Chapter 01“…) za `-f ffmetadata -i`.
+pub fn chapters_ffmetadata(starts: &[f64], duration: f64) -> String {
+    let ms = |s: f64| (s * 1000.0).round() as u64;
+    let mut out = String::from(";FFMETADATA1\n");
+    for (i, start) in starts.iter().enumerate() {
+        let end = starts.get(i + 1).copied().unwrap_or(duration);
+        out.push_str(&format!("[CHAPTER]\nTIMEBASE=1/1000\nSTART={}\nEND={}\ntitle=Chapter {:02}\n", ms(*start), ms(end), i + 1));
+    }
+    out
+}
+
+/// Fajl sa napravljenim poglavljima (keš izvora; piše ga enkod pre pokretanja ffmpeg-a).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChaptersFile {
+    pub path: PathBuf,
+    pub content: String,
 }
 
 /// Crop koji je analiza našla (bez crnih traka → `None`).
@@ -359,7 +396,13 @@ pub fn resolve(info: &MediaInfo, s: &JobSettings) -> Option<Resolved> {
             }
         })
         .collect();
-    Some(Resolved { video, audio, subtitles })
+    let source_has = info.chapters > 0;
+    let auto_chapters = rules::auto_chapters(source_has);
+    let chapters = match s.chapters.unwrap_or(auto_chapters) {
+        Chapters::Copy if !source_has => Chapters::Drop,
+        c => c,
+    };
+    Some(Resolved { video, audio, subtitles, chapters, auto_chapters })
 }
 
 /// Dolby Vision ostaje samo ako je uključen, enkoder je SVT-AV1 (ffmpeg pravi AV1 DV
@@ -501,7 +544,6 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
     let mut job = video_job(v);
     let dovi = v.dolby_vision.as_ref().map(|dk| {
         a.extend(["-f", "hevc", "-r", dk.fps.as_str(), "-i", "pipe:0"].map(String::from));
-        a.extend(["-map".into(), "1:v:0".into()]);
         // `-dolbyvision 1`: libsvtav1 piše RPU iz kadrova (AV1 DV profil 10).
         if let Some(i) = job.codec_args.iter().position(|x| x == "-dolbyvision") {
             job.codec_args[i + 1] = "1".into();
@@ -532,7 +574,25 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
             convert,
         }
     });
-    if dovi.is_none() {
+    // Napravljena poglavlja: FFMETADATA kao poslednji ulaz — svi ulazi idu pre izlaznih
+    // opcija (`-map` ispred `-i` bi ffmpeg primenio na taj ulaz i javio grešku).
+    let chapters_file = match r.chapters {
+        Chapters::Every(minutes) => {
+            let starts = generated_chapters(duration, minutes);
+            (!starts.is_empty()).then(|| ChaptersFile {
+                path: crate::media::frames::cache_dir_for(&info.path).join("chapters.txt"),
+                content: chapters_ffmetadata(&starts, duration),
+            })
+        }
+        _ => None,
+    };
+    let chapters_input = chapters_file.as_ref().map(|f| {
+        a.extend(["-f".into(), "ffmetadata".into(), "-i".into(), f.path.to_string_lossy().into_owned()]);
+        if dovi.is_some() { 2 } else { 1 }
+    });
+    if dovi.is_some() {
+        a.extend(["-map".into(), "1:v:0".into()]);
+    } else {
         a.extend(["-map".into(), format!("0:{}", src.index)]);
     }
     if let Some(f) = job.encode_filter() {
@@ -627,13 +687,19 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
     }
 
     // ---- prilozi (fontovi za ASS), poglavlja, metapodaci
-    a.extend(["-map", "0:t?", "-c:t", "copy", "-map_metadata", "0", "-map_chapters", "0"].map(String::from));
-    if let Some(title) = &s.container_title {
+    a.extend(["-map", "0:t?", "-c:t", "copy", "-map_metadata", "0", "-map_chapters"].map(String::from));
+    a.push(match (r.chapters, chapters_input) {
+        (_, Some(input)) => input.to_string(),
+        (Chapters::Copy, _) => "0".into(),
+        _ => "-1".into(),
+    });
+    // Naslov: ručni, inače očišćeno ime (`naming::container_title`), inače izvor.
+    if let Some(title) = s.container_title.clone().or_else(|| naming::container_title(&info.path)) {
         a.extend(["-metadata".into(), format!("title={title}")]);
     }
     a.extend(["-f".into(), "matroska".into(), part.to_string_lossy().into_owned()]);
 
-    Ok(EncodePlan { args: a, output, part, duration, video, audio: audio_summary(&r.audio), warnings, dovi })
+    Ok(EncodePlan { args: a, output, part, duration, video, audio: audio_summary(&r.audio), warnings, dovi, chapters_file })
 }
 
 /// Video deo komande (filter + enkoder) — isti za pravi enkod i test enkode analize.
@@ -1063,6 +1129,41 @@ mod tests {
         s.output_dir = Some("/nonexistent/v".into());
         s.file_name = Some("Film".into());
         assert_eq!(output_path(&i, &s), PathBuf::from("/nonexistent/v/Film_(2).mkv"));
+    }
+
+    #[test]
+    fn chapters() {
+        let map_chapters = |p: &EncodePlan| p.args.iter().position(|x| x == "-map_chapters").map(|i| p.args[i + 1].clone());
+        // Izvor sa poglavljima → kopija (Preferences › Keep Chapters).
+        let mut i = info();
+        i.chapters = 3;
+        let p = build(&i, &JobSettings::default(), "/v/Film.mkv".into()).unwrap();
+        assert_eq!(map_chapters(&p).as_deref(), Some("0"));
+        assert!(p.chapters_file.is_none());
+        // Ručno izbačena.
+        let s = JobSettings { chapters: Some(Chapters::Drop), ..Default::default() };
+        assert_eq!(map_chapters(&build(&i, &s, "/v/Film.mkv".into()).unwrap()).as_deref(), Some("-1"));
+        // Izvor bez poglavlja, bez pravljenja → nema ih; „Copy“ bez izvora = Drop.
+        i.chapters = 0;
+        let s = JobSettings { chapters: Some(Chapters::Copy), ..Default::default() };
+        assert_eq!(map_chapters(&build(&i, &s, "/v/Film.mkv".into()).unwrap()).as_deref(), Some("-1"));
+        // Napravljena na 10 min (1 h): FFMETADATA ulaz PRE izlaznih opcija, -map_chapters 1.
+        i.duration = Some(3600.0);
+        let s = JobSettings { chapters: Some(Chapters::Every(10)), ..Default::default() };
+        let p = build(&i, &s, "/v/Film.mkv".into()).unwrap();
+        assert_eq!(map_chapters(&p).as_deref(), Some("1"));
+        let f = p.chapters_file.as_ref().unwrap();
+        let at = |x: &str| p.args.iter().position(|a| a == x).unwrap();
+        assert!(has(&p.args, &["-f", "ffmetadata", "-i", &f.path.to_string_lossy()]));
+        assert!(at("ffmetadata") < at("-map"));
+        assert_eq!(f.content.matches("[CHAPTER]").count(), 6);
+        assert!(f.content.starts_with(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=600000\ntitle=Chapter 01\n"));
+        assert!(f.content.ends_with("START=3000000\nEND=3600000\ntitle=Chapter 06\n"));
+        // Poslednje poglavlje kraće od minuta se ne pravi; prekratak video — nijedno.
+        assert_eq!(generated_chapters(62.8 * 60.0, 10).len(), 7);
+        assert_eq!(generated_chapters(661.0, 10), vec![0.0, 600.0]);
+        assert_eq!(generated_chapters(660.0, 10), Vec::<f64>::new());
+        assert_eq!(generated_chapters(300.0, 10), Vec::<f64>::new());
     }
 
     #[test]

@@ -24,6 +24,8 @@ pub struct MediaInfo {
     pub size: Option<u64>,
     pub bit_rate: Option<u64>,
     pub chapters: usize,
+    /// Poglavlja izvora (početak, naslov) — panel Chapters u kartici Tracks.
+    pub chapter_list: Vec<Chapter>,
     pub video: Vec<VideoStream>,
     pub audio: Vec<AudioStream>,
     pub subtitles: Vec<SubtitleStream>,
@@ -31,6 +33,13 @@ pub struct MediaInfo {
     pub other_streams: usize,
     /// Ceo ffprobe JSON (Info tab → „Copy ffprobe JSON“).
     pub raw_json: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Chapter {
+    /// Sekunde od početka.
+    pub start: f64,
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -128,6 +137,8 @@ pub struct SubtitleStream {
     pub title: Option<String>,
     pub default: bool,
     pub forced: bool,
+    /// b/s (MKV statistika `BPS`) — procena veličine izlaza.
+    pub bit_rate: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -302,6 +313,20 @@ impl MediaInfo {
         let mut info = MediaInfo {
             path: path.to_path_buf(),
             chapters: raw.chapters.len(),
+            chapter_list: raw
+                .chapters
+                .iter()
+                .map(|c| Chapter {
+                    start: c.get("start_time").and_then(|v| v.as_str()).and_then(|s| s.parse().ok()).unwrap_or(0.0),
+                    title: c
+                        .get("tags")
+                        .and_then(|t| t.get("title"))
+                        .and_then(|t| t.as_str())
+                        .map(str::trim)
+                        .filter(|t| !t.is_empty())
+                        .map(String::from),
+                })
+                .collect(),
             ..Default::default()
         };
         if let Some(f) = raw.format {
@@ -599,6 +624,7 @@ impl SubtitleStream {
             title: tag(&s.tags, "title"),
             default: s.disposition.get("default").copied() == Some(1),
             forced: s.disposition.get("forced").copied() == Some(1),
+            bit_rate: stream_bitrate(&s),
         }
     }
 }
@@ -723,7 +749,7 @@ mod tests {
         {"index":2,"codec_name":"hdmv_pgs_subtitle","codec_type":"subtitle","disposition":{"default":0,"forced":1},"tags":{"language":"srp"}},
         {"index":3,"codec_name":"mjpeg","codec_type":"video","width":600,"height":882,"disposition":{"attached_pic":1}}
       ],
-      "chapters": [{}, {}],
+      "chapters": [{"start_time":"0.000000","tags":{"title":"Prologue"}}, {"start_time":"612.345000"}],
       "format": {"format_name":"matroska,webm","duration":"3731.400000","size":"21400000000","bit_rate":"45879000"}
     }"#;
 
@@ -745,6 +771,8 @@ mod tests {
 
         assert_eq!(info.container, "Matroska (MKV)");
         assert_eq!(info.chapters, 2);
+        assert_eq!(info.chapter_list[0], Chapter { start: 0.0, title: Some("Prologue".into()) });
+        assert_eq!(info.chapter_list[1], Chapter { start: 612.345, title: None });
         let v = info.primary_video().unwrap();
         assert_eq!((v.width, v.height, v.bit_depth), (3840, 2160, Some(10)));
         assert_eq!(v.bit_rate, Some(58_123_456));

@@ -115,6 +115,24 @@ fn copy_codec_words(s: &AudioStream) -> Vec<String> {
     w.into_iter().map(String::from).collect()
 }
 
+/// Predlog naslova u kontejneru (korisnik 2026-11-28: bez „stvari iz source-a“ —
+/// naziv izdanja): „The Rings Of Power - S01E01“, „Dune Part Two (2024)“. `None` kad se
+/// iz imena ne vidi naslov (tada ostaje naslov izvora).
+pub fn container_title(input: &std::path::Path) -> Option<String> {
+    let (title, year, episode) = parse_name(&plan::clean_stem(input));
+    if title.is_empty() {
+        return None;
+    }
+    let mut t = title.join(" ");
+    if let Some(y) = year {
+        t.push_str(&format!(" ({y})"));
+    }
+    if let Some(e) = episode {
+        t.push_str(&format!(" - {e}"));
+    }
+    Some(t)
+}
+
 // ---------------------------------------------------------------- ime izvora
 
 /// Ime izvora → (reči naslova, godina, „SxxEyy“). Serija: sve pre SxxEyy (godina na kraju
@@ -362,6 +380,18 @@ mod tests {
         // Stari šablon i nepoznato polje.
         assert_eq!(render("{name}_({n})", &rop(), 3), "The.Rings.Of.Power.S01E01.2160p.UHD.BluRay_(3)");
         assert_eq!(render("{title}.{foo}", &movie, 1), "Antz.{foo}");
+    }
+
+    #[test]
+    fn container_titles() {
+        let t = |p: &str| container_title(std::path::Path::new(p));
+        assert_eq!(
+            t("/v/The.Rings.Of.Power.S01E01.2160p.UHD.BluRay.REMUX.DV.P7.HDR.[Group].mkv").as_deref(),
+            Some("The Rings Of Power - S01E01")
+        );
+        assert_eq!(t("/v/Dune.Part.Two.2024.2160p.UHD.BluRay.x265.mkv").as_deref(), Some("Dune Part Two (2024)"));
+        assert_eq!(t("/v/Doctor.Who.2005.S02E03.1080p.mkv").as_deref(), Some("Doctor Who (2005) - S02E03"));
+        assert_eq!(t("/v/S01E01.mkv"), None);
     }
 
     #[test]

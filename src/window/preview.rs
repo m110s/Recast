@@ -89,20 +89,36 @@ fn set_header_button(b: &gtk::Button, label: &str, action: &str, tooltip: &str, 
     }
 }
 
-/// Procena bajtova (video iz probnog enkoda, audio po izboru) za ceo fajl.
+/// Procena bajtova za ceo fajl: video iz probnog enkoda, audio i titlovi iz izbora traka
+/// (`audio_bytes` / `subtitle_bytes`).
 pub(super) fn estimate_bytes(e: &Estimate, info: &MediaInfo, r: &plan::Resolved) -> Option<(f64, f64)> {
     let d = info.duration?;
     let video = e.bytes_per_sec * d;
-    let audio: f64 = r
-        .audio
-        .iter()
-        .filter(|a| a.keep)
-        .map(|a| match a.codec {
-            crate::queue::settings::AudioCodec::Opus => a.bitrate as f64 * 1000.0 / 8.0 * d,
-            _ => a.stream.bit_rate.unwrap_or(0) as f64 / 8.0 * d,
-        })
-        .sum();
-    Some((video, audio))
+    let other: f64 = r.audio.iter().filter(|a| a.keep).filter_map(|a| audio_bytes(a, d)).sum::<f64>()
+        + r.subtitles.iter().filter(|t| t.keep).filter_map(|t| subtitle_bytes(t, d)).sum::<f64>();
+    Some((video, other))
+}
+
+/// Veličina audio trake u izlazu: Opus po bitrate-u, kopija / FLAC po izvoru (FLAC je
+/// procena — bez gubitka je obično ~ kao TrueHD / DTS-HD MA izvor).
+pub(super) fn audio_bytes(a: &plan::ResolvedAudio, duration: f64) -> Option<f64> {
+    match a.codec {
+        crate::queue::settings::AudioCodec::Opus => Some(a.bitrate as f64 * 1000.0 / 8.0 * duration),
+        _ => a.stream.bit_rate.map(|b| b as f64 / 8.0 * duration),
+    }
+}
+
+/// Veličina titla (kopija) iz statistike izvora.
+pub(super) fn subtitle_bytes(t: &plan::ResolvedSubtitle, duration: f64) -> Option<f64> {
+    t.stream.bit_rate.map(|b| b as f64 / 8.0 * duration)
+}
+
+/// Brzina pravog enkoda: probni enkod × naučeni odnos (`speed`); `true` = kalibrisano.
+pub(super) fn estimate_fps(e: &Estimate, r: &plan::Resolved) -> Option<(f64, bool)> {
+    (e.fps > 0.0).then(|| match crate::speed::factor(&estimate_bucket(e, r)) {
+        Some(f) => (e.fps * f.ratio, true),
+        None => (e.fps, false),
+    })
 }
 
 /// „≈ 2.1 GB (video 1.6 GB + audio 0.5 GB) · −68% · encode ≈ 25 min (14 fps)“.
@@ -111,7 +127,7 @@ fn estimate_text(e: &Estimate, info: &MediaInfo, r: &plan::Resolved) -> String {
     let Some((video, audio)) = estimate_bytes(e, info, r) else { return "unknown duration".into() };
     let total = video + audio;
     let mut parts = vec![if audio > 0.0 {
-        format!("≈ {} (video {} + audio {})", format_size(total as u64), format_size(video as u64), format_size(audio as u64))
+        format!("≈ {} (video {} + audio / subtitles {})", format_size(total as u64), format_size(video as u64), format_size(audio as u64))
     } else {
         format!("≈ {} (video)", format_size(total as u64))
     }];
@@ -120,13 +136,9 @@ fn estimate_text(e: &Estimate, info: &MediaInfo, r: &plan::Resolved) -> String {
         parts.push(format!("{}{:.0}% vs. source", if pct < 0.0 { "−" } else { "+" }, pct.abs()));
     }
     let fps = r.video.stream.fps.unwrap_or(24.0);
-    if e.fps > 0.0 {
-        // Brzina probnog enkoda × odnos naučen iz pravih enkoda iste grupe (`speed`).
-        let bucket = estimate_bucket(e, r);
-        let (real, how) = match crate::speed::factor(&bucket) {
-            Some(f) => (e.fps * f.ratio, "calibrated"),
-            None => (e.fps, "uncalibrated"),
-        };
+    // Brzina probnog enkoda × odnos naučen iz pravih enkoda iste grupe (`speed`).
+    if let Some((real, calibrated)) = estimate_fps(e, r) {
+        let how = if calibrated { "calibrated" } else { "uncalibrated" };
         parts.push(format!("encode ≈ {} ({real:.1} fps, {how})", format_duration(d * fps / real)));
     }
     parts.join(" · ")
@@ -135,7 +147,7 @@ fn estimate_text(e: &Estimate, info: &MediaInfo, r: &plan::Resolved) -> String {
 /// Grupa kalibracije za brzinu probnog enkoda: ona sa kojom je probni enkod rađen (posle
 /// promene enkodera stara procena ne sme da dobije faktor novog — SVT 5.8 fps × faktor
 /// GPU-a), a za stari keš bez nje — trenutna.
-fn estimate_bucket(e: &Estimate, r: &plan::Resolved) -> String {
+pub(super) fn estimate_bucket(e: &Estimate, r: &plan::Resolved) -> String {
     if e.speed_bucket.is_empty() {
         crate::speed::bucket(r.video.encoder, r.video.preset, r.video.tier_height())
     } else {

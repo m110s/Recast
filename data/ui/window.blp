@@ -523,10 +523,11 @@ template $RecastWindow: Adw.ApplicationWindow {
                     ]
                   }
 
+                  // Red stanja je uvek vidljiv, a traka napretka uvek zauzima mesto
+                  // (providna dok nema enkoda) — traka posla bez promene visine.
                   Box job_state {
                     halign: center;
                     spacing: 8;
-                    visible: false;
 
                     Adw.Spinner job_spinner {}
 
@@ -540,7 +541,7 @@ template $RecastWindow: Adw.ApplicationWindow {
                   }
 
                   ProgressBar job_progress {
-                    visible: false;
+                    opacity: 0;
                     hexpand: true;
                     margin-start: 48;
                     margin-end: 48;

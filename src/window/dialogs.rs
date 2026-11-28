@@ -752,7 +752,7 @@ fn fill_streams_page(page: &adw::PreferencesPage, dialog: &adw::PreferencesDialo
         "Automatic Selection",
         Some(
             "Applied when a video is added; every choice can still be changed in the Tracks tab. \
-             Video, fonts and chapters are always kept. If no audio track matches, the default \
+             Video and fonts are always kept (chapters: see below). If no audio track matches, the default \
              (or first) one is kept.",
         ),
     );
@@ -844,12 +844,48 @@ fn fill_streams_page(page: &adw::PreferencesPage, dialog: &adw::PreferencesDialo
         &["Copy Original", "Convert to Opus"],
         u32::from(cfg.atmos_to_opus),
     );
-    atmos.connect_selected_notify(move |r| {
-        settings::update(|s| s.atmos_to_opus = r.selected() == 1);
-        mark();
-    });
+    {
+        let mark = mark.clone();
+        atmos.connect_selected_notify(move |r| {
+            settings::update(|s| s.atmos_to_opus = r.selected() == 1);
+            mark();
+        });
+    }
     tracks.add(&atmos);
     page.add(&tracks);
+
+    // Poglavlja (korisnik 2026-11-28: „gde je opcija da biramo da li ih prenosimo?“) —
+    // predlog za red Chapters u kartici Tracks.
+    let chapters = group("Chapters", Some("Suggestion for the Chapters row in the Tracks tab."));
+    {
+        let mark = mark.clone();
+        chapters.add(&switch_row(
+            "Keep Chapters",
+            "Copy the chapters of the source to the output",
+            cfg.keep_chapters,
+            move |v| {
+                settings::update(|s| s.keep_chapters = v);
+                mark();
+            },
+        ));
+    }
+    let intervals = settings::CHAPTER_INTERVALS;
+    let names: Vec<String> =
+        intervals.iter().map(|&n| if n == 0 { "Off".to_string() } else { format!("Every {n} minutes") }).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let create = combo_row(
+        "Create Chapters When Missing",
+        "Sources without chapters get evenly spaced ones (Chapter 01, 02…) for skipping in players",
+        &refs,
+        intervals.iter().position(|&n| n == cfg.create_chapters_minutes).unwrap_or(0) as u32,
+    );
+    create.connect_selected_notify(move |r| {
+        let n = intervals.get(r.selected() as usize).copied().unwrap_or(0);
+        settings::update(|s| s.create_chapters_minutes = n);
+        mark();
+    });
+    chapters.add(&create);
+    page.add(&chapters);
 }
 
 // ---------------------------------------------------------------- Languages

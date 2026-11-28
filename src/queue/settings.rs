@@ -68,6 +68,17 @@ pub enum AudioCodec {
     Flac,
 }
 
+/// Poglavlja izlaza (red Chapters u kartici Tracks).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Chapters {
+    /// Kao u izvoru.
+    Copy,
+    /// Napravljena na svakih N minuta (izvor bez poglavlja, ili umesto njih).
+    Every(u32),
+    /// Bez poglavlja.
+    Drop,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Downmix {
     Keep,
@@ -141,6 +152,8 @@ pub struct JobSettings {
     /// Razmak ključnih kadrova u sekundama.
     pub keyint_secs: Option<u32>,
     pub tracks: BTreeMap<u32, TrackEdit>,
+    /// Poglavlja; `None` = Auto (Preferences › Streams › Chapters).
+    pub chapters: Option<Chapters>,
     /// `None` = `AV1/` pored izvora.
     pub output_dir: Option<PathBuf>,
     /// Ime izlaza bez `.mkv`; `None` = kao izvor.

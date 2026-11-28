@@ -130,7 +130,7 @@ pub struct Window {
     pub tracks: super::tracks_page::TracksState,
     /// Output: red sa punom putanjom izlaza (osvežava se pri izmeni).
     pub output_preview: RefCell<Option<adw::ActionRow>>,
-    /// Output: predlog imena sa kojim je kartica izgrađena (`update_output_preview`).
+    /// Output: predlog imena + poglavlja sa kojima je kartica izgrađena (`output_page_key`).
     pub output_auto_name: RefCell<String>,
     /// Zatvaranje posle potvrde „Stop and Quit“.
     pub force_close: Cell<bool>,

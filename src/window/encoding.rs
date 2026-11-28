@@ -246,8 +246,11 @@ impl Window {
         let busy = self.encoder_busy();
         let changed = imp.preview.set_encoder_busy(busy);
         self.update_analysis_actions();
-        if changed && !busy {
-            self.run_deferred_estimate();
+        if changed {
+            self.update_output_preview();
+            if !busy {
+                self.run_deferred_estimate();
+            }
         }
     }
 
@@ -333,6 +336,13 @@ impl Window {
         item.set_progress(0.0);
         item.set_encode_text(format!("Starting · {} · {}", p.video, p.audio));
 
+        // Napravljena poglavlja: FFMETADATA fajl (ulaz komande) u kešu izvora.
+        if let Some(f) = &p.chapters_file {
+            let written = f.path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&f.path, &f.content));
+            if let Err(e) = written {
+                return self.fail(item, &format!("Could not write the chapters: {e}"));
+            }
+        }
         let (running, rx) = run::start(p.args.clone(), p.duration, p.dovi.clone());
         // Za kalibraciju procene: vreme samog enkoda (bez ffprobe-a / analize pre njega).
         let encode_started = Instant::now();

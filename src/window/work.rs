@@ -437,6 +437,8 @@ impl Window {
             if self.work().as_ref() == Some(&group) {
                 self.update_job_bar();
                 self.refresh_job_pages(false);
+                // Kartica Output prikazuje procenu (stiže sa probnim enkodom).
+                self.update_output_preview();
                 self.ensure_checks();
             } else {
                 self.update_queue_header();
@@ -529,12 +531,15 @@ impl Window {
         // „Analyzing…“ je izbačeno (korisnik 2026-11-28): red se pojavljivao i nestajao
         // dok analiza radi i pomerao ceo sadržaj iznad. Stanje analize je spinner u
         // zaglavlju kartice Analysis.
-        imp.job_state.set_visible(state.is_some());
-        if let Some((spin, text)) = &state {
-            imp.job_spinner.set_visible(*spin);
-            imp.job_state_label.set_text(text);
-        }
-        imp.job_progress.set_visible(progress.is_some());
+        // Red stanja je UVEK tu, a traka napretka uvek zauzima svoje mesto (providna dok
+        // se ne enkodira) — traka posla je iste visine u svakom stanju, bez „disanja“
+        // (korisnik 2026-11-28).
+        let (spin, text) = state.unwrap_or((false, "Not in the queue yet · Add to Queue when the settings are ready".into()));
+        imp.job_state.set_visible(true);
+        imp.job_spinner.set_visible(spin);
+        imp.job_state_label.set_text(&text);
+        imp.job_progress.set_visible(true);
+        imp.job_progress.set_opacity(if progress.is_some() { 1.0 } else { 0.0 });
         imp.job_progress.set_fraction(progress.unwrap_or(0.0));
         self.set_job_pages_locked(locked);
         self.update_analysis_actions();
