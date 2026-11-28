@@ -30,6 +30,11 @@ mod imp {
         /// Zamrznuta podešavanja („AV1 · Auto · crop …“) — red u Queue tabu.
         #[property(get, set)]
         pub settings_summary: RefCell<String>,
+        /// Ime izlaza („The.Rings.Of.Power.S01E01.2160p.HDR.AV1.Opus.7.1.m110s.mkv“) —
+        /// naslov reda u Queue tabu (korisnik 2026-11-29: ne ime izvora). Od početka
+        /// enkoda pravi fajl; sezona i nepročitan fajl: `title`.
+        #[property(get, set)]
+        pub output_name: RefCell<String>,
         /// Spisak epizoda u Queue tabu je raširen.
         #[property(get, set)]
         pub expanded: Cell<bool>,
@@ -260,11 +265,22 @@ impl JobGroup {
         };
         self.set_summary(summary);
         // Zamrznuta podešavanja, razrešena za izvor (CRF po rezoluciji, audio po pravilima).
-        let settings = match self.template().and_then(|t| t.info()) {
-            Some(info) => crate::encode::plan::describe(&info, &self.settings()),
+        let info = self.template().and_then(|t| t.info());
+        let settings = match &info {
+            Some(info) => crate::encode::plan::describe(info, &self.settings()),
             None => format!("{} · Auto", crate::encode::rules::default_encoder().codec()),
         };
         self.set_settings_summary(settings);
+        // Ime izlaza: posle starta enkoda pravi fajl (posle uspeha postoji na disku, pa bi
+        // šablon dao sledeći slobodan broj), inače isto što i File Name u kartici Output.
+        let output = match (self.season(), items.first()) {
+            (None, Some(item)) => item
+                .output()
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .or_else(|| info.as_ref().map(|info| format!("{}.mkv", crate::encode::plan::output_name(info, &self.settings())))),
+            _ => None,
+        };
+        self.set_output_name(output.unwrap_or_else(|| self.title()));
     }
 }
 

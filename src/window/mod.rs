@@ -580,6 +580,11 @@ fn set_name_path_tooltip(widget: &gtk::Widget, name: &str, path: &str) {
 }
 
 fn name_path_tooltip(tooltip: &gtk::Tooltip, name: &str, path: &str) {
+    name_path_note_tooltip(tooltip, name, path, None);
+}
+
+/// Kao `name_path_tooltip`, sa prigušenom napomenom na dnu (npr. „From: <izvor>“).
+fn name_path_note_tooltip(tooltip: &gtk::Tooltip, name: &str, path: &str, note: Option<&str>) {
     let label = |text: &str| {
         gtk::Label::builder()
             .label(text)
@@ -597,5 +602,11 @@ fn name_path_tooltip(tooltip: &gtk::Tooltip, name: &str, path: &str) {
     let location = label(path);
     location.add_css_class("dim-label");
     body.append(&location);
+    if let Some(note) = note {
+        let n = label(note);
+        n.add_css_class("dim-label");
+        n.add_css_class("caption");
+        body.append(&n);
+    }
     tooltip.set_custom(Some(&body));
 }

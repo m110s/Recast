@@ -376,6 +376,8 @@ impl Window {
             Err(e) => return self.fail(item, &e),
         };
         item.set_output(Some(p.output.clone()));
+        // Red u Queue tabu prikazuje pravo ime izlaza.
+        group.refresh_summary();
         item.set_encode_state(EncodeState::Encoding);
         item.set_progress(0.0);
         item.set_encode_text(format!("Starting · {} · {}", p.video, p.audio));

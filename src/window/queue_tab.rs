@@ -101,7 +101,8 @@ impl Window {
             .ellipsize(pango::EllipsizeMode::Middle)
             .css_classes(["heading"])
             .build();
-        group.bind_property("title", &title, "label").sync_create().build();
+        // Ime izlaza (kao File Name u kartici Output); izvor je u tooltip-u reda.
+        group.bind_property("output-name", &title, "label").sync_create().build();
 
         let header = gtk::Box::builder().spacing(6).build();
         header.append(&title);
@@ -169,8 +170,20 @@ impl Window {
         }
 
         let row = gtk::ListBoxRow::builder().child(&body).build();
-        let folder = group.folder().to_string_lossy().into_owned();
-        super::set_name_path_tooltip(row.upcast_ref(), &group.title(), &folder);
+        // Tooltip kao red: ime izlaza, folder izlaza, a izvor prigušeno na dnu (računa se
+        // pri prikazu — prati izmene podešavanja).
+        row.set_has_tooltip(true);
+        row.connect_query_tooltip(clone!(
+            #[weak]
+            group,
+            #[upgrade_or]
+            false,
+            move |_, _, _, _, tooltip| {
+                let (name, folder, source) = queue_row_tooltip(&group);
+                super::name_path_note_tooltip(tooltip, &name, &folder, Some(&source));
+                true
+            }
+        ));
 
         let target = pos.to_variant();
         let item = |label: &str, action: &str| {
@@ -404,6 +417,22 @@ pub(super) fn drop_row_menus(list: &impl IsA<gtk::Widget>) {
 
 /// Napredak enkoda ispod reda: traka (dok se analizira / enkodira) i tekst
 /// („42% · 23 fps · 1.8× · 12:30 left“ / „Done · 1.2 GB (−62%)“ / greška).
+/// Tooltip reda u Queue tabu (korisnik 2026-11-29): (ime izlaza, folder izlaza,
+/// „From: <izvor>“). Folder: pravi izlaz od starta enkoda, inače kao u kartici Output.
+pub(super) fn queue_row_tooltip(group: &JobGroup) -> (String, String, String) {
+    let item = group.items().into_iter().next();
+    let folder = match item.as_ref().and_then(|i| i.output()) {
+        Some(out) => out.parent().map(|p| p.to_path_buf()).unwrap_or_default(),
+        None if group.is_season() => group.folder(),
+        None => {
+            let input = item.map(|i| i.path_buf()).unwrap_or_else(|| group.folder());
+            crate::encode::plan::output_dir(&input, &group.settings())
+        }
+    };
+    let source = if group.is_season() { group.folder().display().to_string() } else { group.title() };
+    (group.output_name(), folder.to_string_lossy().into_owned(), format!("From: {source}"))
+}
+
 fn append_progress(container: &gtk::Box, item: &QueueItem) {
     let bar = gtk::ProgressBar::builder().margin_top(4).build();
     item.bind_property("progress", &bar, "fraction").sync_create().build();
