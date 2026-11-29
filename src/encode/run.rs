@@ -102,7 +102,9 @@ impl Running {
     pub fn apply_priority(&self, p: crate::settings::EncodePriority) -> bool {
         let mut pids: Vec<u32> = self.child.lock().unwrap().as_ref().map(|c| c.id()).into_iter().collect();
         pids.extend(self.pre.lock().unwrap().iter().map(|c| c.id()));
-        pids.into_iter().fold(true, |ok, pid| crate::util::renice_process(pid, p.nice(), p.io()) && ok)
+        // Svi procesi lanca, i kad jednom ne prođe (bez prekida na prvom neuspehu).
+        let results: Vec<bool> = pids.into_iter().map(|pid| crate::util::renice_process(pid, p.nice(), p.io())).collect();
+        results.into_iter().all(|ok| ok)
     }
 
     pub fn is_cancelled(&self) -> bool {
