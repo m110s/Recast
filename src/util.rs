@@ -2,6 +2,33 @@
 
 use std::cmp::Ordering;
 
+/// ffmpeg za analizu (kadrovi, interlace, šum, probni enkod) radi sa nižim prioritetom
+/// (`nice` 10): 4 procesa koji dekoduju 4K zauzmu sva jezgra, pa su UI nit i compositor
+/// čekali CPU (animacija je seckala pri otvaranju novog videa). Kad je CPU inače slobodan,
+/// analiza ne gubi ništa.
+pub fn background(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: setpriority je async-signal-safe; poziva se u detetu posle fork-a.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+            Ok(())
+        })
+    }
+}
+
+/// Dug blokirajući posao (ffmpeg: kadrovi, interlace, šum, probni enkod) u SOPSTVENOJ niti,
+/// ne u deljenom GIO pool-u (`gio::spawn_blocking`): pool se puni sporo kad je zauzet, pa je
+/// ffprobe sledećeg videa čekao ~300 ms dok se vade kadrovi prethodnog (2026-11-29).
+/// Nit kreće odmah (ne tek kad se future čeka); `Err` = posao je pukao (panic).
+pub fn on_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> impl Future<Output = Result<T, ()>> {
+    let (tx, rx) = async_channel::bounded(1);
+    std::thread::spawn(move || {
+        let _ = tx.send_blocking(f());
+    });
+    async move { rx.recv().await.map_err(|_| ()) }
+}
+
 pub fn format_duration(secs: f64) -> String {
     let total = secs.round() as u64;
     let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60);

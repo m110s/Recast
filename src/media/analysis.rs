@@ -244,7 +244,7 @@ const CANCELLED: &str = "Cancelled";
 
 /// ffmpeg do kraja; vraća stderr. Proces se ubija čim se zatraži prekid.
 fn ffmpeg(args: &[String], cancel: &Cancel) -> Result<String, String> {
-    let mut child = Command::new("ffmpeg")
+    let mut child = crate::util::background(&mut Command::new("ffmpeg"))
         .args(["-hide_banner", "-nostdin", "-y"])
         .args(args)
         .stdin(Stdio::null())
@@ -382,7 +382,7 @@ pub fn measure_noise(info: &MediaInfo) -> Result<Noise, String> {
             .map(|t| {
                 let spec = spec.clone();
                 s.spawn(move || {
-                    let out = Command::new("ffmpeg")
+                    let out = crate::util::background(&mut Command::new("ffmpeg"))
                         .args(["-v", "error", "-nostdin", "-ss", &format!("{t:.3}"), "-i"])
                         .arg(&info.path)
                         .args(["-map", &spec, "-frames:v", &NOISE_FRAMES.to_string(), "-vf"])

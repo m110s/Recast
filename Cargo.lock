@@ -625,13 +625,14 @@ dependencies = [
 
 [[package]]
 name = "recast"
-version = "0.23.4"
+version = "0.23.5"
 dependencies = [
  "async-channel",
  "dirs",
  "glib-build-tools",
  "gtk4",
  "libadwaita",
+ "libc",
  "serde",
  "serde_json",
  "toml 0.9.12+spec-1.1.0",

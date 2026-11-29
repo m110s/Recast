@@ -179,11 +179,11 @@ impl FramePlan {
                     "zscale=tin={tin}:pin={pin}:min={min}:rin=tv:t=linear:npl=100,format=gbrpf32le,\
                      zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:r=pc,format=gbrp"
                 ));
-                Some("HDR → SDR (zscale + hable), preview only".to_string())
+                tonemap_note(true, true)
             }
             (Some(_), false) => {
                 chain.push("scale=out_range=pc,format=rgb24".into());
-                Some("HDR without tone mapping (ffmpeg lacks zscale) — colors look washed out".to_string())
+                tonemap_note(true, false)
             }
             (None, _) => {
                 chain.push("scale=in_color_matrix=auto:in_range=auto:out_range=pc,format=rgb24".into());
@@ -252,7 +252,7 @@ impl FramePlan {
             s = self.stream,
             disp = self.display_filter
         );
-        let out = Command::new("ffmpeg")
+        let out = crate::util::background(&mut Command::new("ffmpeg"))
             .args(["-hide_banner", "-nostdin", "-nostats", "-loglevel", "info"])
             .args(["-ss", &format!("{time:.3}"), "-i"])
             .arg(&self.path)
@@ -377,5 +377,15 @@ mod tests {
         let t = sample_times(1000.0, 12);
         assert_eq!(t.len(), 12);
         assert!((t[0] - 50.0).abs() < 1e-9 && (t[11] - 950.0).abs() < 1e-9);
+    }
+}
+
+/// Napomena o prikazu HDR kadrova (red „Preview“ u kartici Analysis). Poznata je već posle
+/// ffprobe-a, pa se red prikazuje od početka — da kartica ne naraste kad stignu kadrovi.
+pub fn tonemap_note(hdr: bool, zscale: bool) -> Option<String> {
+    match (hdr, zscale) {
+        (false, _) => None,
+        (true, true) => Some("HDR → SDR (zscale + hable), preview only".to_string()),
+        (true, false) => Some("HDR without tone mapping (ffmpeg lacks zscale) — colors look washed out".to_string()),
     }
 }

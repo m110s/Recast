@@ -19,6 +19,9 @@ use crate::{
     util::{format_bitrate, format_duration, format_fps, format_size},
 };
 
+/// Kartice posla koje se grade u kodu (imena strana u `view_stack`).
+const JOB_PAGES: [&str; 3] = ["video", "tracks", "output"];
+
 impl Window {
     /// Izmena podešavanja posla u radu (iz kartica). Posao postaje „promenjen“ — zamena
     /// posla pita šta s tim (Add to Queue / Discard).
@@ -51,6 +54,7 @@ impl Window {
             imp.tracks.store.replace(None);
             imp.tracks.panel.replace(None);
             imp.output_preview.replace(None);
+            imp.pages_stale.borrow_mut().clear();
             return;
         };
         let template = group.template();
@@ -60,7 +64,7 @@ impl Window {
         }
         imp.pages_key.replace(key);
 
-        let Some(info) = template.as_ref().and_then(|t| t.info()) else {
+        if template.as_ref().and_then(|t| t.info()).is_none() {
             let error = template.as_ref().is_some_and(|t| t.state() == ItemState::Error);
             for bin in [&imp.video_bin, &imp.tracks_bin, &imp.output_bin] {
                 let page = adw::StatusPage::builder()
@@ -70,8 +74,9 @@ impl Window {
                 page.add_css_class("compact");
                 bin.set_child(Some(&page));
             }
+            imp.pages_stale.borrow_mut().clear();
             return;
-        };
+        }
         // Crop iz analize (kadrovi) ulazi u podešavanja čim stigne.
         let settings = group.current_settings();
         group.update_settings(|s| {
@@ -79,9 +84,29 @@ impl Window {
             s.detected = settings.detected.clone();
         });
 
-        imp.video_bin.set_child(Some(&self.video_page(&group, &info)));
-        imp.tracks_bin.set_child(Some(&self.tracks_page(&group, &info)));
-        imp.output_bin.set_child(Some(&self.output_page(&group, &info)));
+        // Gradi se samo kartica koja se vidi; ostale kad se prikažu (`build_stale_page`).
+        imp.pages_stale.replace(JOB_PAGES.to_vec());
+        imp.output_preview.replace(None);
+        if let Some(name) = imp.view_stack.visible_child_name() {
+            self.build_stale_page(&name);
+        }
+    }
+
+    /// Gradi karticu posla ako nije izgrađena za trenutno stanje (pri prikazu kartice).
+    pub(super) fn build_stale_page(&self, name: &str) {
+        let imp = self.imp();
+        let Some(page) = JOB_PAGES.iter().copied().find(|p| *p == name) else { return };
+        if !imp.pages_stale.borrow().contains(&page) {
+            return;
+        }
+        let Some(group) = self.work() else { return };
+        let Some(info) = group.template().and_then(|t| t.info()) else { return };
+        imp.pages_stale.borrow_mut().retain(|p| *p != page);
+        match page {
+            "video" => imp.video_bin.set_child(Some(&self.video_page(&group, &info))),
+            "tracks" => imp.tracks_bin.set_child(Some(&self.tracks_page(&group, &info))),
+            _ => imp.output_bin.set_child(Some(&self.output_page(&group, &info))),
+        }
     }
 
     /// Stanje posla za koje su kartice izgrađene (vidi `refresh_job_pages`).
@@ -678,7 +703,11 @@ impl Window {
         // drugoj kartici), kartica Output se gradi iznova da red File Name pokaže novi.
         // Isto za poglavlja (red Chapters u kartici Tracks).
         if *self.imp().output_auto_name.borrow() != self.output_key(&group, &info, &s) {
-            self.imp().output_bin.set_child(Some(&self.output_page(&group, &info)));
+            self.imp().pages_stale.borrow_mut().push("output");
+            self.imp().output_preview.replace(None);
+            if self.imp().view_stack.visible_child_name().as_deref() == Some("output") {
+                self.build_stale_page("output");
+            }
             return;
         }
         let path: PathBuf = plan::output_path(&info, &s);

@@ -58,17 +58,19 @@ impl Window {
         let item = imp.shown.borrow().clone();
         self.sync_episode_selection(item.as_ref());
         let Some(item) = item else { return };
-        let key = format!(
-            "{}|{:?}|{}|{}|{}",
-            item.path_buf().display(),
-            item.state(),
-            item.crop(),
-            item.frames_busy(),
-            item.info().is_some()
-        );
+        // Crop se menja dok se kadrovi vade — samo tekst reda, bez ponovne gradnje taba
+        // (gradnja + merenje novih widgeta je seckalo animaciju pri otvaranju videa).
+        let key = format!("{}|{:?}|{}", item.path_buf().display(), item.state(), item.info().is_some());
         if *imp.info_key.borrow() == key {
+            if let Some(label) = imp.info_crop_label.borrow().as_ref() {
+                let text = crop_text(&item);
+                if label.label() != text {
+                    label.set_label(&text);
+                }
+            }
             return;
         }
+        imp.info_crop_label.replace(None);
         imp.info_key.replace(key);
         let Some(content) = imp.info_episode_box.borrow().clone() else { return };
         while let Some(child) = content.first_child() {
@@ -79,7 +81,9 @@ impl Window {
         match (item.state(), item.info()) {
             (_, Some(info)) => {
                 content.append(&counts_row(&info));
-                content.append(&source_card(&item, &info, episode.as_deref()));
+                let (source, crop) = source_card(&item, &info, episode.as_deref());
+                content.append(&source);
+                imp.info_crop_label.replace(Some(crop));
                 if !info.audio.is_empty() {
                     content.append(&tracks_card(
                         "audio-x-generic-symbolic",
@@ -180,6 +184,50 @@ impl Window {
             .css_classes(["flat", "card-header-button"])
             .build();
 
+
+        // Sadržaj (stotine labela) se gradi tek pri prvom otvaranju — Info tab se gradi
+        // iznova pri svakom otvaranju videa i kad stigne crop.
+        let revealer = gtk::Revealer::builder()
+            .transition_type(gtk::RevealerTransitionType::SlideDown)
+            .reveal_child(toggle.is_active())
+            .build();
+        if toggle.is_active() {
+            revealer.set_child(Some(&self.details_body(info)));
+        }
+        let info = info.clone();
+        let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
+        separator.set_visible(toggle.is_active());
+        arrow.set_icon_name(Some(if toggle.is_active() { "pan-down-symbolic" } else { "pan-end-symbolic" }));
+        toggle.connect_toggled(clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[weak]
+            revealer,
+            #[weak]
+            separator,
+            #[weak]
+            arrow,
+            move |t| {
+                let open = t.is_active();
+                win.imp().info_details_open.set(open);
+                if open && revealer.child().is_none() {
+                    revealer.set_child(Some(&win.details_body(&info)));
+                }
+                revealer.set_reveal_child(open);
+                separator.set_visible(open);
+                arrow.set_icon_name(Some(if open { "pan-down-symbolic" } else { "pan-end-symbolic" }));
+            }
+        ));
+
+        outer.append(&toggle);
+        outer.append(&separator);
+        outer.append(&revealer);
+        frame.set_child(Some(&outer));
+        frame
+    }
+
+    /// Sadržaj „ffprobe Details“: sekcije po trakama + Copy ffprobe JSON.
+    fn details_body(&self, info: &MediaInfo) -> gtk::Box {
         let body = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(4)
@@ -220,38 +268,7 @@ impl Window {
             }
         ));
         body.append(&copy);
-
-        let revealer = gtk::Revealer::builder()
-            .transition_type(gtk::RevealerTransitionType::SlideDown)
-            .reveal_child(toggle.is_active())
-            .child(&body)
-            .build();
-        let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
-        separator.set_visible(toggle.is_active());
-        arrow.set_icon_name(Some(if toggle.is_active() { "pan-down-symbolic" } else { "pan-end-symbolic" }));
-        toggle.connect_toggled(clone!(
-            #[weak(rename_to = win)]
-            self,
-            #[weak]
-            revealer,
-            #[weak]
-            separator,
-            #[weak]
-            arrow,
-            move |t| {
-                let open = t.is_active();
-                win.imp().info_details_open.set(open);
-                revealer.set_reveal_child(open);
-                separator.set_visible(open);
-                arrow.set_icon_name(Some(if open { "pan-down-symbolic" } else { "pan-end-symbolic" }));
-            }
-        ));
-
-        outer.append(&toggle);
-        outer.append(&separator);
-        outer.append(&revealer);
-        frame.set_child(Some(&outer));
-        frame
+        body
     }
 }
 
@@ -392,7 +409,7 @@ fn counts_row(info: &MediaInfo) -> gtk::Box {
 }
 
 /// Ključne činjenice o izvoru (ključ prigušen levo, vrednost desno).
-fn source_card(item: &QueueItem, info: &MediaInfo, episode: Option<&str>) -> gtk::Frame {
+fn source_card(item: &QueueItem, info: &MediaInfo, episode: Option<&str>) -> (gtk::Frame, gtk::Label) {
     let mut rows: Vec<(&str, String)> = vec![("Container", info.container.clone())];
     if let Some(d) = info.duration {
         rows.push(("Duration", format_duration(d)));
@@ -421,32 +438,38 @@ fn source_card(item: &QueueItem, info: &MediaInfo, episode: Option<&str>) -> gtk
             rows.push(("Video bitrate", format_bitrate(b)));
         }
     }
-    let crop = item.crop();
-    rows.push((
-        "Crop",
-        if !crop.is_empty() {
-            crop
-        } else if item.frames_busy() {
-            "analyzing frames…".into()
-        } else {
-            "not analyzed yet".into()
-        },
-    ));
+    rows.push(("Crop", crop_text(item)));
     if info.chapters > 0 {
         rows.push(("Chapters", info.chapters.to_string()));
     }
 
     let (frame, body) = card("document-properties-symbolic", "Source", episode);
     let grid = gtk::Grid::builder().column_spacing(12).row_spacing(4).build();
+    let mut crop_label = None;
     for (i, (key, value)) in rows.into_iter().enumerate() {
         let k = gtk::Label::builder().label(key).xalign(0.0).valign(gtk::Align::Start).css_classes(["dim-label"]).build();
         let v = wrap_label(&value);
         v.set_hexpand(true);
         grid.attach(&k, 0, i as i32, 1, 1);
         grid.attach(&v, 1, i as i32, 1, 1);
+        if key == "Crop" {
+            crop_label = Some(v);
+        }
     }
     body.append(&grid);
-    frame
+    (frame, crop_label.expect("red Crop postoji uvek"))
+}
+
+/// Vrednost reda Crop u kartici Source (menja se dok se kadrovi vade).
+fn crop_text(item: &QueueItem) -> String {
+    let crop = item.crop();
+    if !crop.is_empty() {
+        crop
+    } else if item.frames_busy() {
+        "analyzing frames…".into()
+    } else {
+        "not analyzed yet".into()
+    }
 }
 
 /// Audio / titlovi: lista traka u kartici (broj traka desno u zaglavlju).

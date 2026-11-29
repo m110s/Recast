@@ -182,7 +182,7 @@ impl Window {
         if let Some(info) = self.imp().system.get() {
             return info.clone();
         }
-        let info = gio::spawn_blocking(SystemInfo::detect).await.unwrap_or_default();
+        let info = crate::util::on_thread(SystemInfo::detect).await.unwrap_or_default();
         crate::system::remember(&info);
         let _ = self.imp().system.set(info.clone());
         self.imp().system.get().cloned().unwrap_or(info)
@@ -397,35 +397,39 @@ impl Window {
                 loop {
                     let next = win.all_items().into_iter().find(|i| i.state() == ItemState::Pending);
                     let Some(item) = next else { break };
-
-                    item.set_state(ItemState::Probing);
-                    win.refresh_if_selected(&item);
-
-                    let path = item.path_buf();
-                    match gio::spawn_blocking(move || media::probe(&path)).await {
-                        Ok(Ok(info)) => {
-                            item.set_summary(info.summary());
-                            item.set_info(Some(info));
-                            item.set_state(ItemState::Ready);
-                            if win.is_shown(&item) {
-                                win.ensure_frames(&item);
-                            }
-                        }
-                        Ok(Err(e)) => {
-                            item.set_error(e.to_string());
-                            item.set_summary(e.to_string());
-                            item.set_state(ItemState::Error);
-                        }
-                        Err(_) => {
-                            item.set_error("ffprobe thread was interrupted".to_string());
-                            item.set_state(ItemState::Error);
-                        }
-                    }
-                    win.item_updated(&item);
+                    win.probe_item(&item).await;
                 }
                 win.imp().probing.set(false);
             }
         ));
+    }
+
+    /// ffprobe jednog fajla (van UI niti); posle toga kadrovi ako je prikazan.
+    pub(super) async fn probe_item(&self, item: &QueueItem) {
+        item.set_state(ItemState::Probing);
+        self.refresh_if_selected(item);
+
+        let path = item.path_buf();
+        match gio::spawn_blocking(move || media::probe(&path)).await {
+            Ok(Ok(info)) => {
+                item.set_summary(info.summary());
+                item.set_info(Some(info));
+                item.set_state(ItemState::Ready);
+                if self.is_shown(item) {
+                    self.ensure_frames(item);
+                }
+            }
+            Ok(Err(e)) => {
+                item.set_error(e.to_string());
+                item.set_summary(e.to_string());
+                item.set_state(ItemState::Error);
+            }
+            Err(_) => {
+                item.set_error("ffprobe thread was interrupted".to_string());
+                item.set_state(ItemState::Error);
+            }
+        }
+        self.item_updated(item);
     }
 
     // ------------------------------------------------------------ prikaz detalja
@@ -491,7 +495,7 @@ impl Window {
                 .iter()
                 .map(|&i| {
                     let p = plan.clone();
-                    gio::spawn_blocking(move || p.extract(i))
+                    crate::util::on_thread(move || p.extract(i))
                 })
                 .collect();
             for h in handles {

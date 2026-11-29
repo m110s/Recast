@@ -109,7 +109,22 @@ impl Window {
             });
         }
         if let Some(group) = to_work {
-            self.replace_work(move |win| win.set_work(group, None, None));
+            // Prvo ffprobe (~0.1–0.3 s), pa prikaz: kadar se odmah pojavi u pravoj razmeri.
+            // Ranije se prikazivao kao 16:9 dok ffprobe ne stigne, pa se skupljao (2.39:1)
+            // i sve ispod je skakalo.
+            match group.template().filter(|i| i.state() == ItemState::Pending) {
+                Some(item) => {
+                    glib::spawn_future_local(clone!(
+                        #[weak(rename_to = win)]
+                        self,
+                        async move {
+                            win.probe_item(&item).await;
+                            win.replace_work(move |win| win.set_work(group, None, None));
+                        }
+                    ));
+                }
+                None => self.replace_work(move |win| win.set_work(group, None, None)),
+            }
         }
     }
 
@@ -546,6 +561,17 @@ impl Window {
             Some(gtk::NamedAction::new("win.job-add-to-queue")),
         ));
         self.add_controller(keys);
+        // Kartica posla se gradi tek kad se prikaže (vidi `refresh_job_pages`). Signal stiže
+        // pre iscrtavanja, pa se stara (zastarela) kartica ne vidi.
+        self.imp().view_stack.connect_visible_child_name_notify(clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |stack| {
+                if let Some(name) = stack.visible_child_name() {
+                    win.build_stale_page(&name);
+                }
+            }
+        ));
     }
 
     /// Traka posla (0.15.0, korisnik: „sitno i nepregledno“): red 1 = šta će izaći +

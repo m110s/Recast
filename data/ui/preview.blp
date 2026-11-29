@@ -23,6 +23,10 @@ template $RecastPreview: Box {
     obey-child: false;
     ratio: 1.778;
     yalign: 0;
+    // Eksplicitno: sličice u mreži imaju vexpand, a GTK ga prenosi naviše do ovde —
+    // kadar je tada uzimao sav višak visine, a red alata i Analysis su skakali na dno
+    // čim stignu sličice (korisnik 2026-11-29: „potpuno poremećeno“).
+    vexpand: false;
 
     child: Frame frame_card {
       overflow: hidden;

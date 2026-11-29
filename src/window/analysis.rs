@@ -55,8 +55,8 @@ impl Window {
             item.set_analysis_stage("Checking interlacing and measuring noise…");
             self.item_updated(item);
             let (i1, i2) = (info.clone(), info.clone());
-            let interlace = gio::spawn_blocking(move || analysis::detect_interlace(&i1));
-            let noise = gio::spawn_blocking(move || analysis::measure_noise(&i2));
+            let interlace = crate::util::on_thread(move || analysis::detect_interlace(&i1));
+            let noise = crate::util::on_thread(move || analysis::measure_noise(&i2));
             let (interlace, noise) = (interlace.await, noise.await);
             self.update_analysis(item, |a| {
                 a.errors.clear();
@@ -109,7 +109,7 @@ impl Window {
         let job = plan::video_job(&r.video);
         item.set_analysis_stage("Test encode for size and speed…");
         self.item_updated(item);
-        let result = gio::spawn_blocking(move || analysis::estimate(&info, &job, &Cancel::default())).await;
+        let result = crate::util::on_thread(move || analysis::estimate(&info, &job, &Cancel::default())).await;
         self.update_analysis(item, |a| match result {
             Ok(Ok(e)) => a.estimate = Some(e),
             Ok(Err(e)) => a.errors.push(format!("Test encode: {e}")),

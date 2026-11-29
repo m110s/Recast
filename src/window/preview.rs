@@ -26,7 +26,7 @@ use crate::{
 };
 
 /// Stanje reda u kartici Analysis.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Status {
     Waiting,
     Busy,
@@ -64,17 +64,40 @@ impl Status {
         let w = gtk::Box::builder().width_request(16).height_request(16).valign(gtk::Align::Start).margin_top(2).build();
         w.append(&inner);
         let w = w.upcast::<gtk::Widget>();
-        // Podrazumevan tooltip; napomene dobijaju svoj (objašnjenje) preko `tip`.
-        w.set_tooltip_text(Some(match self {
+        w.set_tooltip_text(Some(self.tooltip()));
+        w
+    }
+
+    /// Podrazumevan tooltip; napomene dobijaju svoj (objašnjenje) preko `tip`.
+    fn tooltip(self) -> &'static str {
+        match self {
             Self::Busy => "Working…",
             Self::Done => "Done",
             Self::Note => "Note — nothing is wrong, the encode works; read the text",
             Self::Error => "Error",
             Self::Waiting => "Waiting",
             Self::Info => "Information",
-        }));
-        w
+        }
     }
+}
+
+/// Red kartice Analysis (ono što `fill_info` izračuna, pre widgeta).
+#[derive(Clone, PartialEq, Debug)]
+struct RowSpec {
+    status: Status,
+    key: String,
+    value: String,
+    wrap: bool,
+    tip: Option<String>,
+}
+
+/// Izgrađen red: opis + widgeti (stanje, ključ, vrednost).
+#[derive(Debug)]
+struct InfoRow {
+    spec: RowSpec,
+    status: gtk::Widget,
+    key: gtk::Label,
+    value: gtk::Label,
 }
 
 /// Dugme analize u zaglavlju kartice: tekst, akcija, tooltip, istaknuto.
@@ -238,6 +261,10 @@ mod imp {
         pub shown_thumbs: Cell<usize>,
         pub thumb_buttons: RefCell<Vec<gtk::ToggleButton>>,
         /// Sličice (učitane): zamena za pun kadar dok se on učitava.
+        /// Redovi kartice Analysis (menjaju se na mestu — `render_rows`).
+        pub(super) info_rows: RefCell<Vec<super::InfoRow>>,
+        /// Slika i vreme u dugmetu sličice (dugmad se koriste i za sledeći video).
+        pub thumb_parts: RefCell<Vec<(gtk::Picture, gtk::Label)>>,
         pub thumb_textures: RefCell<Vec<Option<gdk::Texture>>>,
         /// Miš je iznad kadra (strelice vidljive).
         pub hover: Cell<bool>,
@@ -502,11 +529,13 @@ impl Preview {
             imp.shown_thumbs.set(0);
             imp.loaded.replace(None);
             imp.picture.set_paintable(None::<&gdk::Paintable>);
-            while let Some(c) = imp.thumbs_grid.first_child() {
-                imp.thumbs_grid.remove(&c);
+            // Dugmad sličica ostaju (sakrivena) za sledeći video — nova dugmad (48 widgeta)
+            // traže proračun stilova i merenje, što je seckalo prelaz na drugi video.
+            for (b, (pic, _)) in imp.thumb_buttons.borrow().iter().zip(imp.thumb_parts.borrow().iter()) {
+                b.set_visible(false);
+                pic.set_paintable(None::<&gdk::Paintable>);
             }
             imp.grid_mode.set(false);
-            imp.thumb_buttons.borrow_mut().clear();
             imp.thumb_textures.borrow_mut().clear();
         }
         self.refresh();
@@ -588,11 +617,23 @@ impl Preview {
     fn sync_thumbs(&self, fa: &FrameAnalysis) {
         const COLUMNS: usize = 4;
         let imp = self.imp();
-        for s in fa.samples.iter().skip(imp.shown_thumbs.get()) {
-            let texture = gdk::Texture::from_filename(&s.thumb).ok();
+        // Sličice se dekodiraju van UI niti (12 PNG-ova ≈ 30 ms koje su seckale animaciju
+        // pri otvaranju videa iz keša); slika se postavi kad stigne.
+        let mut pending = Vec::new();
+        for (pos, s) in fa.samples.iter().enumerate().skip(imp.shown_thumbs.get()) {
+            imp.thumb_textures.borrow_mut().push(None);
+            let tooltip = format!("Frame {} · {}", pos + 1, format_duration(s.time));
+            let reuse = imp.thumb_buttons.borrow().get(pos).cloned().zip(imp.thumb_parts.borrow().get(pos).cloned());
+            if let Some((button, (pic, time))) = reuse {
+                time.set_label(&format_duration(s.time));
+                button.set_tooltip_text(Some(&tooltip));
+                button.set_active(pos == imp.selected.get());
+                button.set_visible(true);
+                pending.push((pos, s.thumb.clone(), pic));
+                continue;
+            }
             let pic = gtk::Picture::new();
-            pic.set_paintable(texture.as_ref());
-            imp.thumb_textures.borrow_mut().push(texture);
+            pending.push((pos, s.thumb.clone(), pic.clone()));
             pic.set_can_shrink(true);
             pic.set_content_fit(gtk::ContentFit::Contain);
             pic.set_vexpand(true);
@@ -601,11 +642,10 @@ impl Preview {
             b.append(&pic);
             b.append(&time);
 
-            let pos = imp.thumb_buttons.borrow().len();
             let button = gtk::ToggleButton::builder()
                 .child(&b)
                 .css_classes(["flat", "frame-thumb"])
-                .tooltip_text(format!("Frame {} · {}", pos + 1, format_duration(s.time)))
+                .tooltip_text(tooltip)
                 .build();
             if let Some(first) = imp.thumb_buttons.borrow().first() {
                 button.set_group(Some(first));
@@ -621,8 +661,40 @@ impl Preview {
             ));
             imp.thumbs_grid.attach(&button, (pos % COLUMNS) as i32, (pos / COLUMNS) as i32, 1, 1);
             imp.thumb_buttons.borrow_mut().push(button);
+            imp.thumb_parts.borrow_mut().push((pic, time));
         }
         imp.shown_thumbs.set(fa.samples.len());
+        if pending.is_empty() {
+            return;
+        }
+        let item = imp.item.borrow().clone();
+        let paths: Vec<_> = pending.iter().map(|(_, p, _)| p.clone()).collect();
+        glib::spawn_future_local(clone!(
+            #[weak(rename_to = this)]
+            self,
+            async move {
+                let textures = gio::spawn_blocking(move || {
+                    paths.iter().map(|p| gdk::Texture::from_filename(p).ok()).collect::<Vec<_>>()
+                })
+                .await
+                .unwrap_or_default();
+                let imp = this.imp();
+                if *imp.item.borrow() != item {
+                    return;
+                }
+                for ((pos, _, pic), tex) in pending.into_iter().zip(textures) {
+                    pic.set_paintable(tex.as_ref());
+                    if let Some(slot) = imp.thumb_textures.borrow_mut().get_mut(pos) {
+                        *slot = tex.clone();
+                    }
+                    // Izabran kadar još bez slike (pun kadar se učitava) — odmah sličica.
+                    if pos == imp.selected.get() && imp.picture.paintable().is_none() && !imp.zoom_toggle.is_active() {
+                        imp.picture.set_paintable(tex.as_ref());
+                        imp.crop_area.queue_draw();
+                    }
+                }
+            }
+        ));
     }
 
     fn show_sample(&self, fa: &FrameAnalysis, idx: usize) {
@@ -743,10 +815,6 @@ impl Preview {
     /// (CRF pretraga): dugme, napredak + Cancel ili rezultat.
     fn fill_info(&self, fa: Option<&FrameAnalysis>) {
         let imp = self.imp();
-        let grid = &imp.info_grid;
-        while let Some(c) = grid.first_child() {
-            grid.remove(&c);
-        }
         let item = imp.item.borrow().clone();
         let info = item.as_ref().and_then(|i| i.info());
         let analysis = item.as_ref().and_then(|i| i.analysis()).unwrap_or_default();
@@ -781,7 +849,6 @@ impl Preview {
             String::new()
         });
 
-        let row = Cell::new(0);
         // Dugmad su u zaglavlju kartice (Re-estimate / Full Analysis · Run Again · Cancel),
         // pa tekst redova ide do kraja kartice.
         imp.analysis_reestimate.set_visible(false);
@@ -789,42 +856,17 @@ impl Preview {
         // Quality) su UVEK u jednom redu (elipsa, ceo tekst u tooltip-u) — prelamanje u
         // drugi red je menjalo visinu kartice i pomeralo kadar iznad (korisnik
         // 2026-11-28). Prelamaju se samo napomene koje se ne menjaju (`add_note`).
+        // Prvo se skupe opisi redova, pa `render_rows` menja postojeće widgete na mestu.
+        let specs: RefCell<Vec<RowSpec>> = RefCell::new(Vec::new());
         let put = |status: Status, key: &str, value: &str, wrap: bool| {
-            let r = row.get();
-            grid.attach(&status.widget(), 0, r, 1, 1);
-            let k = gtk::Label::builder().label(key).xalign(0.0).valign(gtk::Align::Start).css_classes(["dim-label"]).build();
-            grid.attach(&k, 1, r, 1, 1);
-            let v = gtk::Label::builder().label(value).xalign(0.0).hexpand(true).selectable(true).build();
-            if wrap {
-                v.set_wrap(true);
-                v.set_wrap_mode(pango::WrapMode::WordChar);
-                // Bez ovoga je minimalna širina jedna reč, pa minimalna visina naraste preko visine prozora.
-                v.set_width_chars(30);
-            } else {
-                v.set_ellipsize(pango::EllipsizeMode::End);
-                v.set_single_line_mode(true);
-                // Tooltip sa celim tekstom, samo kad je stvarno skraćen.
-                v.set_has_tooltip(true);
-                v.connect_query_tooltip(|l, _, _, _, tooltip| {
-                    if !l.layout().is_ellipsized() {
-                        return false;
-                    }
-                    tooltip.set_text(Some(&l.label()));
-                    true
-                });
-            }
-            grid.attach(&v, 2, r, 1, 1);
-            row.set(r + 1);
+            specs.borrow_mut().push(RowSpec { status, key: key.into(), value: value.into(), wrap, tip: None });
         };
         let add = |status: Status, key: &str, value: &str| put(status, key, value, false);
         let add_note = |status: Status, key: &str, value: &str| put(status, key, value, true);
         // Objašnjenje napomene: tooltip na ikonici i ključu poslednjeg reda.
         let tip = |text: &str| {
-            let r = row.get() - 1;
-            for col in [0, 1] {
-                if let Some(w) = grid.child_at(col, r) {
-                    w.set_tooltip_text(Some(text));
-                }
+            if let Some(last) = specs.borrow_mut().last_mut() {
+                last.tip = Some(text.into());
             }
         };
 
@@ -1064,7 +1106,17 @@ impl Preview {
             }
         }
 
-        if let Some(t) = fa.and_then(|f| f.tonemap.clone()) {
+        // Red postoji od ffprobe-a (ne tek sa kadrovima) — kartica ne raste i ne pomera kadar.
+        let predicted = || {
+            let hdr = info.as_ref().and_then(|i| i.primary_video()).is_some_and(|v| v.hdr.transfer.is_some());
+            let zscale = self
+                .root()
+                .and_downcast::<super::Window>()
+                .and_then(|w| w.imp().system.get().map(|s| s.zscale))
+                .unwrap_or(true);
+            crate::media::frames::tonemap_note(hdr, zscale)
+        };
+        if let Some(t) = fa.map(|f| f.tonemap.clone()).unwrap_or_else(predicted) {
             add_note(Status::Info, "Preview", &t);
         }
         let mut errors = analysis.errors.clone();
@@ -1073,6 +1125,75 @@ impl Preview {
         }
         if !errors.is_empty() {
             add_note(Status::Error, "Errors", &errors.join(" · "));
+        }
+        self.render_rows(specs.into_inner());
+    }
+
+    /// Redovi kartice Analysis: isti raspored (broj redova, prelamanje) → samo izmene na
+    /// postojećim widgetima; inače iznova. `fill_info` se zove na svaki korak analize, a
+    /// nova gradnja + merenje ~20 labela je seckalo animaciju pri otvaranju videa.
+    fn render_rows(&self, specs: Vec<RowSpec>) {
+        let imp = self.imp();
+        let grid = &imp.info_grid;
+        let mut rows = imp.info_rows.borrow_mut();
+        let same_layout = rows.len() == specs.len() && rows.iter().zip(&specs).all(|(r, s)| r.spec.wrap == s.wrap);
+        if !same_layout {
+            while let Some(c) = grid.first_child() {
+                grid.remove(&c);
+            }
+            rows.clear();
+        }
+        for (i, spec) in specs.into_iter().enumerate() {
+            let r = i as i32;
+            if let Some(row) = rows.get_mut(i) {
+                if row.spec == spec {
+                    continue;
+                }
+                if row.spec.status != spec.status {
+                    grid.remove(&row.status);
+                    row.status = spec.status.widget();
+                    grid.attach(&row.status, 0, r, 1, 1);
+                }
+                if row.key.label() != spec.key {
+                    row.key.set_label(&spec.key);
+                }
+                if row.value.label() != spec.value {
+                    row.value.set_label(&spec.value);
+                }
+                row.status.set_tooltip_text(Some(spec.tip.as_deref().unwrap_or(spec.status.tooltip())));
+                row.key.set_tooltip_text(spec.tip.as_deref());
+                row.spec = spec;
+                continue;
+            }
+            let status = spec.status.widget();
+            grid.attach(&status, 0, r, 1, 1);
+            let key = gtk::Label::builder().label(&spec.key).xalign(0.0).valign(gtk::Align::Start).css_classes(["dim-label"]).build();
+            grid.attach(&key, 1, r, 1, 1);
+            let value = gtk::Label::builder().label(&spec.value).xalign(0.0).hexpand(true).selectable(true).build();
+            if spec.wrap {
+                value.set_wrap(true);
+                value.set_wrap_mode(pango::WrapMode::WordChar);
+                // Bez ovoga je minimalna širina jedna reč, pa minimalna visina naraste preko visine prozora.
+                value.set_width_chars(30);
+            } else {
+                value.set_ellipsize(pango::EllipsizeMode::End);
+                value.set_single_line_mode(true);
+                // Tooltip sa celim tekstom, samo kad je stvarno skraćen.
+                value.set_has_tooltip(true);
+                value.connect_query_tooltip(|l, _, _, _, tooltip| {
+                    if !l.layout().is_ellipsized() {
+                        return false;
+                    }
+                    tooltip.set_text(Some(&l.label()));
+                    true
+                });
+            }
+            grid.attach(&value, 2, r, 1, 1);
+            if let Some(t) = &spec.tip {
+                status.set_tooltip_text(Some(t));
+                key.set_tooltip_text(Some(t));
+            }
+            rows.push(InfoRow { spec, status, key, value });
         }
     }
 

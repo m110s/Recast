@@ -130,6 +130,10 @@ pub struct Window {
     pub inhibit_cookie: Cell<u32>,
     /// Kartice Video / Tracks / Output su izgrađene za ovo stanje posla (vidi `refresh_job_pages`).
     pub pages_key: RefCell<String>,
+    /// Kartice (`video` / `tracks` / `output`) koje nisu izgrađene za trenutno stanje posla —
+    /// grade se tek kad se prikažu (`build_stale_page`), pa otvaranje posla ne gradi tri
+    /// kartice (~80 ms UI niti) svaki put kad stigne ffprobe / crop / analiza.
+    pub pages_stale: RefCell<Vec<&'static str>>,
     /// Tracks: tabela, izbor, panel, zaključan skrol (`tracks_page.rs`).
     pub tracks: super::tracks_page::TracksState,
     /// Output: red sa punom putanjom izlaza (osvežava se pri izmeni).
@@ -143,6 +147,8 @@ pub struct Window {
     /// Files tab (explorer + Bookmarks); drži ih žive.
     pub files_tab: RefCell<Option<FilesTab>>,
     /// Info tab je izgrađen za ovo stanje (putanja|stanje|crop|…) — vidi `fill_info`.
+    /// Vrednost reda Crop u Info tabu — menja se na mestu (`fill_info`).
+    pub info_crop_label: RefCell<Option<gtk::Label>>,
     pub info_key: RefCell<String>,
     /// „ffprobe Details“ u Info tabu je otvoren (pamti se dok aplikacija radi).
     pub info_details_open: Cell<bool>,
