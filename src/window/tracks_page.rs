@@ -1105,7 +1105,7 @@ fn chapters_summary_row(marks: &[(f64, String)], duration: f64, mode: Chapters) 
             parts.push("copied from the source".into());
         }
     }
-    let row = adw::ActionRow::builder().use_markup(false).activatable(false).build();
+    let row = adw::ActionRow::builder().use_markup(false).build();
     row.set_title(&format!("{} in the output", chapters_label(marks.len())));
     row.set_subtitle(&parts.join(" · "));
 
@@ -1136,14 +1136,28 @@ fn chapters_summary_row(marks: &[(f64, String)], duration: f64, mode: Chapters) 
         .max_content_height(420)
         .child(&body)
         .build();
+    // Izgleda kao izbor u AdwComboRow-u iznad („Copy from the source ▾“): tekst + strelica
+    // bez okvira dugmeta, klik bilo gde na red otvara spisak (korisnik 2026-11-29).
+    let suffix = gtk::Box::builder().spacing(6).valign(gtk::Align::Center).build();
+    suffix.append(&gtk::Label::new(Some("List")));
+    let arrow = gtk::Image::from_icon_name("pan-down-symbolic");
+    arrow.add_css_class("dropdown-arrow");
+    suffix.append(&arrow);
     let popover = gtk::Popover::builder().child(&scroll).build();
-    let button = gtk::MenuButton::builder()
-        .label("List")
-        .valign(gtk::Align::Center)
-        .tooltip_text("All chapters with their times")
-        .popover(&popover)
-        .build();
-    row.add_suffix(&button);
+    popover.set_parent(&suffix);
+    suffix.connect_destroy(clone!(
+        #[weak]
+        popover,
+        move |_| {
+            if popover.parent().is_some() {
+                popover.unparent();
+            }
+        }
+    ));
+    row.add_suffix(&suffix);
+    row.set_activatable(true);
+    row.set_tooltip_text(Some("All chapters with their times"));
+    row.connect_activated(move |_| popover.popup());
     row
 }
 
