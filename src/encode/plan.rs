@@ -908,7 +908,7 @@ mod tests {
         assert!(has(a, &["-filter:v:0", "crop=1920:800:0:140"]));
         assert!(has(a, &["-c:v", "libsvtav1", "-preset", "5", "-crf", "28"]));
         assert!(has(a, &["-pix_fmt", "yuv420p10le"]));
-        assert!(has(a, &["-g", "240"]));
+        assert!(has(a, &["-g", "96"])); // 4 s × 24 fps
         assert!(has(a, &["-map", "0:1", "-c:a:0", "copy"]));
         assert!(has(a, &["-map", "0:2", "-c:a:1", "libopus", "-b:a:1", "384k"]));
         assert!(has(a, &["-filter:a:1", "aformat=channel_layouts=5.1"]));

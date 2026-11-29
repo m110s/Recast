@@ -68,7 +68,10 @@ pub fn auto_choice(noise: Option<NoiseLevel>, keep_dv: bool, gpu: Option<bool>) 
 pub const DEFAULT_TUNE: u8 = 0;
 /// Isključeno dok ne stigne merenje šuma.
 pub const DEFAULT_FILM_GRAIN: u8 = 0;
-pub const DEFAULT_KEYINT_SECS: u32 = 10;
+// 4 s (korisnik 2026-11-29, Fire TV Cube 3 + Nova Player: premotavanje odmah, sa 10 s
+// ponekad zaleđena slika). Cena: SVT-AV1 RoP E01 CRF 23 VB — video 3.835 GB sa 4 s prema
+// 3.88 GB sa 10 s (bez razlike); GPU (av1_vaapi) +4.2% (2 min isečak).
+pub const DEFAULT_KEYINT_SECS: u32 = 4;
 pub const DEFAULT_TEN_BIT: bool = true;
 
 /// SVT-AV1 preset 5; x265 „slow“; VAAPI „speed“ (GPU je tu zbog brzine).
