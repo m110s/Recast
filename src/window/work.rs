@@ -641,7 +641,8 @@ impl Window {
         self.set_job_pages_locked(locked);
         self.update_analysis_actions();
         let readable = group.items().iter().any(|i| i.state() != ItemState::Error);
-        // Dok se ovaj posao enkodira, desno dugme je Pause / Resume.
+        // Dok se ovaj posao enkodira: Stop / Pause (Resume). Close je tada bez svrhe — nov
+        // video se otvara iz Files / Recent i ionako zameni prikaz (korisnik 2026-11-29).
         let encoding_here = imp.work_queued.get() && group.items().iter().any(|i| i.encode_state() == EncodeState::Encoding);
         if encoding_here && imp.running.borrow().is_some() {
             let paused = self.is_encode_paused();
@@ -649,8 +650,14 @@ impl Window {
             imp.job_queue.set_action_name(Some("win.pause-queue"));
             imp.job_queue.set_tooltip_text(Some(if paused { "Continue encoding" } else { "Pause encoding — nothing is lost" }));
             imp.job_queue.set_sensitive(true);
+            imp.job_remove.set_label("Stop");
+            imp.job_remove.set_action_name(Some("win.stop-queue"));
+            imp.job_remove.set_tooltip_text(Some("Stop encoding — the partial output is deleted, the job starts over next time"));
+            imp.job_remove.add_css_class("destructive-action");
         } else {
             imp.job_queue.set_action_name(Some("win.job-add-to-queue"));
+            imp.job_remove.set_action_name(Some("win.job-remove"));
+            imp.job_remove.remove_css_class("destructive-action");
             self.update_work_buttons();
             imp.job_queue.set_sensitive(readable && !imp.work_queued.get());
         }
