@@ -489,12 +489,21 @@ impl Window {
         }
     }
 
-    /// Kartice Video / Tracks / Output se zaključavaju dok se posao enkodira (i kad je
-    /// gotov) — izmena tada ne bi imala efekta.
+    /// Kartice Video / Tracks / Output se zaključavaju dok se posao enkodira — izmena tada
+    /// ne bi imala efekta. Zaključane su samo kontrole koje menjaju podešavanja; skrol,
+    /// izbor trake u tabeli i spisak poglavlja rade (korisnik 2026-11-29: ranije je cela
+    /// kartica bila neaktivna, pa ni skrol nije radio). Kartice se grade iznova (lenjo).
     fn set_job_pages_locked(&self, locked: bool) {
         let imp = self.imp();
-        for bin in [&imp.video_bin, &imp.tracks_bin, &imp.output_bin] {
-            bin.set_sensitive(!locked);
+        if imp.pages_locked.replace(locked) == locked {
+            return;
+        }
+        if self.work().is_some_and(|g| g.template().and_then(|t| t.info()).is_some()) {
+            imp.pages_stale.replace(super::job_pages::JOB_PAGES.to_vec());
+            imp.output_preview.replace(None);
+            if let Some(name) = imp.view_stack.visible_child_name() {
+                self.build_stale_page(&name);
+            }
         }
     }
 

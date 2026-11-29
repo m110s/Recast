@@ -680,11 +680,12 @@ impl Window {
             });
             cell.set_child(Some(&check));
         });
-        bind_cell(&factory, |c: &gtk::CheckButton, d: &RowData| {
+        let locked = pages_locked_fn(self);
+        bind_cell(&factory, move |c: &gtk::CheckButton, d: &RowData| {
             if c.is_active() != d.keep {
                 c.set_active(d.keep);
             }
-            c.set_sensitive(d.kind != Kind::Video);
+            c.set_sensitive(d.kind != Kind::Video && !locked());
             c.set_tooltip_text(Some(if d.kind == Kind::Video { "Video is always included" } else { "Include in output" }));
         });
         add_column(view, "Select", 56, false, factory);
@@ -729,10 +730,11 @@ impl Window {
             });
             cell.set_child(Some(&radio));
         });
+        let locked = pages_locked_fn(self);
         bind_cell(&factory, move |r: &gtk::CheckButton, d: &RowData| {
             let applies = if forced { d.kind == Kind::Subtitle } else { matches!(d.kind, Kind::Audio | Kind::Subtitle) };
             r.set_visible(applies);
-            r.set_sensitive(d.keep);
+            r.set_sensitive(d.keep && !locked());
             let value = if forced { d.forced } else { d.default };
             if r.is_active() != value {
                 if value {
@@ -829,6 +831,10 @@ impl Window {
                 list.append(&self.language_row(index, &lang_code(&st.stream.language), e.language.as_deref()));
                 list.append(&self.title_row(index, st.stream.title.as_deref().unwrap_or(""), e.title.as_deref()));
             }
+        }
+        // Posao se enkodira: panel se vidi (izbor trake radi), ali bez izmena.
+        if self.imp().pages_locked.get() {
+            super::job_pages::lock_editors(list.upcast_ref());
         }
         panel.set_visible(true);
     }
@@ -1200,6 +1206,12 @@ fn chapters_timeline_row(marks: Vec<(f64, String)>, duration: f64) -> gtk::ListB
         true
     });
     gtk::ListBoxRow::builder().child(&area).activatable(false).selectable(false).build()
+}
+
+/// Ćelije tabele (nastaju pri prikazu reda) pitaju da li je posao zaključan (enkod).
+fn pages_locked_fn(win: &Window) -> impl Fn() -> bool + Clone + 'static {
+    let w = win.downgrade();
+    move || w.upgrade().is_some_and(|w| w.imp().pages_locked.get())
 }
 
 fn dim_row(text: &str) -> adw::ActionRow {

@@ -130,6 +130,8 @@ pub struct Window {
     pub inhibit_cookie: Cell<u32>,
     /// Kartice Video / Tracks / Output su izgrađene za ovo stanje posla (vidi `refresh_job_pages`).
     pub pages_key: RefCell<String>,
+    /// Posao u centru se enkodira: kontrole kartica posla su onemogućene (`lock_editors`).
+    pub pages_locked: Cell<bool>,
     /// Kartice (`video` / `tracks` / `output`) koje nisu izgrađene za trenutno stanje posla —
     /// grade se tek kad se prikažu (`build_stale_page`), pa otvaranje posla ne gradi tri
     /// kartice (~80 ms UI niti) svaki put kad stigne ffprobe / crop / analiza.

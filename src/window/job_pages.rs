@@ -20,7 +20,7 @@ use crate::{
 };
 
 /// Kartice posla koje se grade u kodu (imena strana u `view_stack`).
-const JOB_PAGES: [&str; 3] = ["video", "tracks", "output"];
+pub(super) const JOB_PAGES: [&str; 3] = ["video", "tracks", "output"];
 
 impl Window {
     /// Izmena podešavanja posla u radu (iz kartica). Posao postaje „promenjen“ — zamena
@@ -102,10 +102,18 @@ impl Window {
         let Some(group) = self.work() else { return };
         let Some(info) = group.template().and_then(|t| t.info()) else { return };
         imp.pages_stale.borrow_mut().retain(|p| *p != page);
+        let child = match page {
+            "video" => self.video_page(&group, &info),
+            "tracks" => self.tracks_page(&group, &info),
+            _ => self.output_page(&group, &info),
+        };
+        if imp.pages_locked.get() {
+            lock_editors(&child);
+        }
         match page {
-            "video" => imp.video_bin.set_child(Some(&self.video_page(&group, &info))),
-            "tracks" => imp.tracks_bin.set_child(Some(&self.tracks_page(&group, &info))),
-            _ => imp.output_bin.set_child(Some(&self.output_page(&group, &info))),
+            "video" => imp.video_bin.set_child(Some(&child)),
+            "tracks" => imp.tracks_bin.set_child(Some(&child)),
+            _ => imp.output_bin.set_child(Some(&child)),
         }
     }
 
@@ -1073,6 +1081,35 @@ fn subtitle_group(info: &MediaInfo, r: &plan::Resolved) -> adw::PreferencesGroup
 }
 
 /// ↶ — vraća vrednost na predlog (vidljivo samo kad je vrednost promenjena).
+/// Posao se enkodira: onemogući kontrole koje menjaju podešavanja (polja, izbori,
+/// prekidači, checkbox-ovi, dugmad ↶ / Choose… / Reset to Auto), a ostalo ostaje aktivno —
+/// skrol, izbor reda u tabeli traka, spisak poglavlja (List ▾), Video Settings.
+/// Ćelije tabele traka nastaju tek pri prikazu, pa one gledaju `pages_locked` same.
+pub(super) fn lock_editors(widget: &gtk::Widget) {
+    let editor = widget.is::<adw::ComboRow>()
+        || widget.is::<adw::SpinRow>()
+        || widget.is::<adw::EntryRow>()
+        || widget.is::<adw::SwitchRow>()
+        || widget.is::<adw::ExpanderRow>()
+        || widget.is::<adw::ToggleGroup>()
+        || widget.is::<gtk::CheckButton>()
+        || widget.is::<gtk::Switch>()
+        || widget.is::<gtk::SpinButton>()
+        || widget.is::<gtk::DropDown>()
+        || widget.is::<gtk::Entry>()
+        || widget.is::<gtk::Text>()
+        || (widget.is::<gtk::Button>() && !widget.is::<gtk::MenuButton>());
+    if editor {
+        widget.set_sensitive(false);
+        return;
+    }
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        lock_editors(&c);
+        child = c.next_sibling();
+    }
+}
+
 pub(super) fn reset_button(tooltip: &str) -> gtk::Button {
     gtk::Button::builder()
         .icon_name("edit-undo-symbolic")
