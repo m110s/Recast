@@ -389,7 +389,7 @@ impl Window {
                 return self.fail(item, &format!("Could not write the chapters: {e}"));
             }
         }
-        let (running, rx) = run::start(p.args.clone(), p.duration, p.dovi.clone());
+        let (running, rx) = run::start(p.args.clone(), p.duration, p.fps, p.dovi.clone());
         // Za kalibraciju procene: vreme samog enkoda (bez ffprobe-a / analize pre njega).
         let encode_started = Instant::now();
         let mut last_frame = 0u64;
@@ -421,8 +421,9 @@ impl Window {
                             let dt = (b.0 - a.0).as_secs_f64();
                             ((b.1 - a.1) / dt, (b.2.saturating_sub(a.2)) as f64 / dt)
                         }
-                        // Na početku (i odmah posle nastavka) — ffmpeg-ove vrednosti.
-                        _ => (pr.speed, pr.fps),
+                        // Na početku (i odmah posle nastavka) — fps od ffmpeg-a; brzina bez ETA,
+                        // jer ffmpeg-ov `speed` ide po najdaljem toku (audio ume da odmakne).
+                        _ => (0.0, pr.fps),
                     };
                     item.set_progress(pr.fraction);
                     let mut parts = vec![format!("{:.1}%", pr.fraction * 100.0)];

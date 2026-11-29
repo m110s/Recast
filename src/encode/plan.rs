@@ -51,6 +51,9 @@ pub struct EncodePlan {
     /// Privremeni fajl (`ime.mkv.part`), preimenuje se u `output` posle uspeha.
     pub part: PathBuf,
     pub duration: f64,
+    /// Frame rate videa — napredak i ETA se računaju iz enkodiranih kadrova (`frame`), ne iz
+    /// ffmpeg-ovog `out_time` (to je najdalji tok; sa DV pipe-om audio beži minutima napred).
+    pub fps: Option<f64>,
     /// „SVT-AV1 CRF 28 · preset 5 · 10-bit · crop 1920×800“.
     pub video: String,
     /// „Opus 384k + Copy TrueHD Atmos“.
@@ -697,9 +700,17 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
     if let Some(title) = s.container_title.clone().or_else(|| naming::container_title(&info.path)) {
         a.extend(["-metadata".into(), format!("title={title}")]);
     }
+    if dovi.is_some() {
+        // Video stiže iz pipe-a (ulaz 1), audio / titlovi iz izvora (ulaz 0). Dok SVT ne
+        // izbaci prvi kadar (4K: ~25 s), ulaz 0 niko ne koči i audio odmakne ~15 min; uz
+        // podrazumevanih 10 s muxer bi ga upisao pre videa (loše isprepletan fajl — posle
+        // seek-a nema zvuka). 0 = muxer čeka sve tokove (izmereno: RAM isti).
+        a.extend(["-max_interleave_delta".into(), "0".into()]);
+    }
     a.extend(["-f".into(), "matroska".into(), part.to_string_lossy().into_owned()]);
 
-    Ok(EncodePlan { args: a, output, part, duration, video, audio: audio_summary(&r.audio), warnings, dovi, chapters_file })
+    let fps = src.fps.filter(|f| f.is_finite() && *f > 0.0);
+    Ok(EncodePlan { args: a, output, part, duration, fps, video, audio: audio_summary(&r.audio), warnings, dovi, chapters_file })
 }
 
 /// Video deo komande (filter + enkoder) — isti za pravi enkod i test enkode analize.
@@ -978,6 +989,7 @@ mod tests {
         // Podrazumevano isključeno: HDR10, bez pipe-a.
         let p = build(&i, &JobSettings::default(), "/v/Film_(1).mkv".into()).unwrap();
         assert!(p.dovi.is_none() && has(&p.args, &["-dolbyvision", "0"]) && has(&p.args, &["-map", "0:0"]));
+        assert!(!p.args.iter().any(|x| x == "-max_interleave_delta"));
         // Uključeno + crop: ulaz 1 iz pipe-a, `-dolbyvision 1`, dovi_tool P8.1 + --crop.
         let s = JobSettings {
             dolby_vision: Some(true),
@@ -989,6 +1001,8 @@ mod tests {
         assert!(has(a, &["-f", "hevc", "-r", "24000/1001", "-i", "pipe:0", "-map", "1:v:0"]));
         assert!(!has(a, &["-map", "0:0"]));
         assert!(has(a, &["-dolbyvision", "1"]));
+        // Dva ulaza: muxer mora da čeka video, inače audio iz ulaza 0 ode minutima napred.
+        assert!(has(a, &["-max_interleave_delta", "0", "-f", "matroska"]));
         // Audio i dalje iz izvora (ulaz 0).
         assert!(has(a, &["-map", "0:1", "-c:a:0", "copy"]));
         let d = p.dovi.unwrap();

@@ -24,7 +24,6 @@ pub struct Progress {
     pub fraction: f64,
     pub out_time: f64,
     pub fps: f64,
-    pub speed: f64,
     /// Bajtova upisano do sada.
     pub size: u64,
     /// Kadrova enkodirano do sada.
@@ -103,7 +102,7 @@ impl Running {
     }
 }
 
-pub fn start(args: Vec<String>, duration: f64, dovi: Option<DoviPipe>) -> (Running, async_channel::Receiver<Event>) {
+pub fn start(args: Vec<String>, duration: f64, fps: Option<f64>, dovi: Option<DoviPipe>) -> (Running, async_channel::Receiver<Event>) {
     let (tx, rx) = async_channel::unbounded();
     let running = Running {
         child: Arc::new(Mutex::new(None)),
@@ -113,7 +112,7 @@ pub fn start(args: Vec<String>, duration: f64, dovi: Option<DoviPipe>) -> (Runni
     };
     let r = running.clone();
     std::thread::spawn(move || {
-        let result = run(&args, duration, dovi.as_ref(), &r, &tx);
+        let result = run(&args, duration, fps, dovi.as_ref(), &r, &tx);
         let _ = tx.send_blocking(Event::Finished(result));
     });
     (running, rx)
@@ -170,7 +169,7 @@ fn start_dovi(d: &DoviPipe, r: &Running) -> Result<(Stdio, PreErr), String> {
     Ok((Stdio::from(out), vec![("ffmpeg (HEVC extract)", ex_err), ("dovi_tool", dt_err)]))
 }
 
-fn run(args: &[String], duration: f64, dovi: Option<&DoviPipe>, r: &Running, tx: &async_channel::Sender<Event>) -> Result<(), String> {
+fn run(args: &[String], duration: f64, fps: Option<f64>, dovi: Option<&DoviPipe>, r: &Running, tx: &async_channel::Sender<Event>) -> Result<(), String> {
     let (stdin, pre_err) = match dovi {
         Some(d) => start_dovi(d, r)?,
         None => (Stdio::null(), Vec::new()),
@@ -199,6 +198,7 @@ fn run(args: &[String], duration: f64, dovi: Option<&DoviPipe>, r: &Running, tx:
     let err_thread = collect(stderr);
 
     let mut p = Progress::default();
+    let mut out_time = 0.0;
     for line in BufReader::new(stdout).lines() {
         let Ok(line) = line else { break };
         let Some((key, value)) = line.split_once('=') else { continue };
@@ -206,15 +206,23 @@ fn run(args: &[String], duration: f64, dovi: Option<&DoviPipe>, r: &Running, tx:
             "out_time_us" | "out_time_ms" => {
                 // Oba su u mikrosekundama (out_time_ms je istorijski pogrešno imenovan).
                 if let Ok(us) = value.trim().parse::<i64>() {
-                    p.out_time = us.max(0) as f64 / 1e6;
-                    p.fraction = if duration > 0.0 { (p.out_time / duration).clamp(0.0, 1.0) } else { 0.0 };
+                    out_time = us.max(0) as f64 / 1e6;
                 }
             }
             "fps" => p.fps = value.trim().parse().unwrap_or(p.fps),
             "frame" => p.frame = value.trim().parse().unwrap_or(p.frame),
-            "speed" => p.speed = value.trim().trim_end_matches('x').parse().unwrap_or(p.speed),
             "total_size" => p.size = value.trim().parse().unwrap_or(p.size),
             "progress" => {
+                // `out_time` je najdalji izlazni tok — audio ume da odmakne (DV pipe: 15 min
+                // za 25 s), pa se vreme računa iz enkodiranih video kadrova kad je fps poznat.
+                p.out_time = match fps {
+                    Some(f) => p.frame as f64 / f,
+                    None => out_time,
+                };
+                if duration > 0.0 {
+                    p.out_time = p.out_time.min(duration);
+                    p.fraction = (p.out_time / duration).clamp(0.0, 1.0);
+                }
                 let _ = tx.send_blocking(Event::Progress(p.clone()));
             }
             _ => {}
