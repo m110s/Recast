@@ -222,8 +222,13 @@ template $RecastPreview: Box {
     }
   }
 
-  // Analiza — kartica sa zaglavljem kao u sidebaru (Flacsmith stil).
+  // Analiza — kartica sa zaglavljem kao u sidebaru (Flacsmith stil). Višak visine ispod
+  // reda alata ide njoj i u njemu je centrirana (između dugmadi i trake posla — korisnik
+  // 2026-11-29); redovi su stalni (0.23.5), pa se centrirana kartica ne pomera.
   Frame {
+    vexpand: true;
+    valign: center;
+
     styles [
       "view",
       "card",
