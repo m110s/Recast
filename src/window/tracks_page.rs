@@ -521,15 +521,13 @@ impl Window {
             } else {
                 "The video is too short for chapters at this interval"
             }));
+            return;
         }
-        for (start, title) in marks {
-            let item = adw::ActionRow::builder().title(title).use_markup(false).activatable(false).build();
-            let time = gtk::Label::new(Some(&crate::util::format_duration(start)));
-            time.add_css_class("dim-label");
-            time.add_css_class("numeric");
-            item.add_suffix(&time);
-            list.append(&item);
-        }
+        // Uvek ista visina panela (korisnik 2026-11-29: 20 poglavlja ili „svakih 10 min“ je
+        // punilo ceo UI redovima): sažetak + vremenska traka; ceo spisak u popover-u (List).
+        let duration = info.duration.unwrap_or(0.0);
+        list.append(&chapters_summary_row(&marks, duration, r.chapters));
+        list.append(&chapters_timeline_row(marks, duration));
     }
 
     fn edit_track(&self, index: u32, f: impl FnOnce(&mut TrackEdit)) {
@@ -1085,6 +1083,111 @@ impl Window {
 }
 
 /// Red sa prigušenim tekstom (napomena u panelu); bez markup-a.
+/// Sažetak poglavlja u izlazu: broj, raspon, prosečan razmak, odakle su; desno „List“
+/// (popover sa celim spiskom, skrol — ne zauzima prostor u kartici).
+fn chapters_summary_row(marks: &[(f64, String)], duration: f64, mode: Chapters) -> adw::ActionRow {
+    let fmt = crate::util::format_duration;
+    let mut parts = Vec::new();
+    if let (Some(first), Some(last)) = (marks.first(), marks.last()) {
+        parts.push(format!("{} – {}", fmt(first.0), fmt(last.0)));
+    }
+    match mode {
+        Chapters::Every(n) => parts.push(format!("every {n} min · created")),
+        _ => {
+            if marks.len() > 1 && duration > 0.0 {
+                let avg = (duration - marks[0].0) / marks.len() as f64;
+                parts.push(if avg >= 90.0 {
+                    format!("about every {} min", (avg / 60.0).round())
+                } else {
+                    format!("about every {} s", avg.round())
+                });
+            }
+            parts.push("copied from the source".into());
+        }
+    }
+    let row = adw::ActionRow::builder().use_markup(false).activatable(false).build();
+    row.set_title(&format!("{} in the output", chapters_label(marks.len())));
+    row.set_subtitle(&parts.join(" · "));
+
+    let body = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
+    body.add_css_class("boxed-list");
+    for (i, (start, title)) in marks.iter().enumerate() {
+        let end = marks.get(i + 1).map(|m| m.0).unwrap_or(duration);
+        let line = gtk::Box::builder().spacing(12).margin_top(8).margin_bottom(8).margin_start(12).margin_end(12).build();
+        let name = gtk::Label::builder()
+            .label(title)
+            .xalign(0.0)
+            .hexpand(true)
+            .width_chars(22)
+            .max_width_chars(40)
+            .ellipsize(pango::EllipsizeMode::End)
+            .build();
+        let time = gtk::Label::new(Some(&format!("{} – {}", fmt(*start), fmt(end))));
+        time.add_css_class("dim-label");
+        time.add_css_class("numeric");
+        line.append(&name);
+        line.append(&time);
+        body.append(&gtk::ListBoxRow::builder().child(&line).activatable(false).build());
+    }
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .propagate_natural_width(true)
+        .max_content_height(420)
+        .child(&body)
+        .build();
+    let popover = gtk::Popover::builder().child(&scroll).build();
+    let button = gtk::MenuButton::builder()
+        .label("List")
+        .valign(gtk::Align::Center)
+        .tooltip_text("All chapters with their times")
+        .popover(&popover)
+        .build();
+    row.add_suffix(&button);
+    row
+}
+
+/// Vremenska traka: linija trajanja, crtica na početku svakog poglavlja; tooltip =
+/// poglavlje ispod miša („Chapter 03 · 12:34 – 18:02“).
+fn chapters_timeline_row(marks: Vec<(f64, String)>, duration: f64) -> gtk::ListBoxRow {
+    const PAD: f64 = 2.0;
+    let area = gtk::DrawingArea::builder().content_height(22).margin_top(10).margin_bottom(10).margin_start(12).margin_end(12).build();
+    let marks = Rc::new(marks);
+    let m = marks.clone();
+    area.set_draw_func(move |a, cr, w, h| {
+        if duration <= 0.0 {
+            return;
+        }
+        let c = a.color();
+        let (w, h) = (w as f64, h as f64);
+        let x = |t: f64| PAD + (t / duration).clamp(0.0, 1.0) * (w - 2.0 * PAD);
+        // Linija trajanja.
+        cr.set_source_rgba(c.red() as f64, c.green() as f64, c.blue() as f64, 0.25);
+        cr.rectangle(PAD, h / 2.0 - 1.5, w - 2.0 * PAD, 3.0);
+        let _ = cr.fill();
+        // Crtice poglavlja (accent plava kao okvir crop-a).
+        cr.set_source_rgba(0.21, 0.52, 0.89, 1.0);
+        for (t, _) in m.iter() {
+            cr.rectangle(x(*t).round() - 1.0, 2.0, 2.0, h - 4.0);
+        }
+        let _ = cr.fill();
+    });
+    area.set_has_tooltip(true);
+    area.connect_query_tooltip(move |a, px, _, _, tooltip| {
+        let w = a.width() as f64;
+        if duration <= 0.0 || w <= 2.0 * PAD {
+            return false;
+        }
+        let t = ((px as f64 - PAD) / (w - 2.0 * PAD)).clamp(0.0, 1.0) * duration;
+        let Some(i) = marks.iter().rposition(|(s, _)| *s <= t) else { return false };
+        let end = marks.get(i + 1).map(|m| m.0).unwrap_or(duration);
+        let fmt = crate::util::format_duration;
+        tooltip.set_text(Some(&format!("{} · {} – {}", marks[i].1, fmt(marks[i].0), fmt(end))));
+        true
+    });
+    gtk::ListBoxRow::builder().child(&area).activatable(false).selectable(false).build()
+}
+
 fn dim_row(text: &str) -> adw::ActionRow {
     let row = adw::ActionRow::builder().use_markup(false).activatable(false).build();
     row.set_title(text);
