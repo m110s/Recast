@@ -28,6 +28,8 @@ pub struct Progress {
     pub size: u64,
     /// Kadrova enkodirano do sada.
     pub frame: u64,
+    /// Dolby Vision, prolaz 2: spajanje videa sa audiom / titlovima (kratko).
+    pub muxing: bool,
 }
 
 #[derive(Debug)]
@@ -112,7 +114,15 @@ impl Running {
     }
 }
 
-pub fn start(args: Vec<String>, duration: f64, fps: Option<f64>, dovi: Option<DoviPipe>) -> (Running, async_channel::Receiver<Event>) {
+/// `mux`: Dolby Vision — posle prolaza 1 (`args`, video u privremeni fajl) spajanje
+/// (`mux.0`); privremeni fajl (`mux.1`) se briše u svakom slučaju.
+pub fn start(
+    args: Vec<String>,
+    duration: f64,
+    fps: Option<f64>,
+    dovi: Option<DoviPipe>,
+    mux: Option<(Vec<String>, std::path::PathBuf)>,
+) -> (Running, async_channel::Receiver<Event>) {
     let (tx, rx) = async_channel::unbounded();
     let running = Running {
         child: Arc::new(Mutex::new(None)),
@@ -122,7 +132,18 @@ pub fn start(args: Vec<String>, duration: f64, fps: Option<f64>, dovi: Option<Do
     };
     let r = running.clone();
     std::thread::spawn(move || {
-        let result = run(&args, duration, fps, dovi.as_ref(), &r, &tx);
+        let result = match &mux {
+            None => run(&args, duration, fps, dovi.as_ref(), &r, &tx, Phase::WHOLE).map(|_| ()),
+            Some((mux_args, tmp)) => {
+                let result = run(&args, duration, fps, dovi.as_ref(), &r, &tx, Phase::ENCODE).and_then(|frames| {
+                    // Lanac ispred je završen (pid-ovi bi mogli biti ponovo dodeljeni).
+                    r.pre.lock().unwrap().clear();
+                    run(mux_args, duration, None, None, &r, &tx, Phase::mux(frames)).map(|_| ())
+                });
+                let _ = std::fs::remove_file(tmp);
+                result
+            }
+        };
         let _ = tx.send_blocking(Event::Finished(result));
     });
     (running, rx)
@@ -137,9 +158,29 @@ fn collect(mut stderr: impl Read + Send + 'static) -> std::thread::JoinHandle<St
     })
 }
 
+/// Poslednje linije stderr-a koje nešto govore. SVT-AV1 pri zatvaranju (i kad ffmpeg pukne)
+/// ispisuje izveštaj o memoriji (`SvtMalloc[info]` / `SvtMalloc[error]: … leaked`) i
+/// podešavanja (`Svt[info]`) — to je bio ceo tekst greške, a prava poruka ffmpeg-a je
+/// ostajala iznad (korisnik 2026-11-29).
 fn tail(err: &str) -> String {
-    let lines: Vec<&str> = err.lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect();
-    lines.join("\n")
+    let useful: Vec<&str> = err
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.is_empty() && !l.starts_with("SvtMalloc") && !l.starts_with("Svt[info]") && !l.starts_with("Svt[warn]"))
+        .collect();
+    useful[useful.len().saturating_sub(6)..].join("\n")
+}
+
+/// Ceo stderr neuspelog enkoda (glavni ffmpeg i lanac ispred) u
+/// `~/.local/state/recast/last-encode-error.log` — za dijagnozu, poruka je skraćena.
+fn save_error_log(main: &str, pre: &[(&str, String)]) {
+    let mut text = format!("=== ffmpeg (encode)\n{main}\n");
+    for (name, err) in pre {
+        text.push_str(&format!("=== {name}\n{err}\n"));
+    }
+    let dir = crate::recent::state_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(dir.join("last-encode-error.log"), text);
 }
 
 /// Ime procesa ispred glavnog + nit koja skuplja njegov stderr.
@@ -179,7 +220,34 @@ fn start_dovi(d: &DoviPipe, r: &Running) -> Result<(Stdio, PreErr), String> {
     Ok((Stdio::from(out), vec![("ffmpeg (HEVC extract)", ex_err), ("dovi_tool", dt_err)]))
 }
 
-fn run(args: &[String], duration: f64, fps: Option<f64>, dovi: Option<&DoviPipe>, r: &Running, tx: &async_channel::Sender<Event>) -> Result<(), String> {
+/// Deo ukupnog napretka koji pripada jednom ffmpeg-u (DV: enkod pa spajanje).
+#[derive(Clone, Copy)]
+struct Phase {
+    offset: f64,
+    scale: f64,
+    /// Spajanje: broj kadrova ostaje onaj iz enkoda (kopija videa bi ga „ubrzala“).
+    frames: Option<u64>,
+}
+
+impl Phase {
+    const WHOLE: Self = Self { offset: 0.0, scale: 1.0, frames: None };
+    /// DV prolaz 1 — spajanje 4K epizode traje ~1–2 min od ~1.5 h.
+    const ENCODE: Self = Self { offset: 0.0, scale: 0.97, frames: None };
+    fn mux(frames: u64) -> Self {
+        Self { offset: 0.97, scale: 0.03, frames: Some(frames) }
+    }
+}
+
+/// Jedan ffmpeg (sa lancem ispred za DV); vraća poslednji broj kadrova.
+fn run(
+    args: &[String],
+    duration: f64,
+    fps: Option<f64>,
+    dovi: Option<&DoviPipe>,
+    r: &Running,
+    tx: &async_channel::Sender<Event>,
+    phase: Phase,
+) -> Result<u64, String> {
     let (stdin, pre_err) = match dovi {
         Some(d) => start_dovi(d, r)?,
         None => (Stdio::null(), Vec::new()),
@@ -230,10 +298,17 @@ fn run(args: &[String], duration: f64, fps: Option<f64>, dovi: Option<&DoviPipe>
                     None => out_time,
                 };
                 if duration > 0.0 {
-                    p.out_time = p.out_time.min(duration);
-                    p.fraction = (p.out_time / duration).clamp(0.0, 1.0);
+                    let own = (p.out_time / duration).clamp(0.0, 1.0);
+                    p.fraction = phase.offset + phase.scale * own;
+                    p.out_time = p.fraction * duration;
                 }
-                let _ = tx.send_blocking(Event::Progress(p.clone()));
+                let mut sent = p.clone();
+                if let Some(frames) = phase.frames {
+                    sent.frame = frames;
+                    sent.fps = 0.0;
+                    sent.muxing = true;
+                }
+                let _ = tx.send_blocking(Event::Progress(sent));
             }
             _ => {}
         }
@@ -252,6 +327,11 @@ fn run(args: &[String], duration: f64, fps: Option<f64>, dovi: Option<&DoviPipe>
     if r.is_cancelled() {
         return Err("Cancelled".into());
     }
+    let failed = !status.as_ref().is_some_and(|s| s.as_ref().is_ok_and(|s| s.success()))
+        || pre_status.iter().any(|st| !st.as_ref().is_ok_and(|s| s.success()));
+    if failed {
+        save_error_log(&err, &pre_err);
+    }
     match status {
         Some(Ok(s)) if s.success() => {
             // Glavni ffmpeg je uspeo, ali tok videa je možda prekinut ranije.
@@ -261,13 +341,25 @@ fn run(args: &[String], duration: f64, fps: Option<f64>, dovi: Option<&DoviPipe>
                     return Err(if t.is_empty() { format!("{name} failed — the video would be incomplete") } else { format!("{name}: {t}") });
                 }
             }
-            Ok(())
+            Ok(phase.frames.unwrap_or(p.frame))
         }
         Some(Ok(s)) => {
             let t = tail(&err);
-            Err(if t.is_empty() { format!("ffmpeg exited with {s}") } else { t })
+            let what = if phase.frames.is_some() { "Muxing: " } else { "" };
+            Err(if t.is_empty() { format!("{what}ffmpeg exited with {s}") } else { format!("{what}{t}") })
         }
         Some(Err(e)) => Err(e.to_string()),
         None => Err("ffmpeg did not start".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tail;
+
+    #[test]
+    fn tail_skips_svt_memory_report() {
+        let err = "[out#0/matroska] Error muxing a packet\nConversion failed!\nSvt[info]: -----\nSvtMalloc[info]: (37.07 MB): pcs.c:1275\nSvtMalloc[error]: malloced memory leaked at metadata_handle.c:27\n";
+        assert_eq!(tail(err), "[out#0/matroska] Error muxing a packet\nConversion failed!");
     }
 }

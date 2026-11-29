@@ -62,8 +62,12 @@ pub struct EncodePlan {
     /// (vide se u Analysis / Tracks dok se posao podešava) — ostaju za testove i dijagnozu.
     #[allow(dead_code)]
     pub warnings: Vec<String>,
-    /// Dolby Vision: video ulaz 1 dolazi kroz pipe (ffmpeg → dovi_tool → stdin).
+    /// Dolby Vision: `args` je prolaz 1 — samo video iz pipe-a (ffmpeg → dovi_tool →
+    /// stdin) u `video_tmp`; prolaz 2 (`mux`) spaja taj video (kopija) sa audiom,
+    /// titlovima i poglavljima iz izvora u `part`.
     pub dovi: Option<DoviPipe>,
+    pub mux: Option<Vec<String>>,
+    pub video_tmp: Option<PathBuf>,
     /// Napravljena poglavlja — fajl se piše pre pokretanja (ulaz `-f ffmetadata`).
     pub chapters_file: Option<ChaptersFile>,
 }
@@ -535,18 +539,22 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
     let part = PathBuf::from(format!("{}.part", output.display()));
     let mut warnings = Vec::new();
 
-    let mut a: Vec<String> =
+    let header = || -> Vec<String> {
         ["-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-progress", "pipe:1", "-nostats", "-stats_period", "0.5"]
             .iter()
             .map(|s| s.to_string())
-            .collect();
-    a.push("-i".into());
-    a.push(info.path.to_string_lossy().into_owned());
+            .collect()
+    };
+    let source = info.path.to_string_lossy().into_owned();
 
-    // ---- video (Dolby Vision: ulaz 1 = HEVC tok sa prerađenim RPU-om iz pipe-a)
+    // Dolby Vision: dva prolaza (2026-11-29). Ranije je jedan ffmpeg imao dva ulaza —
+    // video iz pipe-a i audio / titlove iz izvora. Dok SVT ne izbaci prvi kadar audio je
+    // odmicao ~15 min (loše isprepletan fajl), a `-max_interleave_delta 0` koji je to
+    // sprečavao je sa retkim forced titlovima (RoP E01: 6 paketa, poslednji na 24:27)
+    // gomilao sve do kraja fajla — ffmpeg na 19.4 GB, earlyoom ga je ubio. Sada:
+    // 1) samo video → `video_tmp`; 2) spajanje dva obična fajla (video kopija).
     let mut job = video_job(v);
     let dovi = v.dolby_vision.as_ref().map(|dk| {
-        a.extend(["-f", "hevc", "-r", dk.fps.as_str(), "-i", "pipe:0"].map(String::from));
         // `-dolbyvision 1`: libsvtav1 piše RPU iz kadrova (AV1 DV profil 10).
         if let Some(i) = job.codec_args.iter().position(|x| x == "-dolbyvision") {
             job.codec_args[i + 1] = "1".into();
@@ -563,7 +571,7 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
                 "error".into(),
                 "-nostdin".into(),
                 "-i".into(),
-                info.path.to_string_lossy().into_owned(),
+                source.clone(),
                 "-map".into(),
                 format!("0:{}", src.index),
                 "-c:v".into(),
@@ -577,6 +585,8 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
             convert,
         }
     });
+    let video_tmp = dovi.as_ref().map(|_| PathBuf::from(format!("{}.video.part", output.display())));
+
     // Napravljena poglavlja: FFMETADATA kao poslednji ulaz — svi ulazi idu pre izlaznih
     // opcija (`-map` ispred `-i` bi ffmpeg primenio na taj ulaz i javio grešku).
     let chapters_file = match r.chapters {
@@ -589,17 +599,55 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
         }
         _ => None,
     };
+
+    // `enc` = komanda koja enkodira video; `a` = komanda koja piše izlaz (bez DV ista).
+    let mut enc = header();
+    let mut a = header();
+    a.extend(["-i".into(), source.clone()]);
+    // Ulaz iz kog idu titlovi. Spajanje (DV) ih čita iz ZASEBNO otvorenog izvora: ffmpeg-ov
+    // raspoređivač pušta samo ulaz koji hrani „najzaostaliji“ tok, a retki titl (forced:
+    // poslednji paket na 24:27) ostaje zaostao do kraja — sa titlovima iz ulaza 0 audio je
+    // zato do kraja fajla upisan pre videa (izmereno: razmak 2292 s). Sa svojim ulazom
+    // titlova taj ulaz sam pretrči do kraja, a audio i video ostaju zajedno (razmak < 0.05 s).
+    let mut inputs = 1;
+    let mut sub_input = 0;
+    if let (Some(dk), Some(tmp)) = (&v.dolby_vision, &video_tmp) {
+        enc.extend(["-f", "hevc", "-r", dk.fps.as_str(), "-i", "pipe:0", "-map", "0:v:0"].map(String::from));
+        a.extend(["-i".into(), tmp.to_string_lossy().into_owned()]);
+        inputs += 1;
+        if r.subtitles.iter().any(|t| t.keep) {
+            a.extend(["-i".into(), source.clone()]);
+            sub_input = inputs;
+            inputs += 1;
+        }
+    }
     let chapters_input = chapters_file.as_ref().map(|f| {
         a.extend(["-f".into(), "ffmetadata".into(), "-i".into(), f.path.to_string_lossy().into_owned()]);
-        if dovi.is_some() { 2 } else { 1 }
+        inputs
     });
     if dovi.is_some() {
-        a.extend(["-map".into(), "1:v:0".into()]);
+        a.extend(["-map", "1:v:0", "-c:v", "copy"].map(String::from));
     } else {
         a.extend(["-map".into(), format!("0:{}", src.index)]);
     }
-    if let Some(f) = job.encode_filter() {
-        a.extend(["-filter:v:0".into(), f]);
+    {
+        let e = if dovi.is_some() { &mut enc } else { &mut a };
+        if let Some(f) = job.encode_filter() {
+            e.extend(["-filter:v:0".into(), f]);
+        }
+        e.extend(job.codec_args.iter().cloned());
+        // Boje izvora eksplicitno (neki remuxovi ih imaju samo u bitstream-u).
+        let known = |v: &Option<String>| v.clone().filter(|s| !s.is_empty() && s != "unknown" && s != "reserved");
+        for (flag, value) in [
+            ("-color_primaries", known(&src.color.primaries)),
+            ("-color_trc", known(&src.color.transfer)),
+            ("-colorspace", known(&src.color.matrix)),
+            ("-color_range", known(&src.color.range)),
+        ] {
+            if let Some(value) = value {
+                e.extend([flag.to_string(), value]);
+            }
+        }
     }
     if src.hdr.dolby_vision.is_some() && dovi.is_none() {
         warnings.push("Dolby Vision is not carried over — the output is HDR10 (base layer)".into());
@@ -608,21 +656,8 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
     if hdr && !v.ten_bit {
         warnings.push("HDR in 8-bit — banding is likely".into());
     }
-    a.extend(job.codec_args);
-    // Boje izvora eksplicitno (neki remuxovi ih imaju samo u bitstream-u).
-    let known = |v: &Option<String>| v.clone().filter(|s| !s.is_empty() && s != "unknown" && s != "reserved");
-    for (flag, value) in [
-        ("-color_primaries", known(&src.color.primaries)),
-        ("-color_trc", known(&src.color.transfer)),
-        ("-colorspace", known(&src.color.matrix)),
-        ("-color_range", known(&src.color.range)),
-    ] {
-        if let Some(value) = value {
-            a.extend([flag.to_string(), value]);
-        }
-    }
     clear_stale_tags(&mut a, "v:0");
-    // Iz pipe-a nema oznaka trake izvora, pa se jezik / naslov tada uvek pišu.
+    // Video iz privremenog fajla nema oznake trake izvora, pa se jezik / naslov tada uvek pišu.
     let (src_lang, src_title) = if dovi.is_some() { (None, None) } else { (src.language.clone(), src.title.clone()) };
     track_metadata(&mut a, "v:0", changed(&v.language, &src_lang), changed(&v.title, &src_title), None);
     let mut video = format!(
@@ -684,7 +719,7 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
     for (k, t) in r.subtitles.iter().filter(|t| t.keep).enumerate() {
         let spec = format!("s:{k}");
         let c = if t.stream.codec == "mov_text" { "srt" } else { "copy" };
-        a.extend(["-map".into(), format!("0:{}", t.stream.index), format!("-c:{spec}"), c.into()]);
+        a.extend(["-map".into(), format!("{sub_input}:{}", t.stream.index), format!("-c:{spec}"), c.into()]);
         let flags = ((t.default, t.forced) != (t.stream.default, t.stream.forced)).then_some((t.default, t.forced));
         track_metadata(&mut a, &spec, changed(&t.language, &t.stream.language), changed(&t.title, &t.stream.title), flags);
     }
@@ -700,17 +735,30 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
     if let Some(title) = s.container_title.clone().or_else(|| naming::container_title(&info.path)) {
         a.extend(["-metadata".into(), format!("title={title}")]);
     }
-    if dovi.is_some() {
-        // Video stiže iz pipe-a (ulaz 1), audio / titlovi iz izvora (ulaz 0). Dok SVT ne
-        // izbaci prvi kadar (4K: ~25 s), ulaz 0 niko ne koči i audio odmakne ~15 min; uz
-        // podrazumevanih 10 s muxer bi ga upisao pre videa (loše isprepletan fajl — posle
-        // seek-a nema zvuka). 0 = muxer čeka sve tokove (izmereno: RAM isti).
-        a.extend(["-max_interleave_delta".into(), "0".into()]);
-    }
     a.extend(["-f".into(), "matroska".into(), part.to_string_lossy().into_owned()]);
 
     let fps = src.fps.filter(|f| f.is_finite() && *f > 0.0);
-    Ok(EncodePlan { args: a, output, part, duration, fps, video, audio: audio_summary(&r.audio), warnings, dovi, chapters_file })
+    let (args, mux) = match &video_tmp {
+        Some(tmp) => {
+            enc.extend(["-f".into(), "matroska".into(), tmp.to_string_lossy().into_owned()]);
+            (enc, Some(a))
+        }
+        None => (a, None),
+    };
+    Ok(EncodePlan {
+        args,
+        output,
+        part,
+        duration,
+        fps,
+        video,
+        audio: audio_summary(&r.audio),
+        warnings,
+        dovi,
+        mux,
+        video_tmp,
+        chapters_file,
+    })
 }
 
 /// Video deo komande (filter + enkoder) — isti za pravi enkod i test enkode analize.
@@ -997,14 +1045,24 @@ mod tests {
             ..Default::default()
         };
         let p = build(&i, &s, "/v/Film_(1).mkv".into()).unwrap();
+        // Prolaz 1: SAMO video iz pipe-a u privremeni fajl (bez izvora kao ulaza, bez audia).
         let a = &p.args;
-        assert!(has(a, &["-f", "hevc", "-r", "24000/1001", "-i", "pipe:0", "-map", "1:v:0"]));
-        assert!(!has(a, &["-map", "0:0"]));
+        assert!(has(a, &["-f", "hevc", "-r", "24000/1001", "-i", "pipe:0", "-map", "0:v:0", "-filter:v:0", "crop=1920:800:0:140"]));
         assert!(has(a, &["-dolbyvision", "1"]));
-        // Dva ulaza: muxer mora da čeka video, inače audio iz ulaza 0 ode minutima napred.
-        assert!(has(a, &["-max_interleave_delta", "0", "-f", "matroska"]));
-        // Audio i dalje iz izvora (ulaz 0).
-        assert!(has(a, &["-map", "0:1", "-c:a:0", "copy"]));
+        assert!(has(a, &["-f", "matroska", "/v/Film_(1).mkv.video.part"]));
+        assert_eq!(a.iter().filter(|x| *x == "-i").count(), 1);
+        assert!(!a.iter().any(|x| x.starts_with("-c:a") || x == "-max_interleave_delta"));
+        assert_eq!(p.video_tmp.as_deref(), Some(std::path::Path::new("/v/Film_(1).mkv.video.part")));
+        // Prolaz 2: izvor (0) + video (1, kopija) → .part; audio i titlovi iz izvora.
+        let m = p.mux.as_ref().unwrap();
+        assert!(has(m, &["-i", "/v/Film.mkv", "-i", "/v/Film_(1).mkv.video.part"]));
+        assert!(has(m, &["-map", "1:v:0", "-c:v", "copy"]));
+        assert!(has(m, &["-map", "0:1", "-c:a:0", "copy"]));
+        // Titlovi iz zasebno otvorenog izvora (ulaz 2) — inače retki titl drži audio ispred videa.
+        assert!(has(m, &["-i", "/v/Film_(1).mkv.video.part", "-i", "/v/Film.mkv"]));
+        assert!(has(m, &["-map", "2:3", "-c:s:0", "copy"]));
+        assert!(has(m, &["-f", "matroska", "/v/Film_(1).mkv.part"]));
+        assert!(!m.iter().any(|x| x == "-dolbyvision" || x == "-filter:v:0" || x == "-max_interleave_delta"));
         let d = p.dovi.unwrap();
         assert_eq!(d.convert, ["-m", "2", "--crop", "convert", "--discard", "-", "-o", "/dev/stdout"]);
         assert!(has(&d.extract, &["-map", "0:0", "-c:v", "copy", "-bsf:v", "hevc_mp4toannexb", "-f", "hevc", "-"]));

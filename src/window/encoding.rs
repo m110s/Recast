@@ -389,7 +389,7 @@ impl Window {
                 return self.fail(item, &format!("Could not write the chapters: {e}"));
             }
         }
-        let (running, rx) = run::start(p.args.clone(), p.duration, p.fps, p.dovi.clone());
+        let (running, rx) = run::start(p.args.clone(), p.duration, p.fps, p.dovi.clone(), p.mux.clone().zip(p.video_tmp.clone()));
         // Za kalibraciju procene: vreme samog enkoda (bez ffprobe-a / analize pre njega).
         let encode_started = Instant::now();
         let mut last_frame = 0u64;
@@ -430,7 +430,10 @@ impl Window {
                     if fps > 0.0 {
                         parts.push(format!("{fps:.1} fps"));
                     }
-                    if speed > 0.0 {
+                    if pr.muxing {
+                        parts.push("adding audio and subtitles".into());
+                    }
+                    if speed > 0.0 && !pr.muxing {
                         parts.push(format!("{speed:.2}×"));
                         parts.push(format!("{} left", format_duration((p.duration - pr.out_time).max(0.0) / speed)));
                     }
