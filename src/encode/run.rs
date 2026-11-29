@@ -97,6 +97,14 @@ impl Running {
             .is_ok_and(|s| s.success())
     }
 
+    /// Prioritet iz Preferences za procese koji već rade (sve niti). Vraća `false` kad
+    /// nije prošlo (podizanje prioriteta korisnik ne sme — važi od sledećeg videa).
+    pub fn apply_priority(&self, p: crate::settings::EncodePriority) -> bool {
+        let mut pids: Vec<u32> = self.child.lock().unwrap().as_ref().map(|c| c.id()).into_iter().collect();
+        pids.extend(self.pre.lock().unwrap().iter().map(|c| c.id()));
+        pids.into_iter().fold(true, |ok, pid| crate::util::renice_process(pid, p.nice(), p.io()) && ok)
+    }
+
     pub fn is_cancelled(&self) -> bool {
         *self.cancelled.lock().unwrap()
     }
@@ -137,7 +145,7 @@ type PreErr = Vec<(&'static str, std::thread::JoinHandle<String>)>;
 
 /// ffmpeg (HEVC tok) | dovi_tool → stdout dovi_tool-a ide glavnom ffmpeg-u.
 fn start_dovi(d: &DoviPipe, r: &Running) -> Result<(Stdio, PreErr), String> {
-    let mut extract = Command::new("ffmpeg")
+    let mut extract = crate::util::encode_priority(&mut Command::new("ffmpeg"))
         .args(&d.extract)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -147,7 +155,7 @@ fn start_dovi(d: &DoviPipe, r: &Running) -> Result<(Stdio, PreErr), String> {
     let ex_out = extract.stdout.take().ok_or("no stdout")?;
     let ex_err = collect(extract.stderr.take().ok_or("no stderr")?);
     r.pre.lock().unwrap().push(extract);
-    let mut convert = match Command::new("dovi_tool")
+    let mut convert = match crate::util::encode_priority(&mut Command::new("dovi_tool"))
         .args(&d.convert)
         .stdin(Stdio::from(ex_out))
         .stdout(Stdio::piped())
@@ -174,7 +182,7 @@ fn run(args: &[String], duration: f64, fps: Option<f64>, dovi: Option<&DoviPipe>
         Some(d) => start_dovi(d, r)?,
         None => (Stdio::null(), Vec::new()),
     };
-    let mut child = Command::new("ffmpeg")
+    let mut child = crate::util::encode_priority(&mut Command::new("ffmpeg"))
         .args(args)
         .stdin(stdin)
         .stdout(Stdio::piped())

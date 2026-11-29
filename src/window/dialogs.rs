@@ -95,6 +95,14 @@ impl Window {
     /// Preferences su promenile Auto pravila: opisi u redu, traka posla i kartice posla
     /// u radu iznova (poslovi u redu ih koriste pri enkodu — Auto se razrešava tada).
     pub(super) fn rules_changed(&self) {
+        // Prioritet enkoda i za video koji se upravo enkodira (niži uvek prolazi, viši
+        // korisnik ne sme da podigne — tada važi od sledećeg videa).
+        if let Some(r) = self.imp().running.borrow().as_ref() {
+            let p = settings::get().encode_priority;
+            if !r.apply_priority(p) {
+                self.toast("The higher encoding priority applies from the next video");
+            }
+        }
         for group in self.queued_groups() {
             group.refresh_summary();
         }
@@ -450,6 +458,7 @@ fn general_page(mark: Rc<dyn Fn()>) -> adw::PreferencesPage {
     }
     {
         let tag_row = tag_row.clone();
+        let mark = mark.clone();
         tag_reset.connect_clicked(move |_| {
             tag_row.set_text(settings::DEFAULT_OUTPUT_NAME_TAG);
             settings::update(|s| s.output_name_tag = settings::DEFAULT_OUTPUT_NAME_TAG.to_string());
@@ -460,6 +469,29 @@ fn general_page(mark: Rc<dyn Fn()>) -> adw::PreferencesPage {
     output.add(&tag_row);
     output.add(&fields_row);
     page.add(&output);
+
+    // Performance: prioritet enkoda (korisnik 2026-11-29: „neka radi pola sata duže, ali
+    // da može da se radi na kompu“). Podrazumevano Low (`nice` 10).
+    let performance = group("Performance", None);
+    let current = settings::EncodePriority::ALL.iter().position(|p| *p == cfg.encode_priority).unwrap_or(1) as u32;
+    let labels: Vec<&str> = settings::EncodePriority::ALL.iter().map(|p| p.label()).collect();
+    let priority = combo_row(
+        "Encoding Priority",
+        "Lower keeps the computer responsive — the encode slows down only while you use it",
+        &labels,
+        current,
+    );
+    priority.set_tooltip_text(Some(
+        "Normal: the encode competes with everything else.\nLow: other programs come first, the encode uses the rest of the CPU and disk.\nLowest: encodes almost only when the computer is idle.\nLowering also applies to the video being encoded; raising applies from the next video.",
+    ));
+    super::tracks_page::set_combo_factories(&priority, |s| s.to_string());
+    priority.connect_selected_notify(move |c| {
+        let p = settings::EncodePriority::ALL[c.selected().min(2) as usize];
+        settings::update(|s| s.encode_priority = p);
+        mark();
+    });
+    performance.add(&priority);
+    page.add(&performance);
 
     page
 }

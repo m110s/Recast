@@ -51,6 +51,49 @@ impl ColorScheme {
     }
 }
 
+/// Prioritet enkoda prema ostalim programima (Preferences › General › Performance;
+/// korisnik 2026-11-29: „neka radi pola sata duže, ali da može da se radi na kompu“).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EncodePriority {
+    Normal,
+    /// `nice` 10 + niži prioritet diska: drugi programi imaju prednost, enkod uzima ostatak.
+    #[default]
+    Low,
+    /// `nice` 19 + disk samo kad je slobodan.
+    Lowest,
+}
+
+impl EncodePriority {
+    pub const ALL: [Self; 3] = [Self::Normal, Self::Low, Self::Lowest];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Normal => "Normal",
+            Self::Low => "Low (recommended)",
+            Self::Lowest => "Lowest",
+        }
+    }
+
+    /// `nice` vrednost procesa.
+    pub fn nice(self) -> i32 {
+        match self {
+            Self::Normal => 0,
+            Self::Low => 10,
+            Self::Lowest => 19,
+        }
+    }
+
+    /// I/O prioritet (`ioprio`): klasa (2 = best-effort, 3 = idle) i nivo (0–7).
+    pub fn io(self) -> (i32, i32) {
+        match self {
+            Self::Normal => (2, 4),
+            Self::Low => (2, 7),
+            Self::Lowest => (3, 0),
+        }
+    }
+}
+
 /// Nepoznata/nedostajuća polja dobijaju podrazumevanu vrednost, pa stari fajl ostaje validan.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -68,6 +111,8 @@ pub struct Settings {
     pub output_name_pattern: String,
     /// `{tag}` u imenu izlaza (potpis na kraju; prazno = bez njega).
     pub output_name_tag: String,
+    /// Prioritet enkoda (glavni ffmpeg i DV lanac); analiza nikad nije iznad njega.
+    pub encode_priority: EncodePriority,
     /// Verzija fajla podešavanja (migracije). Fajl bez nje = 0.
     #[serde(default)]
     pub version: u32,
@@ -164,6 +209,7 @@ impl Default for Settings {
             output_folder: None,
             output_name_pattern: DEFAULT_OUTPUT_NAME_PATTERN.to_string(),
             output_name_tag: DEFAULT_OUTPUT_NAME_TAG.to_string(),
+            encode_priority: EncodePriority::Low,
             version: SETTINGS_VERSION,
             encoder: EncoderKind::SvtAv1,
             encoder_auto: false,

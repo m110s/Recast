@@ -3,18 +3,56 @@
 use std::cmp::Ordering;
 
 /// ffmpeg za analizu (kadrovi, interlace, šum, probni enkod) radi sa nižim prioritetom
-/// (`nice` 10): 4 procesa koji dekoduju 4K zauzmu sva jezgra, pa su UI nit i compositor
-/// čekali CPU (animacija je seckala pri otvaranju novog videa). Kad je CPU inače slobodan,
-/// analiza ne gubi ništa.
+/// (`nice` 10, a nikad iznad prioriteta enkoda iz Preferences): 4 procesa koji dekoduju
+/// 4K zauzmu sva jezgra, pa su UI nit i compositor čekali CPU (animacija je seckala pri
+/// otvaranju novog videa). Kad je CPU inače slobodan, analiza ne gubi ništa.
 pub fn background(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    let encode = crate::settings::get().encode_priority;
+    let nice = encode.nice().max(10);
+    let io = encode.io().max((2, 7));
+    with_priority(cmd, nice, io)
+}
+
+/// Prioritet enkoda iz Preferences (glavni ffmpeg, DV lanac).
+pub fn encode_priority(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    let p = crate::settings::get().encode_priority;
+    with_priority(cmd, p.nice(), p.io())
+}
+
+/// `nice` i I/O prioritet deteta (u `pre_exec`, pre exec-a — niti koje ffmpeg / SVT
+/// naprave posle nasleđuju).
+fn with_priority(cmd: &mut std::process::Command, nice: i32, (class, level): (i32, i32)) -> &mut std::process::Command {
     use std::os::unix::process::CommandExt;
-    // SAFETY: setpriority je async-signal-safe; poziva se u detetu posle fork-a.
+    // SAFETY: setpriority i ioprio_set su sistemski pozivi bez alokacije (async-signal-safe);
+    // pozivaju se u detetu posle fork-a.
     unsafe {
-        cmd.pre_exec(|| {
-            libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+        cmd.pre_exec(move || {
+            if nice > 0 {
+                libc::setpriority(libc::PRIO_PROCESS, 0, nice);
+            }
+            libc::syscall(libc::SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0, (class << 13) | level);
             Ok(())
         })
     }
+}
+
+const IOPRIO_WHO_PROCESS: libc::c_int = 1;
+
+/// Promena prioriteta procesa koji već radi (sve njegove niti — `nice` je na Linux-u po
+/// niti). Niži prioritet uvek prolazi; viši ne (korisnik nema pravo da ga podigne) — tada
+/// važi od sledećeg videa. Vraća `false` ako nešto nije prošlo.
+pub fn renice_process(pid: u32, nice: i32, (class, level): (i32, i32)) -> bool {
+    let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else { return false };
+    let mut ok = true;
+    for t in tasks.flatten() {
+        let Some(tid) = t.file_name().to_str().and_then(|s| s.parse::<libc::id_t>().ok()) else { continue };
+        // SAFETY: obični sistemski pozivi nad tid-om našeg deteta.
+        unsafe {
+            ok &= libc::setpriority(libc::PRIO_PROCESS, tid, nice) == 0;
+            ok &= libc::syscall(libc::SYS_ioprio_set, IOPRIO_WHO_PROCESS, tid, (class << 13) | level) == 0;
+        }
+    }
+    ok
 }
 
 /// Dug blokirajući posao (ffmpeg: kadrovi, interlace, šum, probni enkod) u SOPSTVENOJ niti,
