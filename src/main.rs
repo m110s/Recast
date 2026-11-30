@@ -5,6 +5,7 @@ mod catalog_iso639_3;
 mod config;
 mod encode;
 mod media;
+mod player;
 mod queue;
 mod recent;
 mod settings;
@@ -46,7 +47,9 @@ fn main() -> glib::ExitCode {
         app.set_accels_for_action("win.preferences", &["<Control>comma"]);
         app.set_accels_for_action("win.shortcuts", &["<Control>question"]);
         app.set_accels_for_action("win.sidebar-tab::files", &["<Alt>1"]);
-        app.set_accels_for_action("win.sidebar-tab::info", &["<Alt>2"]);
+        app.set_accels_for_action("win.sidebar-tab::videos", &["<Alt>2"]);
+        app.set_accels_for_action("win.prev-video", &["<Alt>Page_Up"]);
+        app.set_accels_for_action("win.next-video", &["<Alt>Page_Down"]);
         app.set_accels_for_action("win.sidebar-tab::queue", &["<Alt>3"]);
         // Spisak u Keyboard Shortcuts: src/window/dialogs.rs.
         settings::get().color_scheme.apply();

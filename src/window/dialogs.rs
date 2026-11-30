@@ -134,6 +134,8 @@ impl Window {
                 ("Add Folders", "<Control>o"),
                 ("Add Files", "<Control><Shift>o"),
                 ("Add Job to Queue", "<Control>Return"),
+                ("Previous Video", "<Alt>Page_Up"),
+                ("Next Video", "<Alt>Page_Down"),
                 ("Clear Queue", "<Control><Shift>Delete"),
                 ("Recent", "<Control><Shift>r"),
                 ("System Check", "<Control>i"),
@@ -147,10 +149,21 @@ impl Window {
             "Sidebar",
             &[
                 ("Files", "<Alt>1"),
-                ("Info", "<Alt>2"),
+                ("Videos", "<Alt>2"),
                 ("Queue", "<Alt>3"),
-                ("Remove Job from Queue", "Delete"),
-                ("Return Job to Work", "Return"),
+                ("Open Video / Job", "Return"),
+                ("Remove from the List / Queue", "Delete"),
+            ],
+        );
+        // Overview: kadar (src/window/preview.rs) — kad je fokus u kartici.
+        section(
+            "Overview",
+            &[
+                ("Previous / Next Frame", "Left Right"),
+                ("Crop Overlay", "c"),
+                ("1:1 View", "1"),
+                ("Open in Player", "p"),
+                ("Back from the Frame Grid", "Escape"),
             ],
         );
         // Prečice explorera (src/sidebar/file_browser.rs, setup_shortcuts) — važe kad je fokus u listi.
@@ -492,6 +505,31 @@ fn general_page(mark: Rc<dyn Fn()>) -> adw::PreferencesPage {
     });
     performance.add(&priority);
     page.add(&performance);
+
+    // Player: „Open in Player“ u Overview-u (korisnik 2026-11-30: podrazumevani plejer
+    // sistema ili jedan od instaliranih). Samo instalirani su u meniju.
+    let player_group = group("Player", None);
+    let players = crate::player::Player::available();
+    let labels: Vec<String> = players.iter().map(|p| p.label()).collect();
+    let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let current = players.iter().position(|p| *p == crate::player::Player::current()).unwrap_or(0) as u32;
+    let player_row = combo_row("Open in Player", "", &label_refs, current);
+    let player_subtitle = |p: crate::player::Player| {
+        if p.seeks() {
+            "Overview › Open in Player (P) — starts at the shown frame"
+        } else {
+            "Overview › Open in Player (P) — this player starts at the beginning, not at the shown frame"
+        }
+    };
+    player_row.set_subtitle(player_subtitle(players[current as usize]));
+    super::tracks_page::set_combo_factories(&player_row, |s| s.to_string());
+    player_row.connect_selected_notify(move |c| {
+        let Some(p) = players.get(c.selected() as usize).copied() else { return };
+        c.set_subtitle(player_subtitle(p));
+        settings::update(|s| s.player = p);
+    });
+    player_group.add(&player_row);
+    page.add(&player_group);
 
     page
 }

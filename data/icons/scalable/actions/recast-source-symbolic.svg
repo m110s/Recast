@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Source Details: „i“ u kvadratu (korisnik 2026-11-30: ne „i“ u krugu). -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <path fill="#2e3436" d="M 4 1 C 2.338 1 1 2.338 1 4 L 1 12 C 1 13.662 2.338 15 4 15 L 12 15 C 13.662 15 15 13.662 15 12 L 15 4 C 15 2.338 13.662 1 12 1 Z M 4 2.5 L 12 2.5 C 12.831 2.5 13.5 3.169 13.5 4 L 13.5 12 C 13.5 12.831 12.831 13.5 12 13.5 L 4 13.5 C 3.169 13.5 2.5 12.831 2.5 12 L 2.5 4 C 2.5 3.169 3.169 2.5 4 2.5 Z"/>
+  <rect fill="#2e3436" x="7" y="4" width="2" height="2" rx="1"/>
+  <rect fill="#2e3436" x="7" y="7" width="2" height="5" rx="0.5"/>
+</svg>

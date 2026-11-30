@@ -22,9 +22,33 @@ pub struct Window {
     #[template_child]
     pub files_box: TemplateChild<gtk::Box>,
     #[template_child]
-    pub info_stack: TemplateChild<gtk::Stack>,
+    pub videos_page: TemplateChild<adw::ViewStackPage>,
     #[template_child]
-    pub info_content: TemplateChild<gtk::Box>,
+    pub videos_card: TemplateChild<gtk::Frame>,
+    #[template_child]
+    pub videos_list: TemplateChild<gtk::ListBox>,
+    #[template_child]
+    pub videos_count: TemplateChild<gtk::Label>,
+    #[template_child]
+    pub videos_clear: TemplateChild<gtk::Button>,
+    #[template_child]
+    pub videos_queue_all: TemplateChild<gtk::Button>,
+    #[template_child]
+    pub job_header_text: TemplateChild<gtk::Box>,
+    #[template_child]
+    pub job_title: TemplateChild<gtk::Label>,
+    #[template_child]
+    pub job_facts: TemplateChild<gtk::Label>,
+    #[template_child]
+    pub job_nav: TemplateChild<gtk::Box>,
+    #[template_child]
+    pub job_apply: TemplateChild<gtk::Button>,
+    #[template_child]
+    pub job_position: TemplateChild<gtk::Label>,
+    #[template_child]
+    pub job_source_popover: TemplateChild<gtk::Popover>,
+    #[template_child]
+    pub job_source_box: TemplateChild<gtk::Box>,
     #[template_child]
     pub queue_list: TemplateChild<gtk::ListBox>,
     #[template_child]
@@ -92,12 +116,15 @@ pub struct Window {
 
     /// Red: grupe poslova (`JobGroup` — film ili sezona), zamrznuta podešavanja.
     pub queue: OnceCell<gio::ListStore>,
-    /// Posao u radu (centar + Info); nije u redu dok se ne klikne Add to Queue.
+    /// Tab Videos: svi otvoreni videi (`JobGroup`), svaki sa svojim podešavanjima. Posao
+    /// u redu je ISTI objekat u obe liste (oznaka „In queue“).
+    pub videos: OnceCell<gio::ListStore>,
+    /// Redovi taba Videos (isti redosled kao `videos`) — stanje se menja na mestu.
+    pub(super) video_rows: RefCell<Vec<super::videos_tab::VideoRow>>,
+    /// Spisak traka izabranog videa (Audio / Subs) je raširen — pamti se dok aplikacija radi.
+    pub videos_tracks_open: Cell<(bool, bool)>,
+    /// Posao u centru (iz liste Videos ili iz reda).
     pub work: RefCell<Option<JobGroup>>,
-    /// Posao je vraćen iz reda (dvoklik) sa ove pozicije — tu se i vraća.
-    pub work_origin: Cell<Option<u32>>,
-    /// Korisnik je nešto promenio (npr. šablon-epizodu) — zamena posla pita šta s tim.
-    pub work_dirty: Cell<bool>,
     /// Prikazani posao je već u redu (posle Add to Queue ili klika na posao u Queue tabu);
     /// prva izmena pravi kopiju (`fork_queued_work`), posao u redu se ne menja.
     pub work_queued: Cell<bool>,
@@ -112,10 +139,6 @@ pub struct Window {
     pub probing: Cell<bool>,
     /// Petlja provere epizoda (kadrovi + crop šablona i dve nasumične) radi.
     pub checking: Cell<bool>,
-    /// Info tab: lista epizoda je izgrađena za ovaj posao (vidi `fill_info`).
-    pub info_work_key: RefCell<String>,
-    pub info_episodes: RefCell<Option<gtk::ListBox>>,
-    pub info_episode_box: RefCell<Option<gtk::Box>>,
     /// Red se enkodira (Start Queue … kraj ili Stop).
     pub encoding: Cell<bool>,
     pub stop_requested: Cell<bool>,
@@ -148,12 +171,12 @@ pub struct Window {
     pub system: OnceCell<SystemInfo>,
     /// Files tab (explorer + Bookmarks); drži ih žive.
     pub files_tab: RefCell<Option<FilesTab>>,
-    /// Info tab je izgrađen za ovo stanje (putanja|stanje|crop|…) — vidi `fill_info`.
-    /// Vrednost reda Crop u Info tabu — menja se na mestu (`fill_info`).
-    pub info_crop_label: RefCell<Option<gtk::Label>>,
+    /// Source Details (popover u zaglavlju posla) je izgrađen za ovo stanje — vidi `fill_info`.
     pub info_key: RefCell<String>,
-    /// „ffprobe Details“ u Info tabu je otvoren (pamti se dok aplikacija radi).
+    /// „ffprobe Details“ u Source Details je otvoren (pamti se dok aplikacija radi).
     pub info_details_open: Cell<bool>,
+    /// Zatvaranje posle potvrde „Close Recast?“ (videi sa izmenama koje nisu u redu).
+    pub force_close_edits: Cell<bool>,
     /// Redovi Recent popover-a (indeks reda → šta otvara; None = ne može da se otvori).
     pub recent_rows: RefCell<Vec<Option<super::recent_popover::RecentTarget>>>,
     /// Folderi u Recent-u čiji je spisak videa skupljen (pamti se dok aplikacija radi).
@@ -208,6 +231,28 @@ impl ObjectSubclass for Window {
                 }
             });
         }
+        // Tab Videos (parametar: pozicija u listi) i ‹ › u zaglavlju posla.
+        for (name, f) in [
+            ("win.video-open", super::Window::open_video as fn(&super::Window, u32)),
+            ("win.video-queue", super::Window::video_queue),
+            ("win.video-remove", super::Window::video_remove),
+            ("win.video-apply", super::Window::video_apply),
+        ] {
+            klass.install_action(name, Some(glib::VariantTy::UINT32), move |win, _, param| {
+                if let Some(pos) = param.and_then(|p| p.get::<u32>()) {
+                    f(win, pos);
+                }
+            });
+        }
+        klass.install_action("win.videos-clear", None, |win, _, _| win.confirm_clear_videos());
+        klass.install_action("win.videos-queue-all", None, |win, _, _| win.queue_all_videos());
+        klass.install_action("win.apply-settings", None, |win, _, _| {
+            if let Some(g) = win.work() {
+                win.apply_settings_dialog(g);
+            }
+        });
+        klass.install_action("win.prev-video", None, |win, _, _| win.step_video(-1));
+        klass.install_action("win.next-video", None, |win, _, _| win.step_video(1));
         klass.install_action("win.about", None, |win, _, _| win.show_about());
         klass.install_action("win.system-check", None, |win, _, _| win.show_system_dialog());
         for (name, f) in [
@@ -253,6 +298,11 @@ impl WindowImpl for Window {
         let win = self.obj();
         if win.is_encoding() && !self.force_close.get() {
             win.confirm_close_while_encoding();
+            return glib::Propagation::Stop;
+        }
+        // Videi sa izmenama koje nisu u redu se ne čuvaju (svaki start je čist) — pitaj.
+        if !self.force_close.get() && !self.force_close_edits.get() && win.unsaved_videos() > 0 {
+            win.confirm_close_with_edits();
             return glib::Propagation::Stop;
         }
         win.save_window_state();

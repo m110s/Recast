@@ -254,6 +254,31 @@ button.frame-position {
   min-height: 28px;
 }
 
+/* Zaglavlje posla: mala pravougaona dugmad 28×28 (Source Details, ‹ ›). */
+button.job-header-button,
+menubutton.job-header-button > button {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border-radius: 6px;
+}
+
+/* Alati u kadru (Crop Overlay / 1:1 / Open in Player): male pravougaone OSD ikonice. */
+button.frame-tool {
+  min-width: 32px;
+  min-height: 28px;
+  padding: 0 4px;
+  border-radius: 8px;
+}
+
+/* Crop ovog kadra, gore levo u kadru. */
+label.frame-info {
+  padding: 4px 10px;
+  border-radius: 8px;
+  color: white;
+  background-color: rgba(0, 0, 0, 0.65);
+}
+
 /* Mreža sličica: neprovidna crna (inače se tokom klizanja kroz razmake vidi kadar
  * ispod, koji na kraju naglo nestane — treptaj). */
 grid.frame-grid {

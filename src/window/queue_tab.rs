@@ -55,6 +55,9 @@ impl Window {
         self.update_queue_header();
         self.refresh_queue_list(&self.queued_groups());
         self.sync_browser_marks();
+        // Oznaka „In queue“ u listi Videos, ‹ › za posao otvoren iz reda.
+        self.refresh_video_rows();
+        self.update_job_nav();
     }
 
     /// „9 videos · 125 GB“ u zaglavlju, badge na tabu, dugmad (i posle ffprobe-a).
@@ -131,7 +134,7 @@ impl Window {
             .build();
         body.append(&header);
         // Film: samo podešavanja konverzije i na kraju stanje (podaci o izvoru su u
-        // Info tabu — korisnik 2026-11-27). Sezona: „Season 1 · 8 episodes“.
+        // Source Details — korisnik 2026-11-27). Sezona: „Season 1 · 8 episodes“.
         if group.is_season() {
             body.append(&summary);
         }

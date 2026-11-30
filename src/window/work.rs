@@ -17,11 +17,6 @@ use crate::{
     util::{format_duration, format_fps, format_size},
 };
 
-/// Sezone (epizode jedne sezone kao grupa sa šablonom i proverom dve epizode) su
-/// napredna opcija za kasnije (korisnik 2026-11-26: prvo da radi fajl po fajl).
-/// Kod ostaje; `true` ih vraća.
-const SEASONS: bool = false;
-
 impl Window {
     // ------------------------------------------------------------ spiskovi
 
@@ -37,12 +32,16 @@ impl Window {
         self.imp().work.borrow().clone()
     }
 
-    /// Posao u radu pa red — redosled za ffprobe petlju (posao koji je i u redu samo jednom).
+    /// Posao u radu, lista Videos, pa red — redosled za ffprobe petlju (posao koji je u
+    /// više lista samo jednom).
     pub(super) fn all_items(&self) -> Vec<QueueItem> {
-        let work = self.work();
-        let mut v = work.as_ref().map(|g| g.items()).unwrap_or_default();
-        v.extend(self.queued_groups().iter().filter(|g| Some(*g) != work.as_ref()).flat_map(|g| g.items()));
-        v
+        let mut groups: Vec<JobGroup> = self.work().into_iter().collect();
+        for g in self.video_groups().into_iter().chain(self.queued_groups()) {
+            if !groups.contains(&g) {
+                groups.push(g);
+            }
+        }
+        groups.iter().flat_map(|g| g.items()).collect()
     }
 
     /// Prikazani posao je već u redu (Add to Queue ga ne sklanja iz centra).
@@ -57,108 +56,128 @@ impl Window {
     // ------------------------------------------------------------ dodavanje
 
     /// Skenirani fajlovi → poslovi (vidi `add_paths_as`).
+    /// - `Work` (dvoklik, DnD, dijalozi, Recent): svi fajlovi idu u listu Videos (svaki
+    ///   svoj posao), prvi se prikaže. Fajl koji je već u listi se samo prikaže; fajl koji
+    ///   je u redu ulazi u listu kao isti posao (oznaka „In queue“).
+    /// - `Queue` (Ctrl + dvoklik): sve direktno u red sa Auto podešavanjima (video iz
+    ///   liste Videos ide u red sa svojim podešavanjima).
     pub(super) fn add_files(&self, files: Vec<PathBuf>, mode: AddMode) {
-        let queued: HashSet<PathBuf> = self.queued_items().iter().map(|i| i.path_buf()).collect();
-        let in_work: Vec<QueueItem> = self.work().map(|g| g.items()).unwrap_or_default();
-        let first = files[0].clone();
-
-        if mode == AddMode::Work {
-            // Već u radu: samo ga prikaži.
-            if let Some(item) = in_work.iter().find(|i| i.path_buf() == first) {
-                self.show_sidebar_tab("info");
-                self.show_item(Some(item.clone()));
-                self.imp().split_view.set_show_content(true);
-                return;
-            }
-            // Već u redu: njegov posao se vraća u rad.
-            if queued.contains(&first) {
-                if let Some(pos) = self.queued_groups().iter().position(|g| g.items().iter().any(|i| i.path_buf() == first)) {
-                    self.edit_queued_showing(pos as u32, Some(first));
+        let has = |g: &JobGroup, p: &PathBuf| g.items().iter().any(|i| i.path_buf() == *p);
+        if mode == AddMode::Queue {
+            let queued: HashSet<PathBuf> = self.queued_items().iter().map(|i| i.path_buf()).collect();
+            let mut added = Vec::new();
+            for path in files.into_iter().filter(|p| !queued.contains(p)) {
+                match self.video_groups().into_iter().find(|g| has(g, &path)) {
+                    Some(g) if self.work().as_ref() == Some(&g) => {
+                        self.queue_work();
+                        added.push(g);
+                    }
+                    Some(g) => {
+                        g.freeze();
+                        g.reset_encode();
+                        self.queue().append(&g);
+                        added.push(g);
+                    }
+                    None => {
+                        let g = JobGroup::new(grouping::single(path));
+                        g.freeze();
+                        g.reset_encode();
+                        self.queue().append(&g);
+                        added.push(g);
+                    }
                 }
-                return;
             }
-        }
-
-        let fresh: Vec<PathBuf> = files
-            .into_iter()
-            .filter(|p| !queued.contains(p) && !in_work.iter().any(|i| i.path_buf() == *p))
-            .collect();
-        let plans = if SEASONS { grouping::plan(fresh) } else { fresh.into_iter().map(grouping::single).collect() };
-        let mut groups: Vec<JobGroup> = plans.into_iter().map(JobGroup::new).collect();
-        if groups.is_empty() {
-            self.toast("Already in the queue");
-            return;
-        }
-
-        let to_work = (mode == AddMode::Work).then(|| groups.remove(0));
-        if !groups.is_empty() {
-            for g in &groups {
-                g.freeze();
-                g.reset_encode();
-            }
-            self.queue().extend_from_slice(&groups);
             self.ensure_probing();
-            let names = match groups.as_slice() {
-                [g] => format!("“{}”", g.title()),
-                gs => format!("{} jobs", gs.len()),
-            };
-            self.toast(&if to_work.is_some() {
-                format!("Also added to the queue: {names}")
-            } else {
-                format!("Added to queue: {names}")
+            self.toast(&match added.as_slice() {
+                [] => "Already in the queue".to_string(),
+                [g] => format!("Added to queue: “{}”", g.title()),
+                gs => format!("Added to queue: {} videos", gs.len()),
             });
-        }
-        if let Some(group) = to_work {
-            // Prvo ffprobe (~0.1–0.3 s), pa prikaz: kadar se odmah pojavi u pravoj razmeri.
-            // Ranije se prikazivao kao 16:9 dok ffprobe ne stigne, pa se skupljao (2.39:1)
-            // i sve ispod je skakalo.
-            match group.template().filter(|i| i.state() == ItemState::Pending) {
-                Some(item) => {
-                    glib::spawn_future_local(clone!(
-                        #[weak(rename_to = win)]
-                        self,
-                        async move {
-                            win.probe_item(&item).await;
-                            win.replace_work(move |win| win.set_work(group, None, None));
-                        }
-                    ));
-                }
-                None => self.replace_work(move |win| win.set_work(group, None, None)),
-            }
-        }
-    }
-
-    /// Dvoklik na posao u Queue tabu (ili meni „Return to Work“).
-    pub(super) fn edit_queued(&self, pos: u32) {
-        self.edit_queued_showing(pos, None);
-    }
-
-    fn edit_queued_showing(&self, pos: u32, show: Option<PathBuf>) {
-        let Some(group) = self.queue().item(pos).and_downcast::<JobGroup>() else { return };
-        // Već prikazan (dodat u red i ostao u centru): samo ga pokaži.
-        if self.work_is_queued() && self.work().as_ref() == Some(&group) {
-            self.show_sidebar_tab("info");
-            let item = show.and_then(|path| group.items().into_iter().find(|i| i.path_buf() == path));
-            if let Some(item) = item {
-                self.show_item(Some(item));
-            }
-            self.imp().split_view.set_show_content(true);
             return;
         }
-        // Klik na posao u Queue tabu (korisnik 2026-11-28): posao OSTAJE u redu i prikazuje
-        // se kao posle Add to Queue — sva podešavanja, stanje i traka napretka. Dok se
-        // enkodira samo se gleda (kartice zaključane); izmena inače pravi kopiju
-        // (`fork_queued_work`), koju Add to Queue vraća na isto mesto.
-        let from_queue_tab = show.is_none();
-        self.replace_work(move |win| {
-            let item = show.and_then(|path| group.items().into_iter().find(|i| i.path_buf() == path));
-            win.set_work(group, None, item);
-            win.watch_queued_work();
-            // Klik u Queue tabu: sidebar ostaje na redu (lako se prelazi s posla na posao).
-            if from_queue_tab {
-                win.show_sidebar_tab("queue");
+
+        let mut first: Option<JobGroup> = None;
+        let mut new: Vec<JobGroup> = Vec::new();
+        for path in files {
+            let group = match self.video_groups().into_iter().chain(new.iter().cloned()).find(|g| has(g, &path)) {
+                Some(g) => g,
+                None => {
+                    let g = self
+                        .queued_groups()
+                        .into_iter()
+                        .find(|g| has(g, &path))
+                        .unwrap_or_else(|| JobGroup::new(grouping::single(path)));
+                    new.push(g.clone());
+                    g
+                }
+            };
+            first.get_or_insert(group);
+        }
+        if !new.is_empty() {
+            self.videos().extend_from_slice(&new);
+            // Prirodan redosled po putanji: epizode iste sezone su zajedno (zaglavlje sezone).
+            self.videos().sort(|a, b| {
+                let path = |o: &glib::Object| {
+                    o.downcast_ref::<JobGroup>()
+                        .and_then(|g| g.template())
+                        .map(|t| t.path_buf().to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                };
+                crate::util::natural_cmp(&path(a), &path(b))
+            });
+            self.ensure_probing();
+            if new.len() > 1 {
+                self.toast(&format!("Added {} videos", new.len()));
             }
-        });
+        }
+        self.show_sidebar_tab("videos");
+        if let Some(group) = first {
+            self.show_group(group);
+            self.imp().split_view.set_show_content(true);
+        }
+    }
+
+    /// Posao u centru (iz liste Videos ili iz reda). Prvo ffprobe (~0.1–0.3 s), pa prikaz:
+    /// kadar se odmah pojavi u pravoj razmeri (ranije 16:9, pa skupljanje na 2.39:1).
+    pub(super) fn show_group(&self, group: JobGroup) {
+        if self.work().as_ref() == Some(&group) {
+            return;
+        }
+        let pending = self.work_template_pending(&group);
+        let show = move |win: &Self| {
+            let queued = win.queue_position(&group).is_some();
+            win.set_work(group, None);
+            if queued {
+                win.watch_queued_work();
+            }
+        };
+        match pending {
+            Some(item) => {
+                glib::spawn_future_local(clone!(
+                    #[weak(rename_to = win)]
+                    self,
+                    async move {
+                        win.probe_item(&item).await;
+                        win.replace_work(show);
+                    }
+                ));
+            }
+            None => self.replace_work(show),
+        }
+    }
+
+    fn work_template_pending(&self, group: &JobGroup) -> Option<QueueItem> {
+        group.template().filter(|i| i.state() == ItemState::Pending)
+    }
+
+    /// Klik na posao u Queue tabu: posao OSTAJE u redu i prikazuje se sa svim
+    /// podešavanjima, stanjem i trakom napretka. Dok se enkodira samo se gleda (kartice
+    /// zaključane); izmena inače pravi kopiju (`fork_queued_work`), koju Add to Queue
+    /// vraća na isto mesto. Sidebar ostaje na redu.
+    pub(super) fn edit_queued(&self, pos: u32) {
+        let Some(group) = self.queue().item(pos).and_downcast::<JobGroup>() else { return };
+        self.show_group(group);
+        self.imp().split_view.set_show_content(true);
     }
 
     /// Red posla prikazanog u centru je izabran u Queue tabu (ostali ne).
@@ -177,29 +196,29 @@ impl Window {
 
     // ------------------------------------------------------------ zamena posla
 
-    /// Pre novog posla: ako trenutni ima promene koje nisu u redu → Add to Queue /
-    /// Discard / Cancel. Bez promena se posao iz reda tiho vraća u red, a nov se odbacuje
-    /// (analiza ostaje u kešu).
+    /// Pre drugog posla. Izmene običnog videa su već u njemu (lista Videos), pa se samo
+    /// prelazi. Izuzetak je izmenjena kopija posla iz reda (`fork_queued_work`): Update
+    /// the Queue / Discard Changes / Cancel.
     fn replace_work(&self, then: impl FnOnce(&Self) + 'static) {
         let Some(group) = self.work() else {
             then(self);
             return;
         };
-        if !self.imp().work_dirty.get() {
-            self.release_work(true, true);
+        if self.imp().work_fork_of.borrow().is_none() {
+            self.release_work(true);
             then(self);
             return;
         }
         let dialog = adw::AlertDialog::builder()
-            .heading("Keep Changes?")
+            .heading("Update the Queued Job?")
             .body(format!(
-                "“{}” has changes that are not in the queue yet. Add it to the queue before opening another job?",
-                group.title()
+                "You changed the settings of “{}”, which is in the queue. Update the queued job before opening another video?",
+                group.template().map(|t| super::videos_tab::video_title(&t)).unwrap_or_else(|| group.title())
             ))
             .close_response("cancel")
             .default_response("queue")
             .build();
-        dialog.add_responses(&[("cancel", "_Cancel"), ("discard", "_Discard"), ("queue", "_Add to Queue")]);
+        dialog.add_responses(&[("cancel", "_Cancel"), ("discard", "_Discard Changes"), ("queue", "_Update the Queue")]);
         dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
         dialog.set_response_appearance("queue", adw::ResponseAppearance::Suggested);
         let then = std::cell::Cell::new(Some(then));
@@ -211,7 +230,7 @@ impl Window {
                 move |_, response| {
                     match response {
                         "queue" => win.queue_work(),
-                        "discard" => win.release_work(true, true),
+                        "discard" => win.release_work(true),
                         _ => return,
                     }
                     if let Some(f) = then.take() {
@@ -223,28 +242,29 @@ impl Window {
         dialog.present(Some(self));
     }
 
-    /// Skida posao iz rada. `back_to_queue`: posao vraćen iz reda ide nazad na svoje
-    /// mesto, sa podešavanjima kakva su bila (promene se odbacuju). `switching`: odmah
-    /// se prikazuje drugi posao — prikaz se ne vraća na prazan ekran (vidi `clear_work_view`).
-    fn release_work(&self, back_to_queue: bool, switching: bool) {
-        let imp = self.imp();
-        // Posao koji je već u redu samo nestaje iz centra.
-        if imp.work_queued.get() {
-            self.clear_work_view(switching);
-            return;
-        }
-        let Some(group) = imp.work.take() else { return };
-        if let (true, Some(pos)) = (back_to_queue, imp.work_origin.take()) {
-            // Šablon iz zamrznutih podešavanja.
-            if let Some(t) = group.settings().template {
-                if let Some(i) = group.items().iter().position(|i| i.path_buf() == t) {
-                    group.set_template(i);
-                }
-            }
-            let pos = pos.min(self.queue().n_items());
-            self.queue().insert(pos, &group);
-        }
+    /// Skida posao iz centra (ostaje u listi Videos / u redu). Izmenjena kopija posla iz
+    /// reda se odbacuje — original se vraća na njeno mesto u listi Videos. `switching`:
+    /// odmah se prikazuje drugi posao — prikaz se ne vraća na prazan ekran (vidi
+    /// `clear_work_view`).
+    fn release_work(&self, switching: bool) {
+        self.restore_fork_original();
         self.clear_work_view(switching);
+    }
+
+    /// Kopija posla iz reda se odbacuje: original (kakav je u redu) nazad u listu Videos.
+    /// Vraća original.
+    fn restore_fork_original(&self) -> Option<JobGroup> {
+        let imp = self.imp();
+        let original = imp.work_fork_of.take()?;
+        if let Some(pos) = self.work().and_then(|copy| self.video_position(&copy)) {
+            self.videos().splice(pos, 1, std::slice::from_ref(&original));
+        }
+        Some(original)
+    }
+
+    /// Prazan centar (Remove All, poslednji video uklonjen).
+    pub(super) fn close_work(&self) {
+        self.release_work(false);
     }
 
     /// Posao više nije u centru. `switching` (prelaz na drugi posao, npr. klik u Queue
@@ -255,8 +275,6 @@ impl Window {
     fn clear_work_view(&self, switching: bool) {
         let imp = self.imp();
         imp.work.replace(None);
-        imp.work_origin.set(None);
-        imp.work_dirty.set(false);
         imp.work_queued.set(false);
         imp.work_fork_of.replace(None);
         for (item, id) in imp.work_watch.take() {
@@ -266,6 +284,9 @@ impl Window {
             return;
         }
         self.sync_queue_selection();
+        self.refresh_video_rows();
+        self.update_job_nav();
+        imp.job_source_popover.popdown();
         self.set_job_pages_locked(false);
         imp.shown.replace(None);
         imp.preview.set_item(None);
@@ -279,11 +300,9 @@ impl Window {
         self.refresh_job_pages(true);
     }
 
-    fn set_work(&self, group: JobGroup, origin: Option<u32>, show: Option<QueueItem>) {
+    fn set_work(&self, group: JobGroup, show: Option<QueueItem>) {
         let imp = self.imp();
         imp.work.replace(Some(group.clone()));
-        imp.work_origin.set(origin);
-        imp.work_dirty.set(false);
         imp.work_queued.set(false);
         imp.work_fork_of.replace(None);
         // Posmatranje enkoda prethodnog posla (npr. Add to Queue iz dijaloga pa prelaz).
@@ -298,8 +317,8 @@ impl Window {
         self.action_set_enabled("win.job-add-to-queue", true);
         self.action_set_enabled("win.job-remove", true);
         self.update_work_buttons();
-        self.show_sidebar_tab("info");
-        imp.split_view.set_show_content(true);
+        self.refresh_video_rows();
+        self.update_job_nav();
         self.update_episode_marks(&group);
         self.imp().tracks.selected.set(None);
         self.show_item(show.or_else(|| group.template()));
@@ -310,20 +329,17 @@ impl Window {
 
     // ------------------------------------------------------------ Add to Queue / Remove
 
-    /// Ctrl+Enter / „Add to Queue“: zamrzni podešavanja i pošalji posao u red (na staro
-    /// mesto ako je vraćen iz reda). Posao OSTAJE u centru (korisnik 2026-11-27: da se
-    /// vidi šta se dešava; sklanja se tek na Close ili kad se otvori drugi), sidebar
-    /// prelazi na Queue. Izmene posle toga idu direktno u posao u redu (dok enkod ne krene).
+    /// Ctrl+Enter / „Add to Queue“: zamrzni podešavanja i pošalji posao u red. Posao
+    /// OSTAJE u centru i u listi Videos (oznaka „In queue“); sidebar ostaje gde je (lako se
+    /// prelazi na sledeći video — korisnik 2026-11-30).
     pub(super) fn queue_work(&self) {
         let imp = self.imp();
         let Some(group) = self.work() else { return };
         if imp.work_queued.get() {
-            self.show_sidebar_tab("queue");
             return;
         }
         group.freeze();
         group.reset_encode();
-        let origin = imp.work_origin.take();
         let what = if group.is_season() { format!(" ({} episodes)", group.len()) } else { String::new() };
         // Izmenjena kopija posla iz reda zamenjuje original na istom mestu; završen
         // original ostaje kao zapis, a original koji se upravo enkodira se ne dira.
@@ -343,16 +359,14 @@ impl Window {
                 format!("The queued “{}” is already being encoded — the changes were added as a new job", group.title())
             }
             _ => {
-                match origin {
-                    Some(pos) => self.queue().insert(pos.min(self.queue().n_items()), &group),
-                    None => self.queue().append(&group),
-                }
+                self.queue().append(&group);
                 format!("Added to queue: {}{what}", group.title())
             }
         };
         self.watch_queued_work();
+        self.refresh_video_rows();
+        self.update_job_nav();
         self.toast(&toast);
-        self.show_sidebar_tab("queue");
     }
 
     /// Posao u centru je (sada) u redu: izmene idu direktno u njega, traka posla prati
@@ -361,7 +375,6 @@ impl Window {
         let imp = self.imp();
         let Some(group) = self.work() else { return };
         imp.work_queued.set(true);
-        imp.work_dirty.set(false);
         for (item, id) in imp.work_watch.take() {
             item.disconnect(id);
         }
@@ -406,13 +419,15 @@ impl Window {
         }
         let shown = imp.shown.borrow().as_ref().and_then(|s| old.position_of(s));
         imp.work.replace(Some(copy.clone()));
-        imp.work_origin.set(None);
         imp.work_queued.set(false);
-        imp.work_dirty.set(true);
         // Ista kartica ostaje (fokus u polju koje se menja) — samo ključ za novu grupu.
         imp.pages_key.replace(self.job_pages_key(&copy));
         imp.shown.replace(None);
         self.show_item(shown.and_then(|p| copy.items().get(p).cloned()).or_else(|| copy.template()));
+        // U listi Videos kopija zauzima mesto originala (Discard Changes ga vraća).
+        if let Some(pos) = self.video_position(&old) {
+            self.videos().splice(pos, 1, std::slice::from_ref(&copy));
+        }
         self.update_work_buttons();
         self.refresh_queue_rows();
         self.sync_queue_selection();
@@ -424,19 +439,31 @@ impl Window {
         true
     }
 
-    /// „Remove“: posao se zatvara bez slanja u red (vraćen iz reda → uklonjen iz reda).
-    /// Za posao koji je već u redu to je „Close“: nestaje iz centra, ostaje u redu. Za
-    /// kopiju posla iz reda „Discard Changes“: posao u redu ostaje kakav je bio.
+    /// Levo dugme trake posla:
+    /// - **Remove** (video van reda) / **Close** (posao u redu): video izlazi iz liste
+    ///   Videos (posao u redu ostaje u redu), prikazuje se susedni video iz liste;
+    /// - **Discard Changes** (kopija posla iz reda): original se vraća i prikazuje.
     pub(super) fn remove_work(&self) {
         let Some(group) = self.work() else { return };
-        let queued = self.imp().work_queued.get();
-        let from_queue = self.imp().work_origin.get().is_some();
-        let fork = self.imp().work_fork_of.borrow().is_some();
-        self.release_work(false, false);
-        if from_queue && !queued {
-            self.toast(&format!("Removed from the queue: {}", group.title()));
-        } else if fork {
-            self.toast(&format!("Changes discarded — “{}” stays in the queue as it was", group.title()));
+        if self.imp().work_fork_of.borrow().is_some() {
+            let original = self.restore_fork_original();
+            self.clear_work_view(true);
+            if let Some(original) = original {
+                let title = original.title();
+                self.show_group(original);
+                self.toast(&format!("Changes discarded — “{title}” stays in the queue as it was"));
+            }
+            return;
+        }
+        let Some(pos) = self.video_position(&group) else {
+            self.close_work();
+            return;
+        };
+        self.videos().remove(pos);
+        let n = self.videos().n_items();
+        match self.videos().item(pos.min(n.saturating_sub(1))).and_downcast::<JobGroup>() {
+            Some(next) if n > 0 => self.show_group(next),
+            _ => self.close_work(),
         }
     }
 
@@ -460,9 +487,14 @@ impl Window {
     /// Dugmad trake posla: Remove / Add to Queue, ili Close / In the Queue za posao u redu.
     fn update_work_buttons(&self) {
         let imp = self.imp();
+        let in_list = self.work().is_some_and(|g| self.video_position(&g).is_some());
         if imp.work_queued.get() {
             imp.job_remove.set_label("Close");
-            imp.job_remove.set_tooltip_text(Some("Close this view — the job stays in the queue (remove it in the Queue tab)"));
+            imp.job_remove.set_tooltip_text(Some(if in_list {
+                "Remove from the Videos list — the job stays in the queue"
+            } else {
+                "Close this view — the job stays in the queue (remove it in the Queue tab)"
+            }));
             imp.job_queue.set_label("In the Queue");
             imp.job_queue.set_tooltip_text(Some(
                 "A change here starts an edited copy — Add to Queue then updates the queued job (not while it is being encoded)",
@@ -479,11 +511,7 @@ impl Window {
             }));
         } else {
             imp.job_remove.set_label("Remove");
-            imp.job_remove.set_tooltip_text(Some(if imp.work_origin.get().is_some() {
-                "Remove this job from the queue"
-            } else {
-                "Close this job without adding it to the queue"
-            }));
+            imp.job_remove.set_tooltip_text(Some("Remove this video from the Videos list — its settings are not kept"));
             imp.job_queue.set_label("Add to Queue");
             imp.job_queue.set_tooltip_text(Some("Freeze these settings and add the job to the queue (Ctrl+Enter)"));
         }
@@ -539,6 +567,7 @@ impl Window {
                 self.update_queue_header();
             }
         }
+        self.refresh_video_rows();
         self.refresh_if_selected(item);
     }
 
@@ -550,7 +579,6 @@ impl Window {
             return;
         }
         group.set_template(i);
-        self.imp().work_dirty.set(true);
         self.update_episode_marks(&group);
         self.fill_info();
         self.update_job_bar();
@@ -709,8 +737,13 @@ impl Window {
         let t_frames = template.as_ref().and_then(|t| t.frames());
         for item in group.items() {
             item.set_note(episode_note(&item));
+            // Video koji nije sezona: `deviation` je napomena posle Apply Settings (šta nije
+            // moglo da se prenese) — ne briše se ovde.
+            if !group.is_season() {
+                continue;
+            }
             let dev = match (&t_info, item.info()) {
-                _ if !group.is_season() || Some(&item) == template.as_ref() => Vec::new(),
+                _ if Some(&item) == template.as_ref() => Vec::new(),
                 (Some(t), Some(i)) => deviations(t, t_frames.as_ref(), &i, item.frames().as_ref()),
                 _ => Vec::new(),
             };

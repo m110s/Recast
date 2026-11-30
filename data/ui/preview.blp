@@ -5,7 +5,8 @@ using Adw 1;
 //   kadar u kartici koja prati razmeru videa (AspectFrame) — strelice ‹ › u kadru,
 //   dole „▦ 3 / 12 · 0:42“ zamenjuje kadar mrežom sličica (4 × 3, ista kartica),
 //   klik na sličicu vraća taj kadar;
-//   red alata (crop ovog kadra, Crop Overlay / 1:1 / Open in Player);
+//   alati u kadru dole desno (Crop Overlay / 1:1 / Open in Player) i crop ovog kadra
+//   gore levo — vidljivi dok je miš iznad kadra;
 //   kartica Analysis (zaglavlje u kartici, kao u sidebaru).
 // Vrh na 24 px ispod zaglavlja, kao ostale kartice (AdwPreferencesPage, Tracks).
 // Kadar NIJE vexpand: dobija prirodnu visinu (širina / razmera), sve je uz vrh, a višak
@@ -182,44 +183,75 @@ template $RecastPreview: Box {
             "frame-position",
           ]
         }
+
+        // Crop ovog kadra (gore levo) — samo dok je miš iznad kadra.
+        [overlay]
+        Revealer frame_info_revealer {
+          halign: start;
+          valign: start;
+          margin-start: 12;
+          margin-top: 12;
+          transition-type: crossfade;
+          can-target: false;
+
+          child: Label frame_label {
+            ellipsize: end;
+
+            styles [
+              "osd",
+              "frame-info",
+              "numeric",
+            ]
+          };
+        }
+
+        // Alati kadra (korisnik 2026-11-30: red ispod kadra je zauzimao mesto, a retko
+        // se koristi) — dole desno, dok je miš iznad kadra. Prečice C / 1 / P.
+        [overlay]
+        Revealer tools_revealer {
+          halign: end;
+          valign: end;
+          margin-end: 12;
+          margin-bottom: 12;
+          transition-type: crossfade;
+
+          child: Box {
+            spacing: 4;
+
+            ToggleButton crop_toggle {
+              icon-name: "recast-crop-symbolic";
+              active: true;
+              tooltip-text: _("Crop Overlay (C) — the suggested crop over the frame");
+
+              styles [
+                "osd",
+                "frame-tool",
+              ]
+            }
+
+            ToggleButton zoom_toggle {
+              icon-name: "zoom-original-symbolic";
+              tooltip-text: _("1:1 (1) — pixel for pixel, to inspect grain and detail");
+
+              styles [
+                "osd",
+                "frame-tool",
+              ]
+            }
+
+            Button player_button {
+              icon-name: "media-playback-start-symbolic";
+              tooltip-text: _("Open in Player (P)");
+
+              styles [
+                "osd",
+                "frame-tool",
+              ]
+            }
+          };
+        }
       };
     };
-  }
-
-  Box {
-    spacing: 12;
-
-    Label frame_label {
-      xalign: 0;
-      hexpand: true;
-      ellipsize: end;
-
-      styles [
-        "dim-label",
-        "numeric",
-      ]
-    }
-
-    Box {
-      homogeneous: true;
-      spacing: 6;
-
-      ToggleButton crop_toggle {
-        label: _("Crop Overlay");
-        active: true;
-        tooltip-text: _("Show the suggested crop over the frame");
-      }
-
-      ToggleButton zoom_toggle {
-        label: _("1:1");
-        tooltip-text: _("Pixel-for-pixel view (to inspect grain and detail)");
-      }
-
-      Button player_button {
-        label: _("Open in Player");
-        tooltip-text: _("Opens the file in mpv at the shown frame");
-      }
-    }
   }
 
   // Analiza — kartica sa zaglavljem kao u sidebaru (Flacsmith stil). Višak visine ispod

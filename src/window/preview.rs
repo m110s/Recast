@@ -236,6 +236,10 @@ mod imp {
         #[template_child]
         pub frame_label: TemplateChild<gtk::Label>,
         #[template_child]
+        pub frame_info_revealer: TemplateChild<gtk::Revealer>,
+        #[template_child]
+        pub tools_revealer: TemplateChild<gtk::Revealer>,
+        #[template_child]
         pub crop_toggle: TemplateChild<gtk::ToggleButton>,
         #[template_child]
         pub zoom_toggle: TemplateChild<gtk::ToggleButton>,
@@ -427,6 +431,28 @@ impl Preview {
             ));
             keys.add_shortcut(gtk::Shortcut::new(gtk::ShortcutTrigger::parse_string(trigger), Some(action)));
         }
+        // Alati kadra: C = Crop Overlay, 1 = 1:1, P = Open in Player (samo nad kadrom).
+        for (trigger, tool) in [("c", 0), ("1|KP_1", 1), ("p", 2)] {
+            let action = gtk::CallbackAction::new(clone!(
+                #[weak(rename_to = this)]
+                self,
+                #[upgrade_or]
+                glib::Propagation::Proceed,
+                move |_, _| {
+                    let imp = this.imp();
+                    if imp.stack.visible_child_name().as_deref() != Some("frame") {
+                        return glib::Propagation::Proceed;
+                    }
+                    match tool {
+                        0 => imp.crop_toggle.set_active(!imp.crop_toggle.is_active()),
+                        1 => imp.zoom_toggle.set_active(!imp.zoom_toggle.is_active()),
+                        _ => this.open_in_player(),
+                    }
+                    glib::Propagation::Stop
+                }
+            ));
+            keys.add_shortcut(gtk::Shortcut::new(gtk::ShortcutTrigger::parse_string(trigger), Some(action)));
+        }
         self.add_controller(keys);
     }
 
@@ -492,6 +518,9 @@ impl Preview {
         let i = imp.selected.get();
         imp.prev_revealer.set_reveal_child(shown && i > 0);
         imp.next_revealer.set_reveal_child(shown && i + 1 < n);
+        // Alati i crop ovog kadra: samo dok je miš iznad kadra (ne preko mreže sličica).
+        imp.tools_revealer.set_reveal_child(shown && !imp.grid_mode.get());
+        imp.frame_info_revealer.set_reveal_child(shown && !imp.grid_mode.get() && !imp.frame_label.label().is_empty());
     }
 
     /// Razmera kartice kadra = razmera prikaza (anamorfni izvor razvučen po SAR-u).
@@ -575,9 +604,6 @@ impl Preview {
                 let idx = imp.selected.get().min(fa.samples.len() - 1);
                 self.show_sample(&fa, idx);
                 imp.stack.set_visible_child_name(if imp.grid_mode.get() { "grid" } else { "frame" });
-                if imp.grid_mode.get() {
-                    imp.frame_label.set_label("Click a frame to show it · Esc goes back");
-                }
                 self.fill_info(Some(&fa));
             }
             (Some(fa), _) if fa.is_complete() => {
@@ -708,6 +734,7 @@ impl Preview {
             Some(c) if Some(c) == summary.mode => format!("This frame: {} — same as the suggestion", c.label()),
             Some(c) => format!("This frame: {} — differs from the suggestion (orange)", c.label()),
         });
+        self.update_nav();
 
         if imp.loaded.borrow().as_ref() == Some(&s.full) {
             imp.crop_area.queue_draw();
@@ -1207,16 +1234,7 @@ impl Preview {
             .frames()
             .and_then(|fa| fa.samples.get(imp.selected.get()).map(|s| s.time))
             .unwrap_or(0.0);
-
-        if let Some(mpv) = glib::find_program_in_path("mpv") {
-            let _ = std::process::Command::new(mpv)
-                .arg(format!("--start={time:.3}"))
-                .arg("--")
-                .arg(&path)
-                .spawn();
-        } else {
-            let uri = gio::File::for_path(&path).uri();
-            let _ = gio::AppInfo::launch_default_for_uri(&uri, None::<&gio::AppLaunchContext>);
-        }
+        // Plejer iz Preferences › General › Player (mpv / VLC / Celluloid kreću od kadra).
+        crate::player::open(&path, time);
     }
 }

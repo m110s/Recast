@@ -17,6 +17,9 @@ pub struct GroupPlan {
     pub files: Vec<PathBuf>,
 }
 
+/// Stari model sezone (jedna grupa sa zajedničkim podešavanjima) — van upotrebe od 0.25.0
+/// (svaka epizoda je svoj posao, „Apply Settings“ prenosi izmene); ostaje sa testovima.
+#[allow(dead_code)]
 pub fn plan(files: Vec<PathBuf>) -> Vec<GroupPlan> {
     // Redosled grupa prati redosled prvog fajla (skeniranje je već prirodno sortiralo).
     enum Slot {
@@ -79,6 +82,7 @@ pub fn single(f: PathBuf) -> GroupPlan {
 
 /// „The Rings of Power · Season 1“ kad se folder zove samo „Season 1“ / „S01“;
 /// „Folder · Season 2“ kad folder ima više sezona; inače ime foldera.
+#[allow(dead_code)]
 fn season_title(folder: &Path, season: u32, mixed: bool) -> String {
     let name = file_name(folder);
     if mixed {
@@ -92,6 +96,7 @@ fn season_title(folder: &Path, season: u32, mixed: bool) -> String {
     name
 }
 
+#[allow(dead_code)]
 fn is_generic_season_name(name: &str) -> bool {
     let lower = name.to_lowercase();
     let rest = ["season", "sezona", "staffel", "saison", "s"]

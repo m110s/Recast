@@ -113,6 +113,8 @@ pub struct Settings {
     pub output_name_tag: String,
     /// Prioritet enkoda (glavni ffmpeg i DV lanac); analiza nikad nije iznad njega.
     pub encode_priority: EncodePriority,
+    /// „Open in Player“ u Overview-u (System Default = plejer iz sistema, npr. MPVg).
+    pub player: crate::player::Player,
     /// Verzija fajla podešavanja (migracije). Fajl bez nje = 0.
     #[serde(default)]
     pub version: u32,
@@ -210,6 +212,7 @@ impl Default for Settings {
             output_name_pattern: DEFAULT_OUTPUT_NAME_PATTERN.to_string(),
             output_name_tag: DEFAULT_OUTPUT_NAME_TAG.to_string(),
             encode_priority: EncodePriority::Low,
+            player: crate::player::Player::System,
             version: SETTINGS_VERSION,
             encoder: EncoderKind::SvtAv1,
             encoder_auto: false,

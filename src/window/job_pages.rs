@@ -23,8 +23,8 @@ use crate::{
 pub(super) const JOB_PAGES: [&str; 3] = ["video", "tracks", "output"];
 
 impl Window {
-    /// Izmena podešavanja posla u radu (iz kartica). Posao postaje „promenjen“ — zamena
-    /// posla pita šta s tim (Add to Queue / Discard).
+    /// Izmena podešavanja posla u radu (iz kartica) — upisuje se u posao odmah (lista
+    /// Videos ga čuva, red dobija oznaku „Edited“).
     pub(super) fn edit_settings(&self, f: impl FnOnce(&mut JobSettings)) {
         // Posao iz reda: izmena ide u njegovu kopiju (posao u redu se ne menja).
         self.fork_queued_work();
@@ -34,9 +34,8 @@ impl Window {
             // Izmena ide direktno u posao u redu (red prikazuje nov opis).
             group.refresh_summary();
             self.update_queue_header();
-        } else {
-            self.imp().work_dirty.set(true);
         }
+        self.refresh_video_rows();
         self.update_job_bar();
         self.update_output_preview();
         self.imp().preview.refresh_analysis();

@@ -49,7 +49,7 @@ template $RecastWindow: Adw.ApplicationWindow {
             }
           }
 
-          // Tri taba kao u mkv-processor-u (Files / Info / Queue). Kartice u tabovima su u
+          // Tri taba kao u mkv-processor-u (Files / Videos / Queue). Kartice u tabovima su u
           // Flacsmith stilu: Frame „view card“, zaglavlje U kartici, linija ispod.
           content: Box {
             orientation: vertical;
@@ -82,44 +82,112 @@ template $RecastWindow: Adw.ApplicationWindow {
                 };
               }
 
-              Adw.ViewStackPage {
-                name: "info";
-                title: _("Info");
-                icon-name: "document-properties-symbolic";
+              // Videos (korisnik 2026-11-30, umesto Info): svi otvoreni videi, svaki sa
+              // svojim podešavanjima; klik = video u centru (src/window/videos_tab.rs).
+              Adw.ViewStackPage videos_page {
+                name: "videos";
+                title: _("Videos");
+                icon-name: "video-x-generic-symbolic";
 
-                child: Stack info_stack {
-                  transition-type: crossfade;
+                child: Box {
+                  orientation: vertical;
 
-                  StackPage {
-                    name: "empty";
+                  Frame videos_card {
+                    vexpand: true;
+                    margin-top: 6;
+                    margin-bottom: 6;
+                    margin-start: 12;
+                    margin-end: 12;
 
-                    child: Adw.StatusPage {
-                      icon-name: "document-properties-symbolic";
-                      title: _("No Video Open");
-                      description: _("Double-click a video in Files or drop it on the window");
+                    styles [
+                      "view",
+                      "card",
+                      "queue-card",
+                    ]
 
-                      styles [
-                        "compact",
-                      ]
+                    child: Box {
+                      orientation: vertical;
+
+                      Box {
+                        spacing: 8;
+                        margin-top: 6;
+                        margin-bottom: 6;
+                        margin-start: 10;
+                        margin-end: 8;
+                        height-request: 34;
+
+                        Image {
+                          icon-name: "video-x-generic-symbolic";
+
+                          styles [
+                            "accent",
+                          ]
+                        }
+
+                        Label {
+                          label: _("Videos");
+                          xalign: 0;
+                          hexpand: true;
+
+                          styles [
+                            "heading",
+                          ]
+                        }
+
+                        Label videos_count {
+                          styles [
+                            "caption",
+                            "dim-label",
+                            "numeric",
+                          ]
+                        }
+                      }
+
+                      Separator {}
+
+                      ScrolledWindow {
+                        hscrollbar-policy: never;
+                        vexpand: true;
+
+                        child: ListBox videos_list {
+                          selection-mode: single;
+                          activate-on-single-click: true;
+
+                          styles [
+                            "navigation-sidebar",
+                            "card-list",
+                          ]
+                        };
+                      }
                     };
                   }
 
-                  // Izabran posao: činjenice o izvoru (src/window/info_tab.rs).
-                  StackPage {
-                    name: "item";
+                  Box {
+                    homogeneous: true;
+                    spacing: 6;
+                    margin-bottom: 12;
+                    margin-start: 12;
+                    margin-end: 12;
 
-                    child: ScrolledWindow {
-                      hscrollbar-policy: never;
+                    Button videos_clear {
+                      label: _("Remove All");
+                      action-name: "win.videos-clear";
+                      tooltip-text: _("Remove every video from this list — jobs in the queue stay there");
 
-                      child: Box info_content {
-                        orientation: vertical;
-                        spacing: 12;
-                        margin-top: 6;
-                        margin-bottom: 12;
-                        margin-start: 12;
-                        margin-end: 12;
-                      };
-                    };
+                      styles [
+                        "destructive-action",
+                      ]
+                    }
+
+                    Button videos_queue_all {
+                      label: _("Add All to Queue");
+                      action-name: "win.videos-queue-all";
+                      tooltip-text: _("Add every video that is not in the queue yet, with its settings");
+
+                      styles [
+                        "suggested-action",
+                      ]
+                    }
                   }
                 };
               }
@@ -458,6 +526,140 @@ template $RecastWindow: Adw.ApplicationWindow {
               // Kartice posla + traka posla na dnu: stanje analize, Remove / Add to Queue.
               child: Box {
                 orientation: vertical;
+
+                // Zaglavlje posla (korisnik 2026-11-30: „nigde nemamo zaglavlje nad kojim
+                // videom radimo“) — kroz sve kartice, kao traka posla dole. Stalne visine.
+                Box job_header {
+                  spacing: 10;
+                  margin-top: 8;
+                  margin-bottom: 8;
+                  margin-start: 24;
+                  margin-end: 18;
+
+                  Image job_header_icon {
+                    icon-name: "video-x-generic-symbolic";
+                    valign: center;
+
+                    styles [
+                      "accent",
+                    ]
+                  }
+
+                  Box job_header_text {
+                    orientation: vertical;
+                    spacing: 2;
+                    hexpand: true;
+                    valign: center;
+                    has-tooltip: true;
+
+                    Label job_title {
+                      xalign: 0;
+                      ellipsize: middle;
+                      single-line-mode: true;
+
+                      styles [
+                        "heading",
+                      ]
+                    }
+
+                    Label job_facts {
+                      xalign: 0;
+                      ellipsize: end;
+                      single-line-mode: true;
+
+                      styles [
+                        "dim-label",
+                        "caption",
+                        "numeric",
+                      ]
+                    }
+                  }
+
+                  // Podešavanja ovog videa na ostale (epizode iste sezone…).
+                  Button job_apply {
+                    icon-name: "edit-copy-symbolic";
+                    action-name: "win.apply-settings";
+                    valign: center;
+                    visible: false;
+                    tooltip-text: _("Apply These Settings to Other Videos…");
+
+                    styles [
+                      "flat",
+                      "job-header-button",
+                    ]
+                  }
+
+                  // ‹ 3 / 8 › — prethodni / sledeći video iz liste (Videos ili Queue).
+                  Box job_nav {
+                    spacing: 2;
+                    valign: center;
+                    visible: false;
+
+                    Button job_prev {
+                      icon-name: "go-previous-symbolic";
+                      action-name: "win.prev-video";
+                      tooltip-text: _("Previous Video (Alt+Page Up)");
+
+                      styles [
+                        "flat",
+                        "job-header-button",
+                      ]
+                    }
+
+                    Label job_position {
+                      width-chars: 7;
+
+                      styles [
+                        "dim-label",
+                        "caption",
+                        "numeric",
+                      ]
+                    }
+
+                    Button job_next {
+                      icon-name: "go-next-symbolic";
+                      action-name: "win.next-video";
+                      tooltip-text: _("Next Video (Alt+Page Down)");
+
+                      styles [
+                        "flat",
+                        "job-header-button",
+                      ]
+                    }
+                  }
+
+                  // Sve o izvoru (ranije Info tab): malo pravougaono dugme, ne „i“ u krugu.
+                  MenuButton job_source {
+                    icon-name: "recast-source-symbolic";
+                    valign: center;
+                    tooltip-text: _("Source Details");
+
+                    styles [
+                      "flat",
+                      "job-header-button",
+                    ]
+
+                    popover: Popover job_source_popover {
+                      child: ScrolledWindow {
+                        hscrollbar-policy: never;
+                        propagate-natural-height: true;
+                        max-content-height: 640;
+                        width-request: 460;
+
+                        child: Box job_source_box {
+                          orientation: vertical;
+                          spacing: 12;
+                          margin-top: 6;
+                          margin-bottom: 6;
+                          margin-start: 6;
+                          margin-end: 6;
+                        };
+                      };
+                    };
+                  }
+                }
+
+                Separator {}
 
                 Adw.ViewStack view_stack {
                   vexpand: true;

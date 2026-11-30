@@ -1,89 +1,93 @@
-//! Info tab: samo činjenice o izvoru izabranog posla, bez kontrola (odluke su u
-//! karticama centra). Kartice su u stilu Files taba (Flacsmith): `view card`,
-//! zaglavlje U kartici (accent ikonica + naslov + kratko stanje desno), linija ispod.
+//! Zaglavlje posla (iznad kartica centra, korisnik 2026-11-30: „nigde nemamo zaglavlje
+//! nad kojim videom radimo“) i popover **Source Details** iz njega — sve o izvoru, što je
+//! ranije bio Info tab. Kartice su u stilu Files taba (Flacsmith): `view card`, zaglavlje
+//! U kartici (accent ikonica + naslov + kratko stanje desno), linija ispod.
 //!
-//! Redosled: posao (ime, folder, stanje) · za sezonu lista epizoda (šablon, provera,
-//! ⚠ odstupanja) · pa za prikazanu epizodu: brojke Video / Audio / Subs / Other ·
-//! Source · Audio · Subtitles · sklopivo „ffprobe Details“ (+ Copy ffprobe JSON).
+//! Source Details: brojke Video / Audio / Subs / Other · Source · Audio · Subtitles ·
+//! sklopivo „ffprobe Details“ (+ Copy ffprobe JSON). Gradi se tek kad se popover otvori.
 
 use adw::{prelude::*, subclass::prelude::*};
-use gtk::{gio, glib, glib::clone, pango};
+use gtk::{glib, glib::clone, pango};
 
-use super::{Window, details, name_path_tooltip};
+use super::{Window, details, videos_tab::video_title};
 use crate::{
     media::{
         MediaInfo,
         probe::{AudioStream, SubtitleStream, codec_display},
     },
-    queue::{ItemState, JobGroup, QueueItem},
+    queue::{ItemState, QueueItem},
     util::{format_bitrate, format_duration, format_fps, format_size},
 };
 
 impl Window {
-    /// Popuni Info tab za posao u radu. Kartica posla i lista epizoda se grade samo kad
-    /// se promeni posao ili šablon; deo o prikazanoj epizodi samo kad se promeni nešto
-    /// bitno (stanje, crop, analiza kadrova) — `refresh_if_selected` se zove za svaku
-    /// seriju kadrova, a ponovna gradnja bi resetovala skrol.
+    /// Tooltip zaglavlja (ime izvora, folder, ime izlaza) i gradnja Source Details pri
+    /// otvaranju popover-a.
+    pub(super) fn setup_job_header(&self) {
+        let imp = self.imp();
+        imp.job_header_text.connect_query_tooltip(clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[upgrade_or]
+            false,
+            move |_, _, _, _, tooltip| {
+                let Some(item) = win.imp().shown.borrow().clone() else { return false };
+                let path = item.path_buf();
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let folder = path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+                let output = win.work().map(|g| g.output_name()).filter(|o| !o.is_empty() && *o != name);
+                super::name_path_note_tooltip(tooltip, &name, &folder, output.map(|o| format!("Output: {o}")).as_deref());
+                true
+            }
+        ));
+        imp.job_source_popover.connect_show(clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |_| win.fill_source_details(true)
+        ));
+    }
+
+    /// Zaglavlje posla (naslov + činjenice) i otvoren Source Details.
     pub(super) fn fill_info(&self) {
         let imp = self.imp();
-        let Some(group) = self.work() else {
-            imp.info_stack.set_visible_child_name("empty");
-            imp.info_work_key.replace(String::new());
-            imp.info_key.replace(String::new());
-            return;
-        };
-        imp.info_stack.set_visible_child_name("item");
-
-        let work_key = format!("{:?}|{}|{}", group.as_ptr(), group.template_index(), group.len());
-        if *imp.info_work_key.borrow() != work_key {
-            imp.info_work_key.replace(work_key);
-            imp.info_key.replace(String::new());
-            let content = &imp.info_content;
-            super::queue_tab::drop_row_menus(&**content);
-            while let Some(child) = content.first_child() {
-                content.remove(&child);
-            }
-            content.append(&job_card(&group));
-            imp.info_episodes.replace(None);
-            if group.is_season() {
-                let (card, list) = self.episodes_card(&group);
-                content.append(&card);
-                imp.info_episodes.replace(Some(list));
-            }
-            let episode = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).build();
-            content.append(&episode);
-            imp.info_episode_box.replace(Some(episode));
-        }
-
         let item = imp.shown.borrow().clone();
-        self.sync_episode_selection(item.as_ref());
-        let Some(item) = item else { return };
-        // Crop se menja dok se kadrovi vade — samo tekst reda, bez ponovne gradnje taba
-        // (gradnja + merenje novih widgeta je seckalo animaciju pri otvaranju videa).
-        let key = format!("{}|{:?}|{}", item.path_buf().display(), item.state(), item.info().is_some());
-        if *imp.info_key.borrow() == key {
-            if let Some(label) = imp.info_crop_label.borrow().as_ref() {
-                let text = crop_text(&item);
-                if label.label() != text {
-                    label.set_label(&text);
+        match &item {
+            None => {
+                imp.job_title.set_label("");
+                imp.job_facts.set_label("");
+            }
+            Some(item) => {
+                let title = video_title(item);
+                if imp.job_title.label() != title {
+                    imp.job_title.set_label(&title);
+                }
+                let facts = header_facts(item);
+                if imp.job_facts.label() != facts {
+                    imp.job_facts.set_label(&facts);
                 }
             }
+        }
+        if imp.job_source_popover.is_visible() {
+            self.fill_source_details(false);
+        }
+    }
+
+    /// Sadržaj Source Details; iznova samo kad se promeni nešto bitno (`info_key`).
+    fn fill_source_details(&self, force: bool) {
+        let imp = self.imp();
+        let Some(item) = imp.shown.borrow().clone() else { return };
+        let key = format!("{}|{:?}|{}|{}", item.path_buf().display(), item.state(), item.info().is_some(), crop_text(&item));
+        if !force && *imp.info_key.borrow() == key {
             return;
         }
-        imp.info_crop_label.replace(None);
         imp.info_key.replace(key);
-        let Some(content) = imp.info_episode_box.borrow().clone() else { return };
+        let content = &imp.job_source_box;
         while let Some(child) = content.first_child() {
             content.remove(&child);
         }
-        let episode = group.is_season().then(|| item.episode_label()).filter(|l| !l.is_empty());
-
         match (item.state(), item.info()) {
             (_, Some(info)) => {
                 content.append(&counts_row(&info));
-                let (source, crop) = source_card(&item, &info, episode.as_deref());
-                content.append(&source);
-                imp.info_crop_label.replace(Some(crop));
+                content.append(&source_card(&item, &info));
                 if !info.audio.is_empty() {
                     content.append(&tracks_card(
                         "audio-x-generic-symbolic",
@@ -101,7 +105,7 @@ impl Window {
                 content.append(&self.details_card(&info));
             }
             (ItemState::Error, None) => {
-                let (card, body) = card("dialog-error-symbolic", "ffprobe Failed", episode.as_deref());
+                let (card, body) = card("dialog-error-symbolic", "ffprobe Failed", None);
                 let label = wrap_label(&item.error());
                 label.add_css_class("error");
                 label.set_selectable(true);
@@ -113,59 +117,10 @@ impl Window {
                     .label("Reading metadata…")
                     .css_classes(["dim-label"])
                     .margin_top(12)
+                    .margin_bottom(12)
                     .build();
                 content.append(&label);
             }
-        }
-    }
-
-    /// Lista epizoda sezone: ime, „42:13 · 8.25 GB · crop …“, oznaka Template / Check,
-    /// ⚠ sa objašnjenjem kad epizoda odstupa od šablona. Klik = epizoda u centru;
-    /// desni klik = Use as Template.
-    fn episodes_card(&self, group: &JobGroup) -> (gtk::Frame, gtk::ListBox) {
-        let frame = card_frame();
-        let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        outer.append(&header_box("view-list-symbolic", "Episodes", Some(&group.len().to_string())));
-        outer.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Single).build();
-        list.add_css_class("navigation-sidebar");
-        list.add_css_class("card-list");
-        let template = group.template();
-        for item in group.items() {
-            let role = if Some(&item) == template.as_ref() {
-                Some(("Template", "Settings and analysis of this episode apply to the whole season"))
-            } else if group.is_check(&item) {
-                Some(("Check", "Analyzed too, to see whether it differs from the template"))
-            } else {
-                None
-            };
-            list.append(&episode_row(&item, role));
-        }
-        list.connect_row_selected(clone!(
-            #[weak(rename_to = win)]
-            self,
-            #[weak]
-            group,
-            move |_, row| {
-                let Some(row) = row else { return };
-                if let Some(item) = group.items().get(row.index() as usize) {
-                    win.show_item(Some(item.clone()));
-                }
-            }
-        ));
-        outer.append(&list);
-        frame.set_child(Some(&outer));
-        (frame, list)
-    }
-
-    /// U listi epizoda je izabrana epizoda prikazana u centru.
-    fn sync_episode_selection(&self, item: Option<&QueueItem>) {
-        let Some(list) = self.imp().info_episodes.borrow().clone() else { return };
-        let pos = item.and_then(|i| self.work()?.position_of(i));
-        match pos.and_then(|p| list.row_at_index(p as i32)) {
-            Some(row) if list.selected_row().as_ref() != Some(&row) => list.select_row(Some(&row)),
-            Some(_) => {}
-            None => list.unselect_all(),
         }
     }
 
@@ -184,9 +139,7 @@ impl Window {
             .css_classes(["flat", "card-header-button"])
             .build();
 
-
-        // Sadržaj (stotine labela) se gradi tek pri prvom otvaranju — Info tab se gradi
-        // iznova pri svakom otvaranju videa i kad stigne crop.
+        // Sadržaj (stotine labela) se gradi tek pri prvom otvaranju.
         let revealer = gtk::Revealer::builder()
             .transition_type(gtk::RevealerTransitionType::SlideDown)
             .reveal_child(toggle.is_active())
@@ -272,109 +225,31 @@ impl Window {
     }
 }
 
-// ------------------------------------------------------------ kartice
-
-/// Posao: ime (elipsa u sredini), folder ispod, stanje desno („8 episodes“ za sezonu);
-/// tooltip puno ime + folder.
-fn job_card(group: &JobGroup) -> gtk::Frame {
-    let frame = card_frame();
-    let folder = group.folder().to_string_lossy().into_owned();
-
-    let row = gtk::Box::builder().spacing(10).margin_top(10).margin_bottom(10).margin_start(10).margin_end(10).build();
-    let icon = gtk::Image::from_icon_name(if group.is_season() { "folder-videos-symbolic" } else { "video-x-generic-symbolic" });
-    icon.add_css_class("accent");
-    row.append(&icon);
-
-    let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).hexpand(true).build();
-    let name = gtk::Label::builder()
-        .label(group.title())
-        .xalign(0.0)
-        .ellipsize(pango::EllipsizeMode::Middle)
-        .css_classes(["heading"])
-        .build();
-    let location = gtk::Label::builder()
-        .label(&folder)
-        .xalign(0.0)
-        .ellipsize(pango::EllipsizeMode::Start)
-        .css_classes(["dim-label", "caption"])
-        .build();
-    text.append(&name);
-    text.append(&location);
-    row.append(&text);
-
-    let state = gtk::Label::builder().valign(gtk::Align::Start).css_classes(["dim-label", "caption"]).build();
-    match (group.is_season(), group.items().first()) {
-        (true, _) => state.set_label(&format!("{} episodes", group.len())),
-        (false, Some(item)) => {
-            item.bind_property("state", &state, "label")
-                .transform_to(|_, s: ItemState| Some(s.label()))
-                .sync_create()
-                .build();
+/// Drugi red zaglavlja: „3840×2160 · HEVC Main 10 · Dolby Vision P7.6 + HDR10 · 23.976 fps ·
+/// 1:11:02 · 48.2 GB · TrueHD Atmos 7.1 + 2 audio · 9 subtitles“.
+fn header_facts(item: &QueueItem) -> String {
+    match (item.state(), item.info()) {
+        (ItemState::Error, _) => item.error(),
+        (_, None) => "Reading the file…".into(),
+        (_, Some(info)) => {
+            let mut s = info.summary();
+            if let Some(a) = info.audio.first() {
+                s.push_str(&format!(" · {} {}", a.codec_label(), a.channels_label()));
+                if info.audio.len() > 1 {
+                    s.push_str(&format!(" + {} audio", info.audio.len() - 1));
+                }
+            }
+            match info.subtitles.len() {
+                0 => {}
+                1 => s.push_str(" · 1 subtitle"),
+                n => s.push_str(&format!(" · {n} subtitles")),
+            }
+            s
         }
-        _ => {}
     }
-    row.append(&state);
-
-    frame.set_child(Some(&row));
-    let title = group.title();
-    frame.set_has_tooltip(true);
-    frame.connect_query_tooltip(move |_, _, _, _, tooltip| {
-        name_path_tooltip(tooltip, &title, &folder);
-        true
-    });
-    frame
 }
 
-/// Red u listi epizoda.
-fn episode_row(item: &QueueItem, role: Option<(&str, &str)>) -> gtk::ListBoxRow {
-    let name = gtk::Label::builder()
-        .label(item.title())
-        .xalign(0.0)
-        .ellipsize(pango::EllipsizeMode::Middle)
-        .build();
-    let note = gtk::Label::builder()
-        .xalign(0.0)
-        .ellipsize(pango::EllipsizeMode::End)
-        .css_classes(["dim-label", "caption"])
-        .build();
-    item.bind_property("note", &note, "label").sync_create().build();
-    let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).hexpand(true).build();
-    text.append(&name);
-    text.append(&note);
-
-    let row_box = gtk::Box::builder().spacing(6).margin_top(4).margin_bottom(4).margin_start(4).margin_end(4).build();
-    row_box.append(&text);
-
-    let warn = gtk::Image::from_icon_name("dialog-information-symbolic");
-    warn.add_css_class("dim-label");
-    warn.set_valign(gtk::Align::Center);
-    item.bind_property("deviation", &warn, "tooltip-text").sync_create().build();
-    item.bind_property("deviation", &warn, "visible")
-        .transform_to(|_, s: String| Some(!s.is_empty()))
-        .sync_create()
-        .build();
-    row_box.append(&warn);
-
-    if let Some((label, tip)) = role {
-        let tag = gtk::Label::builder()
-            .label(label)
-            .valign(gtk::Align::Center)
-            .tooltip_text(tip)
-            .css_classes(["caption", "episode-role", if label == "Template" { "accent" } else { "dim-label" }])
-            .build();
-        row_box.append(&tag);
-    }
-
-    let row = gtk::ListBoxRow::builder().child(&row_box).build();
-    row.set_tooltip_text(Some(&item.path_buf().to_string_lossy()));
-
-    let menu = gio::Menu::new();
-    let i = gio::MenuItem::new(Some("Use as _Template"), None);
-    i.set_action_and_target_value(Some("win.episode-template"), Some(&item.path_buf().to_string_lossy().to_variant()));
-    menu.append_item(&i);
-    super::queue_tab::attach_context_menu(row.upcast_ref(), menu.upcast());
-    row
-}
+// ------------------------------------------------------------ kartice
 
 /// Video / Audio / Subs / Other — male kartice sa brojem (kao „Stream Summary“ u
 /// mkv-processor-u, bez emodžija; broj u accent boji, nula prigušena).
@@ -409,7 +284,7 @@ fn counts_row(info: &MediaInfo) -> gtk::Box {
 }
 
 /// Ključne činjenice o izvoru (ključ prigušen levo, vrednost desno).
-fn source_card(item: &QueueItem, info: &MediaInfo, episode: Option<&str>) -> (gtk::Frame, gtk::Label) {
+fn source_card(item: &QueueItem, info: &MediaInfo) -> gtk::Frame {
     let mut rows: Vec<(&str, String)> = vec![("Container", info.container.clone())];
     if let Some(d) = info.duration {
         rows.push(("Duration", format_duration(d)));
@@ -443,24 +318,20 @@ fn source_card(item: &QueueItem, info: &MediaInfo, episode: Option<&str>) -> (gt
         rows.push(("Chapters", info.chapters.to_string()));
     }
 
-    let (frame, body) = card("document-properties-symbolic", "Source", episode);
+    let (frame, body) = card("document-properties-symbolic", "Source", None);
     let grid = gtk::Grid::builder().column_spacing(12).row_spacing(4).build();
-    let mut crop_label = None;
     for (i, (key, value)) in rows.into_iter().enumerate() {
         let k = gtk::Label::builder().label(key).xalign(0.0).valign(gtk::Align::Start).css_classes(["dim-label"]).build();
         let v = wrap_label(&value);
         v.set_hexpand(true);
         grid.attach(&k, 0, i as i32, 1, 1);
         grid.attach(&v, 1, i as i32, 1, 1);
-        if key == "Crop" {
-            crop_label = Some(v);
-        }
     }
     body.append(&grid);
-    (frame, crop_label.expect("red Crop postoji uvek"))
+    frame
 }
 
-/// Vrednost reda Crop u kartici Source (menja se dok se kadrovi vade).
+/// Vrednost reda Crop u kartici Source.
 fn crop_text(item: &QueueItem) -> String {
     let crop = item.crop();
     if !crop.is_empty() {

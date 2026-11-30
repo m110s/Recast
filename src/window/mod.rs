@@ -11,6 +11,7 @@ mod queue_tab;
 mod recent_popover;
 mod system_rows;
 mod tracks_page;
+mod videos_tab;
 mod work;
 
 use std::path::PathBuf;
@@ -51,7 +52,9 @@ impl Window {
         imp.queue
             .set(store.clone())
             .expect("setup se poziva jednom");
+        self.setup_videos_tab();
         self.setup_queue_tab();
+        self.setup_job_header();
         self.setup_job_bar();
         self.setup_files_tab();
 
@@ -107,18 +110,14 @@ impl Window {
 
     fn set_drop_highlight(&self, on: bool) {
         let imp = self.imp();
-        for w in [imp.drop_zone.upcast_ref::<gtk::Widget>(), imp.queue_card.upcast_ref()] {
+        for w in [imp.drop_zone.upcast_ref::<gtk::Widget>(), imp.videos_card.upcast_ref()] {
             if on {
                 w.add_css_class("drop-active");
             } else {
                 w.remove_css_class("drop-active");
             }
         }
-        imp.drop_title.set_label(if on {
-            "Release to Add to the Queue"
-        } else {
-            "Drop Movies or Series Here"
-        });
+        imp.drop_title.set_label(if on { "Release to Add the Videos" } else { "Drop Movies or Series Here" });
     }
 
     /// Veličina i maksimizovanost iz prošlog pokretanja.
@@ -144,7 +143,7 @@ impl Window {
 
     // ------------------------------------------------------------ sidebar: tabovi i Files
 
-    /// Files tab: explorer + Bookmarks. Dvoklik / Enter = posao u rad (→ Info),
+    /// Files tab: explorer + Bookmarks. Dvoklik / Enter = video u listu Videos i u centar,
     /// Ctrl + dvoklik / Ctrl + Enter = direktno u red.
     fn setup_files_tab(&self) {
         let imp = self.imp();
@@ -292,8 +291,7 @@ impl Window {
 
     /// Dodaje fajlove/foldere (skeniranje foldera ide van UI niti). Fajlovi se grupišu
     /// u poslove (`grouping::plan`: film ili sezona).
-    /// - `Work`: prvi posao ide u rad (centar + Info), ostali u red sa Auto podešavanjima.
-    ///   Fajl koji je već u redu vraća svoj posao u rad.
+    /// - `Work`: svi u listu Videos (svaki svoj posao), prvi u centar.
     /// - `Queue`: sve u red (brzi put, Ctrl + dvoklik); posao u radu i tab ostaju.
     pub fn add_paths_as(&self, paths: Vec<PathBuf>, mode: AddMode) {
         self.add_paths_inner(paths, mode, true);

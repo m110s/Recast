@@ -177,4 +177,30 @@ impl JobSettings {
             self.tracks.insert(index, t);
         }
     }
+
+    /// Ima ručnih izmena (nešto nije Auto). Šablon, crop i rezultati analize se ne broje —
+    /// njih popunjava aplikacija.
+    pub fn has_edits(&self) -> bool {
+        let manual = JobSettings { template: None, crop: Crop::default(), detected: Detected::default(), ..self.clone() };
+        manual != JobSettings::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edits_ignore_analysis() {
+        let mut s = JobSettings { crop: Crop::Full, ..Default::default() };
+        s.detected.noise = Some(crate::media::analysis::NoiseLevel::Light);
+        assert!(!s.has_edits());
+        s.crf = Some(24);
+        assert!(s.has_edits());
+        s.crf = None;
+        s.edit_track(1, |t| t.keep = Some(false));
+        assert!(s.has_edits());
+        s.edit_track(1, |t| t.keep = None);
+        assert!(!s.has_edits());
+    }
 }

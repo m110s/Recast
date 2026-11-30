@@ -39,7 +39,6 @@ pub struct SystemInfo {
     pub vaapi_device: Option<String>,
     /// I 10-bit (p010) prolazi.
     pub vaapi_10bit: bool,
-    pub mpv: bool,
     /// dovi_tool — samo za „Keep Dolby Vision“ (RPU → P8.1, L5 posle crop-a).
     pub dovi_tool: bool,
     pub dovi_version: Option<String>,
@@ -54,7 +53,6 @@ impl SystemInfo {
     pub fn detect() -> Self {
         let mut s = SystemInfo {
             threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
-            mpv: glib::find_program_in_path("mpv").is_some(),
             dovi_tool: glib::find_program_in_path("dovi_tool").is_some(),
             ..Default::default()
         };
@@ -176,8 +174,17 @@ impl SystemInfo {
         };
         v.push(Check { name: "VAAPI AV1", value, severity });
 
-        let (value, severity) = flag(self.mpv, Warn, "available", "missing — Open in Player uses the default player, without seeking");
-        v.push(Check { name: "mpv", value, severity });
+        // Open in Player: izbor u Preferences › General › Player — samo informacija.
+        let player = crate::player::Player::current();
+        v.push(Check {
+            name: "Player",
+            value: format!(
+                "{} — {} (Preferences › General › Player)",
+                player.label(),
+                if player.seeks() { "opens at the shown frame" } else { "opens at the beginning" }
+            ),
+            severity: Info,
+        });
 
         // Za Dolby Vision (Keep Dolby Vision u kartici Video) — bez njega izlaz je HDR10.
         let dovi_ver = self.dovi_version.as_deref().map(|v| format!("available · {v}")).unwrap_or_else(|| "available".into());
