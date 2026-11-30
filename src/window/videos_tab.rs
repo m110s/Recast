@@ -686,8 +686,10 @@ impl Window {
         let targets_scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_height(true)
-            .min_content_height(170)
-            .max_content_height(300)
+            // Lista „To“ uzima koliko prozor dozvoljava (ostatak dijaloga ≈ 720 px), da
+            // prekidač i dugmad ostanu vidljivi bez skrola celog dijaloga.
+            .min_content_height((self.height() - 720).clamp(120, 400))
+            .max_content_height((self.height() - 720).clamp(120, 400))
             .child(&targets_list)
             .build();
 
@@ -700,7 +702,13 @@ impl Window {
         queue_list.append(&queue_row);
 
         let heading = |t: &str| gtk::Label::builder().label(t).xalign(0.0).css_classes(["heading"]).build();
-        let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).build();
+        // Šire nego podrazumevani AlertDialog (korisnik 2026-11-30: „neka diše“) — 620 px,
+        // na uskom prozoru koliko stane.
+        let body = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(8)
+            .width_request(620.min(self.width() - 120).max(300))
+            .build();
         body.append(&heading("What"));
         body.append(&parts_list);
         let to = heading("To");
