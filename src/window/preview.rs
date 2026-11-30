@@ -270,6 +270,9 @@ mod imp {
         /// Slika i vreme u dugmetu sličice (dugmad se koriste i za sledeći video).
         pub thumb_parts: RefCell<Vec<(gtk::Picture, gtk::Label)>>,
         pub thumb_textures: RefCell<Vec<Option<gdk::Texture>>>,
+        /// 1:1: vrednosti skrola na početku prevlačenja; centar čeka veličinu slike.
+        pub pan_start: Cell<(f64, f64)>,
+        pub center_pending: Cell<bool>,
         /// Miš je iznad kadra (strelice vidljive).
         pub hover: Cell<bool>,
         /// Umesto kadra je prikazana mreža sličica.
@@ -355,6 +358,7 @@ impl Preview {
             self,
             move |_| this.update_position_button()
         ));
+        self.setup_pan();
         self.set_zoom(false);
         self.setup_frame_navigation();
     }
@@ -769,13 +773,98 @@ impl Preview {
         ));
     }
 
+    /// 1:1 (korisnik 2026-11-30: „u malom prozoru i sa skrolovima je katastrofa“): bez
+    /// traka za skrol (`External` — skroluje se, ali se trake ne crtaju), slika se pomera
+    /// prevlačenjem (kursor ručica, `setup_pan`) i točkićem; pogled kreće od centra kadra.
     fn set_zoom(&self, one_to_one: bool) {
         let imp = self.imp();
-        let policy = if one_to_one { gtk::PolicyType::Automatic } else { gtk::PolicyType::Never };
+        let policy = if one_to_one { gtk::PolicyType::External } else { gtk::PolicyType::Never };
         imp.scroller.set_policy(policy, policy);
         imp.picture.set_can_shrink(!one_to_one);
         imp.picture.set_content_fit(if one_to_one { gtk::ContentFit::ScaleDown } else { gtk::ContentFit::Contain });
+        imp.scroller.set_cursor_from_name(one_to_one.then_some("grab"));
+        imp.center_pending.set(one_to_one);
+        if one_to_one {
+            self.center_view();
+        }
         imp.crop_area.queue_draw();
+    }
+
+    /// Pogled 1:1 na sredinu kadra (kad su veličine već poznate; inače čim stignu —
+    /// `center_pending` u `setup_pan`).
+    fn center_view(&self) {
+        let imp = self.imp();
+        let mut done = false;
+        for adj in [imp.scroller.hadjustment(), imp.scroller.vadjustment()] {
+            let room = adj.upper() - adj.page_size();
+            if room > 0.0 {
+                adj.set_value(room / 2.0);
+                done = true;
+            }
+        }
+        if done {
+            imp.center_pending.set(false);
+        }
+    }
+
+    /// Prevlačenje mišem u 1:1: slika ide za mišem (kursor ručica → stisnuta ručica).
+    fn setup_pan(&self) {
+        let imp = self.imp();
+        let drag = gtk::GestureDrag::new();
+        drag.connect_drag_begin(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |g, _, _| {
+                let imp = this.imp();
+                if !imp.zoom_toggle.is_active() {
+                    g.set_state(gtk::EventSequenceState::Denied);
+                    return;
+                }
+                imp.pan_start.set((imp.scroller.hadjustment().value(), imp.scroller.vadjustment().value()));
+                imp.scroller.set_cursor_from_name(Some("grabbing"));
+            }
+        ));
+        drag.connect_drag_update(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |_, dx, dy| {
+                let imp = this.imp();
+                let (h, v) = imp.pan_start.get();
+                imp.scroller.hadjustment().set_value(h - dx);
+                imp.scroller.vadjustment().set_value(v - dy);
+            }
+        ));
+        drag.connect_drag_end(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |_, _, _| {
+                let imp = this.imp();
+                if imp.zoom_toggle.is_active() {
+                    imp.scroller.set_cursor_from_name(Some("grab"));
+                }
+            }
+        ));
+        imp.scroller.add_controller(drag);
+        // Veličina slike u 1:1 stiže posle rasporeda (i kad se učita pun kadar) → centar.
+        for adj in [imp.scroller.hadjustment(), imp.scroller.vadjustment()] {
+            adj.connect_changed(clone!(
+                #[weak(rename_to = this)]
+                self,
+                move |_| {
+                    if this.imp().center_pending.get() {
+                        // Van rasporeda: promena usred `size_allocate` ne pomera Viewport.
+                        let this = this.downgrade();
+                        glib::idle_add_local_once(move || {
+                            if let Some(this) = this.upgrade() {
+                                if this.imp().center_pending.get() {
+                                    this.center_view();
+                                }
+                            }
+                        });
+                    }
+                }
+            ));
+        }
     }
 
     // ------------------------------------------------------------ crop okvir
