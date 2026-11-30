@@ -38,7 +38,14 @@ template $RecastPreview: Box {
       ]
 
       child: Overlay frame_overlay {
-        child: Stack stack {
+        // Slika + crna traka ispod nje (`frame_strip`) kad širok video nema dovoljno
+        // crnog dole: „▦ 1 / 12“ i alati tada sede na crnom, ne preko slike (korisnik
+        // 2026-11-30). Visinu i razmeru kartice računa `Preview::update_strip`.
+        child: Box {
+          orientation: vertical;
+
+        Stack stack {
+          vexpand: true;
           transition-type: crossfade;
 
           StackPage {
@@ -118,6 +125,11 @@ template $RecastPreview: Box {
               margin-end: 8;
             };
           }
+        }
+
+        Box frame_strip {
+          visible: false;
+        }
         };
 
         [overlay]
