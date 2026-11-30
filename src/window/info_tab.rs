@@ -42,8 +42,26 @@ impl Window {
         imp.job_source_popover.connect_show(clone!(
             #[weak(rename_to = win)]
             self,
-            move |_| win.fill_source_details(true)
+            move |_| {
+                win.size_source_details();
+                win.fill_source_details(true);
+            }
         ));
+    }
+
+    /// Source Details: širina tačno za najduži mogući red Picture u jednom redu (ključ +
+    /// vrednost + margine kartice), visina do 3/4 prozora (sadržaj kraći → kraći popover).
+    fn size_source_details(&self) {
+        let imp = self.imp();
+        let measure = |text: &str| imp.job_source_box.create_pango_layout(Some(text)).pixel_size().0;
+        // Najduža vrednost u kartici Source: Picture sa DV sa EL i HDR10+.
+        let value = measure("10-bit · Dolby Vision P7.6 (BL+EL) + HDR10+");
+        let key = SOURCE_KEYS.iter().map(|k| measure(k)).max().unwrap_or(0);
+        // Ključ + razmak kolona 12 + vrednost + telo kartice 2×12 + ivica 2 + okvir 2×6 + rezerva.
+        let width = key + 12 + value + 24 + 2 + 12 + 8;
+        // `min-content-width` se ne poštuje uz hscrollbar-policy Never — zato size request.
+        imp.job_source_scroll.set_width_request(width);
+        imp.job_source_scroll.set_max_content_height((self.height() * 3 / 4).max(300));
     }
 
     /// Zaglavlje posla (naslov + činjenice) i otvoren Source Details.
@@ -224,6 +242,22 @@ impl Window {
         body
     }
 }
+
+/// Ključevi kartice Source (`source_card`) — za širinu popover-a.
+const SOURCE_KEYS: [&str; 12] = [
+    "Container",
+    "Duration",
+    "Size",
+    "Video",
+    "Frame rate",
+    "Picture",
+    "MaxCLL / FALL",
+    "Mastering",
+    "Fields",
+    "Video bitrate",
+    "Crop",
+    "Chapters",
+];
 
 /// Drugi red zaglavlja: „3840×2160 · HEVC Main 10 · Dolby Vision P7.6 + HDR10 · 23.976 fps ·
 /// 1:11:02 · 48.2 GB · TrueHD Atmos 7.1 + 2 audio · 9 subtitles“.

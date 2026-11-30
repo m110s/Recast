@@ -640,11 +640,12 @@ template $RecastWindow: Adw.ApplicationWindow {
                     ]
 
                     popover: Popover job_source_popover {
-                      child: ScrolledWindow {
+                      // Širina = najduži red Picture u jednom redu, visina do 3/4 prozora
+                      // (`setup_job_header`, korisnik 2026-11-30).
+                      child: ScrolledWindow job_source_scroll {
                         hscrollbar-policy: never;
                         propagate-natural-height: true;
                         max-content-height: 640;
-                        width-request: 460;
 
                         child: Box job_source_box {
                           orientation: vertical;

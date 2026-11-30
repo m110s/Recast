@@ -50,6 +50,8 @@ pub struct Window {
     #[template_child]
     pub job_source_box: TemplateChild<gtk::Box>,
     #[template_child]
+    pub job_source_scroll: TemplateChild<gtk::ScrolledWindow>,
+    #[template_child]
     pub queue_list: TemplateChild<gtk::ListBox>,
     #[template_child]
     pub content_stack: TemplateChild<gtk::Stack>,
