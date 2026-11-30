@@ -170,8 +170,8 @@ impl Window {
         section(
             "Files",
             &[
-                ("Open as Job", "Return"),
-                ("Add to Queue", "<Control>Return"),
+                ("Open (to Videos)", "Return"),
+                ("Add to Videos (a folder: all its videos)", "<Control>Return"),
                 ("Parent Folder", "BackSpace"),
                 ("Close Search / Parent Folder", "Escape"),
                 ("Select All", "<Control>a"),

@@ -59,43 +59,11 @@ impl Window {
     /// - `Work` (dvoklik, DnD, dijalozi, Recent): svi fajlovi idu u listu Videos (svaki
     ///   svoj posao), prvi se prikaže. Fajl koji je već u listi se samo prikaže; fajl koji
     ///   je u redu ulazi u listu kao isti posao (oznaka „In queue“).
-    /// - `Queue` (Ctrl + dvoklik): sve direktno u red sa Auto podešavanjima (video iz
-    ///   liste Videos ide u red sa svojim podešavanjima).
+    ///   Iz explorera ništa ne ide direktno u red (0.25.1) — u red se šalje iz liste
+    ///   Videos (Add to Queue / Add All to Queue / Apply Settings).
     pub(super) fn add_files(&self, files: Vec<PathBuf>, mode: AddMode) {
+        let _ = mode; // jedini način: lista Videos (0.25.1)
         let has = |g: &JobGroup, p: &PathBuf| g.items().iter().any(|i| i.path_buf() == *p);
-        if mode == AddMode::Queue {
-            let queued: HashSet<PathBuf> = self.queued_items().iter().map(|i| i.path_buf()).collect();
-            let mut added = Vec::new();
-            for path in files.into_iter().filter(|p| !queued.contains(p)) {
-                match self.video_groups().into_iter().find(|g| has(g, &path)) {
-                    Some(g) if self.work().as_ref() == Some(&g) => {
-                        self.queue_work();
-                        added.push(g);
-                    }
-                    Some(g) => {
-                        g.freeze();
-                        g.reset_encode();
-                        self.queue().append(&g);
-                        added.push(g);
-                    }
-                    None => {
-                        let g = JobGroup::new(grouping::single(path));
-                        g.freeze();
-                        g.reset_encode();
-                        self.queue().append(&g);
-                        added.push(g);
-                    }
-                }
-            }
-            self.ensure_probing();
-            self.toast(&match added.as_slice() {
-                [] => "Already in the queue".to_string(),
-                [g] => format!("Added to queue: “{}”", g.title()),
-                gs => format!("Added to queue: {} videos", gs.len()),
-            });
-            return;
-        }
-
         let mut first: Option<JobGroup> = None;
         let mut new: Vec<JobGroup> = Vec::new();
         for path in files {

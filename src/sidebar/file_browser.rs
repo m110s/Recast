@@ -91,10 +91,10 @@ struct RowRef {
 /// Kuda ide ono što je izabrano u exploreru.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AddMode {
-    /// Dvoklik / Enter: posao u rad (centar + Info tab)
+    /// Lista Videos (prvi u centar). Od 0.25.1 (korisnik 2026-11-30) iz explorera ništa
+    /// ne ide direktno u red — dvoklik, Ctrl + dvoklik (ceo folder), Ctrl + Enter i
+    /// više izabranih idu u listu Videos.
     Work,
-    /// Ctrl + dvoklik / Ctrl + Enter / više izabranih: direktno u red
-    Queue,
 }
 
 type PathsCallback = Box<dyn Fn(Vec<PathBuf>, AddMode)>;
@@ -771,10 +771,8 @@ impl FileBrowser {
                 b.navigate(Path::new(&entry.full_path()), None);
             }
         });
-        // Jedna stavka (video ili ceo folder) kao posao u rad
+        // Izabrano (video ili ceo folder = svi video fajlovi u njemu) u listu Videos; Ctrl+Enter.
         add("add-selected", |b| b.emit_add(b.selected_addable(), AddMode::Work));
-        // Ctrl+Enter: izabrano ide direktno u red (folder = svi video fajlovi u njemu).
-        add("send-selected", |b| b.emit_add(b.selected_addable(), AddMode::Queue));
         add("cut", |b| b.set_clipboard(ClipOp::Cut));
         add("copy", |b| b.set_clipboard(ClipOp::Copy));
         add("paste", |b| b.paste());
@@ -830,8 +828,7 @@ impl FileBrowser {
 
         self.set_enabled("open", openable);
         self.set_enabled("browse", self.single_selected().is_some_and(|e| e.is_directory()));
-        self.set_enabled("add-selected", self.selected_addable().len() == 1);
-        self.set_enabled("send-selected", !self.selected_addable().is_empty());
+        self.set_enabled("add-selected", !self.selected_addable().is_empty());
         for name in ["cut", "copy", "trash", "delete"] {
             self.set_enabled(name, count > 0);
         }
@@ -855,7 +852,7 @@ impl FileBrowser {
             ("Escape", "fb.escape"),
             // ListView aktivira stavku samo na Enter BEZ modifikatora — Ctrl+Enter nikad
             // nije stizao do `ctrl_held()` u `setup_activation` (nije radio).
-            ("<Control>Return|<Control>KP_Enter|<Control>ISO_Enter", "fb.send-selected"),
+            ("<Control>Return|<Control>KP_Enter|<Control>ISO_Enter", "fb.add-selected"),
             ("F5|<Control>r", "fb.refresh"),
             ("Menu|<Shift>F10", "fb.menu"),
         ];
@@ -879,30 +876,29 @@ impl FileBrowser {
             if b.ctrl_added.take().is_some_and(|t| t.elapsed() < Duration::from_millis(600)) {
                 return;
             }
-            // Ctrl + Enter: direktno u red (folder = svi video fajlovi) umesto otvaranja.
+            // Ctrl + Enter: u listu Videos (folder = svi video fajlovi) umesto otvaranja.
             if b.ctrl_held() {
                 if b.selection.is_selected(position) && b.selected_entries().len() > 1 {
-                    b.emit_add(b.selected_addable(), AddMode::Queue);
+                    b.emit_add(b.selected_addable(), AddMode::Work);
                 } else {
                     b.add_entry(&entry);
                 }
                 return;
             }
 
-            // Dvoklik: selekcija zapamćena pri prvom pritisku — više stavki ide u red
-            // (u radu je jedan posao u isto vreme).
+            // Dvoklik: selekcija zapamćena pri prvom pritisku — sve izabrane stavke u listu Videos.
             if let Some(paths) = b.take_multi_press(Path::new(&entry.full_path())) {
                 b.restore_selection(&paths);
                 let addable = paths
                     .into_iter()
                     .filter(|p| p.is_dir() || FileKind::of(p).is_addable())
                     .collect();
-                b.emit_add(addable, AddMode::Queue);
+                b.emit_add(addable, AddMode::Work);
                 return;
             }
             // Enter: selekcija je netaknuta
             if b.selection.is_selected(position) && b.selected_entries().len() > 1 {
-                b.emit_add(b.selected_addable(), AddMode::Queue);
+                b.emit_add(b.selected_addable(), AddMode::Work);
             } else {
                 b.open_entry(&entry);
             }
@@ -944,19 +940,19 @@ impl FileBrowser {
             .is_some_and(|kb| kb.modifier_state().contains(gdk::ModifierType::CONTROL_MASK))
     }
 
-    /// Ctrl + dvoklik / Ctrl + Enter: video ili folder (svi video fajlovi u njemu)
-    /// direktno u red, umesto otvaranja.
+    /// Ctrl + dvoklik / Ctrl + Enter: video ili folder (svi video fajlovi u njemu) u listu
+    /// Videos, umesto ulaska u folder.
     fn add_entry(self: &Rc<Self>, entry: &FileEntry) {
         if entry.filename() == PARENT_NAME {
             return;
         }
         if entry.is_directory() || entry.kind().is_addable() {
-            self.emit_add(vec![PathBuf::from(entry.full_path())], AddMode::Queue);
+            self.emit_add(vec![PathBuf::from(entry.full_path())], AddMode::Work);
         }
     }
 
     /// Folder → uvek samo uđi (i u folder sezone — epizode se biraju unutra, a ceo
-    /// folder ide u red sa Ctrl + dvoklik); video → posao u rad
+    /// folder ide u listu Videos sa Ctrl + dvoklik); video → lista Videos + centar
     fn open_entry(self: &Rc<Self>, entry: &FileEntry) {
         let path = PathBuf::from(entry.full_path());
 
@@ -1389,24 +1385,22 @@ impl FileBrowser {
 
         let count = self.selected_entries().len();
         let open = gio::Menu::new();
-        let queue_accel = Some("<Control>Return");
+        let add_accel = Some("<Control>Return");
         if count > 1 {
             let n = self.selected_addable().len();
             if n > 0 {
-                let label = format!("Add {} Item{} to Queue", n, if n == 1 { "" } else { "s" });
-                item(&open, &label, "fb.send-selected", queue_accel);
+                let label = format!("Add {} Item{} to Videos", n, if n == 1 { "" } else { "s" });
+                item(&open, &label, "fb.add-selected", add_accel);
             }
         } else if let Some(entry) = self.single_selected() {
             if entry.filename() == PARENT_NAME {
                 item(&open, "Open", "fb.open", None);
             } else if entry.is_directory() {
-                // Folder: ulazak (i za sezonu, čiji dvoklik je dodaje), posao ili red
+                // Folder: ulazak ili svi video fajlovi u njemu u listu Videos
                 item(&open, "Open", "fb.browse", None);
-                item(&open, "Open as Job", "fb.add-selected", None);
-                item(&open, "Add to Queue", "fb.send-selected", queue_accel);
+                item(&open, "Add to Videos", "fb.add-selected", add_accel);
             } else if entry.kind().is_addable() {
-                item(&open, "Open as Job", "fb.open", None);
-                item(&open, "Add to Queue", "fb.send-selected", queue_accel);
+                item(&open, "Open", "fb.open", None);
             }
         }
         if open.n_items() > 0 {
@@ -1738,10 +1732,10 @@ fn build_factory(browser: Weak<FileBrowser>) -> gtk::SignalListItemFactory {
         let tooltip = if name == PARENT_NAME {
             None
         } else if entry.is_directory() {
-            Some(entry.full_path())
+            Some(format!("{}\n\nDouble-click to open · Ctrl+double-click adds all its videos to Videos", entry.full_path()))
         } else {
             let hint = match entry.kind() {
-                FileKind::Video => "Double-click to open · Ctrl+double-click adds to the queue",
+                FileKind::Video => "Double-click to open",
                 FileKind::Other => "",
             };
             Some(format!("{}\n{}\n\n{}", name, size, hint))
@@ -1880,7 +1874,7 @@ fn open_label(entry: &FileEntry) -> Option<&'static str> {
         return Some("Open");
     }
     match entry.kind() {
-        FileKind::Video => Some("Open as Job"),
+        FileKind::Video => Some("Open"),
         FileKind::Other => None,
     }
 }

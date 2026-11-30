@@ -289,10 +289,8 @@ impl Window {
         self.add_paths_as(paths, AddMode::Work);
     }
 
-    /// Dodaje fajlove/foldere (skeniranje foldera ide van UI niti). Fajlovi se grupišu
-    /// u poslove (`grouping::plan`: film ili sezona).
-    /// - `Work`: svi u listu Videos (svaki svoj posao), prvi u centar.
-    /// - `Queue`: sve u red (brzi put, Ctrl + dvoklik); posao u radu i tab ostaju.
+    /// Dodaje fajlove/foldere (skeniranje foldera ide van UI niti): svi u listu Videos
+    /// (svaki svoj posao), prvi u centar. Iz explorera ništa ne ide direktno u red (0.25.1).
     pub fn add_paths_as(&self, paths: Vec<PathBuf>, mode: AddMode) {
         self.add_paths_inner(paths, mode, true);
     }
