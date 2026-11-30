@@ -402,6 +402,10 @@ impl Window {
             self.remove_work();
         } else {
             self.videos().remove(pos);
+            // Poslednji video uklonjen → nazad na Files (korisnik 2026-11-30).
+            if self.videos().n_items() == 0 {
+                self.show_sidebar_tab("files");
+            }
         }
     }
 

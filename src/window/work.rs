@@ -431,7 +431,11 @@ impl Window {
         let n = self.videos().n_items();
         match self.videos().item(pos.min(n.saturating_sub(1))).and_downcast::<JobGroup>() {
             Some(next) if n > 0 => self.show_group(next),
-            _ => self.close_work(),
+            _ => {
+                self.close_work();
+                // Poslednji video uklonjen → nazad na Files (korisnik 2026-11-30).
+                self.show_sidebar_tab("files");
+            }
         }
     }
 
