@@ -625,7 +625,7 @@ dependencies = [
 
 [[package]]
 name = "recast"
-version = "0.25.14"
+version = "0.25.15"
 dependencies = [
  "async-channel",
  "dirs",
