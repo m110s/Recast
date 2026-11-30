@@ -355,6 +355,17 @@ fn general_page(mark: Rc<dyn Fn()>) -> adw::PreferencesPage {
     ));
     files.add(&start);
     files.add(&folder);
+    // Naši izlazi pored izvora se ne dodaju ponovo kao izvor (korisnik 2026-11-30: da
+    // bude jasno zašto ih nema kad se doda folder).
+    files.add(&switch_row(
+        "Skip Encoded Outputs",
+        &format!(
+            "When a folder is added, files that end with the tag ({}) next to their source are not added again — a single file can always be opened",
+            if cfg.output_name_tag.is_empty() { "Output › Tag".to_string() } else { cfg.output_name_tag.clone() }
+        ),
+        cfg.skip_encoded_outputs,
+        |on| settings::update(|s| s.skip_encoded_outputs = on),
+    ));
     page.add(&files);
 
     // Output — doslovno iz mkv-processor-a (Save To + folder, šablon imena + primer).

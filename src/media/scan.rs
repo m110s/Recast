@@ -75,7 +75,10 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     let paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
     let stem = |p: &Path| p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let video_stems: Vec<String> = paths.iter().filter(|p| p.is_file() && is_video(p)).map(|p| stem(p)).collect();
-    let tag = crate::settings::get().output_name_tag;
+    let cfg = crate::settings::get();
+    // Preferences › General › Files › Skip Encoded Outputs (podrazumevano uključeno).
+    let skip_outputs = cfg.skip_encoded_outputs;
+    let tag = cfg.output_name_tag;
     for path in paths {
         let hidden = path
             .file_name()
@@ -94,8 +97,9 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
             // „Film.mkv“) i novi („Film.2010.1080p.AV1.Opus.5.1.m110s.mkv“ uz izvor istog
             // imena / godine / epizode, sa potpisom na kraju).
             let s = stem(&path);
-            if crate::encode::plan::strip_number_suffix(&s).is_some_and(|base| video_stems.iter().any(|v| v == base))
-                || video_stems.iter().any(|v| crate::encode::naming::looks_like_output(&s, v, &tag))
+            if skip_outputs
+                && (crate::encode::plan::strip_number_suffix(&s).is_some_and(|base| video_stems.iter().any(|v| v == base))
+                    || video_stems.iter().any(|v| crate::encode::naming::looks_like_output(&s, v, &tag)))
             {
                 continue;
             }

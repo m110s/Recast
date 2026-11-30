@@ -103,6 +103,9 @@ pub struct Settings {
     /// Files tab pri pokretanju kreće od `start_folder` (inače od poslednjeg foldera).
     pub use_start_folder: bool,
     pub start_folder: Option<PathBuf>,
+    /// Dodavanje foldera preskače naše izlaze pored izvora (ime sa potpisom `{tag}` uz
+    /// izvor istog naslova / godine / epizode — `naming::looks_like_output`).
+    pub skip_encoded_outputs: bool,
     /// Output (iz mkv-processor-a): izlaz u folderu izvora ili u izabranom folderu.
     pub output_custom: bool,
     pub output_folder: Option<PathBuf>,
@@ -207,6 +210,7 @@ impl Default for Settings {
             color_scheme: ColorScheme::Auto,
             use_start_folder: false,
             start_folder: None,
+            skip_encoded_outputs: true,
             output_custom: false,
             output_folder: None,
             output_name_pattern: DEFAULT_OUTPUT_NAME_PATTERN.to_string(),
