@@ -222,10 +222,6 @@ mod imp {
         #[template_child]
         pub crop_area: TemplateChild<gtk::DrawingArea>,
         #[template_child]
-        pub frame_strip: TemplateChild<gtk::Box>,
-        #[template_child]
-        pub frame_strip_top: TemplateChild<gtk::Box>,
-        #[template_child]
         pub prev_revealer: TemplateChild<gtk::Revealer>,
         #[template_child]
         pub next_revealer: TemplateChild<gtk::Revealer>,
@@ -274,10 +270,6 @@ mod imp {
         /// Slika i vreme u dugmetu sličice (dugmad se koriste i za sledeći video).
         pub thumb_parts: RefCell<Vec<(gtk::Picture, gtk::Label)>>,
         pub thumb_textures: RefCell<Vec<Option<gdk::Texture>>>,
-        /// Razmera slike (prikaz) i udeo crnog ispod slike (crop predlog; `None` dok
-        /// nema kadrova) — za traku ispod slike (`update_strip`).
-        pub image_ratio: Cell<f64>,
-        pub bottom_black: Cell<Option<f64>>,
         /// Miš je iznad kadra (strelice vidljive).
         pub hover: Cell<bool>,
         /// Umesto kadra je prikazana mreža sličica.
@@ -310,12 +302,7 @@ mod imp {
         }
     }
 
-    impl WidgetImpl for Preview {
-        fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
-            self.parent_size_allocate(width, height, baseline);
-            self.obj().update_strip(width);
-        }
-    }
+    impl WidgetImpl for Preview {}
     impl BoxImpl for Preview {}
 }
 
@@ -556,70 +543,9 @@ impl Preview {
                 })
                 .unwrap_or(16.0 / 9.0),
         };
-        // Crno ispod slike (donja traka / visina slike) — iz crop predloga čim ga ima.
-        let bottom = item.frames().filter(|fa| !fa.samples.is_empty() && fa.source_h > 0).map(|fa| {
-            match fa.crop_summary().mode {
-                Some(m) => fa.source_h.saturating_sub(m.y + m.h) as f64 / fa.source_h as f64,
-                None => 0.0,
-            }
-        });
-        imp.image_ratio.set(ratio);
-        imp.bottom_black.set(bottom);
-        self.update_strip(self.width());
-    }
-
-    /// Kartica kadra širokog videa (≥ 1.5:1) = slika + `OSD_SPACE` px crnog, uvek iste
-    /// visine — „▦ 1 / 12“ i alati sede na crnom, ne preko slike (korisnik 2026-11-30: sa
-    /// crnim trakama „deluje mnogo lepše i profesionalnije“, 16:9 bez njih „baš loše“).
-    /// Video bez crnih traka: svih 46 px ispod slike (`frame_strip`). Video sa crnom
-    /// trakom od bar 23 px: pola gore (`frame_strip_top`), pola dole — simetrično. Visina
-    /// kartice ne zavisi od detekcije crnih traka, pa se ništa ne pomera kad crop stigne
-    /// (0.25.7 je dodavao traku tek posle detekcije — skok); 4:3 bez trake. Računa se pri
-    /// svakoj promeni veličine (`size_allocate`).
-    pub(super) fn update_strip(&self, width: i32) {
-        const OSD_SPACE: f64 = 46.0;
-        let imp = self.imp();
-        let ratio = imp.image_ratio.get();
-        if ratio <= 0.0 {
-            return;
+        if (imp.aspect.ratio() as f64 - ratio).abs() > 0.001 {
+            imp.aspect.set_ratio(ratio as f32);
         }
-        // Prostor koji AspectFrame dobija: puna širina, a visina je manja od potrebne kad
-        // je prozor nizak (tada je granica visina i kartica je uža).
-        let width = if imp.aspect.width() > 0 { imp.aspect.width() } else { width } as f64;
-        let avail_h = imp.aspect.height() as f64;
-        let (strip, image_h, frame_ratio) = if ratio >= 1.5 && width > 0.0 {
-            let need_h = width / ratio + OSD_SPACE;
-            if avail_h <= 0.0 || avail_h >= need_h - 0.5 {
-                (OSD_SPACE, width / ratio, width / need_h)
-            } else {
-                // Granica je visina H: slika visine H − traka.
-                (OSD_SPACE, avail_h - OSD_SPACE, ratio * (avail_h - OSD_SPACE) / avail_h)
-            }
-        } else {
-            (0.0, 0.0, ratio)
-        };
-        // Podela: crna traka u slici od bar pola trake → pola gore, pola dole.
-        let bar = imp.bottom_black.get().unwrap_or(0.0) * image_h;
-        let top = if strip > 0.0 && bar >= strip / 2.0 { (strip / 2.0).round() as i32 } else { 0 };
-        let bottom = strip as i32 - top;
-        let same = imp.frame_strip.height_request() == bottom
-            && imp.frame_strip.is_visible() == (bottom > 0)
-            && imp.frame_strip_top.height_request() == top
-            && imp.frame_strip_top.is_visible() == (top > 0);
-        if same && (imp.aspect.ratio() as f64 - frame_ratio).abs() <= 0.001 {
-            return;
-        }
-        // Van `size_allocate` (promena razmere traži novo merenje).
-        let this = self.downgrade();
-        glib::idle_add_local_once(move || {
-            let Some(this) = this.upgrade() else { return };
-            let imp = this.imp();
-            imp.frame_strip.set_height_request(bottom);
-            imp.frame_strip.set_visible(bottom > 0);
-            imp.frame_strip_top.set_height_request(top);
-            imp.frame_strip_top.set_visible(top > 0);
-            imp.aspect.set_ratio(frame_ratio as f32);
-        });
     }
 
     /// Prikazuje stavku (ili ništa). Poziva se i kad stigne novi deo analize.
