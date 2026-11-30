@@ -650,6 +650,10 @@ impl Window {
         // ---- na koje
         let targets_list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
         let mut target_checks: Vec<(JobGroup, gtk::CheckButton)> = Vec::new();
+        // Širina dijaloga: najduže ime cilja u jednom redu (+ checkbox, margine reda i
+        // dijaloga), 500–700 px; duže ime se skraćuje u sredini (ceo naziv u tooltip-u).
+        let measure = |t: &str| self.create_pango_layout(Some(t)).pixel_size().0;
+        let mut widest = 0;
         for g in &targets {
             let item = g.template();
             let skipped = g.is_encoding() || g.is_done();
@@ -661,8 +665,12 @@ impl Window {
                 .active(same_season && !skipped)
                 .sensitive(!skipped)
                 .build();
-            let row = adw::ActionRow::builder().use_markup(false).build();
-            row.set_title(&item.as_ref().map(video_title).unwrap_or_else(|| g.title()));
+            let row = adw::ActionRow::builder().use_markup(false).title_lines(1).build();
+            let title = item.as_ref().map(video_title).unwrap_or_else(|| g.title());
+            widest = widest.max(measure(&title));
+            row.set_title(&title);
+            row.set_tooltip_text(Some(&title));
+            ellipsize_title_middle(&row);
             let state = if g.is_encoding() {
                 "being encoded — skipped"
             } else if g.is_done() {
@@ -702,12 +710,12 @@ impl Window {
         queue_list.append(&queue_row);
 
         let heading = |t: &str| gtk::Label::builder().label(t).xalign(0.0).css_classes(["heading"]).build();
-        // Šire nego podrazumevani AlertDialog (korisnik 2026-11-30: „neka diše“) — 620 px,
-        // na uskom prozoru koliko stane.
+        // Šire nego podrazumevani AlertDialog (korisnik 2026-11-30: „neka diše“) — vidi
+        // `widest`; na uskom prozoru koliko stane.
         let body = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(8)
-            .width_request(620.min(self.width() - 120).max(300))
+            .width_request((widest + 110).clamp(500, 700).min(self.width() - 120).max(300))
             .build();
         body.append(&heading("What"));
         body.append(&parts_list);
@@ -835,6 +843,28 @@ impl Window {
         }
         self.toast(&msg);
     }
+}
+
+/// Naslov AdwActionRow-a (title-lines 1 skraćuje na kraju) → skraćivanje u sredini, da
+/// se vidi i oznaka epizode na kraju imena.
+fn ellipsize_title_middle(row: &adw::ActionRow) {
+    fn walk(w: &gtk::Widget) -> bool {
+        if let Some(l) = w.downcast_ref::<gtk::Label>() {
+            if l.has_css_class("title") {
+                l.set_ellipsize(pango::EllipsizeMode::Middle);
+                return true;
+            }
+        }
+        let mut c = w.first_child();
+        while let Some(ch) = c {
+            if walk(&ch) {
+                return true;
+            }
+            c = ch.next_sibling();
+        }
+        false
+    }
+    walk(row.upcast_ref());
 }
 
 // ------------------------------------------------------------ tekstovi
