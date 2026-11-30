@@ -445,6 +445,8 @@ impl Window {
         if shown {
             self.close_work();
         }
+        // Prazna lista → nazad na Files, odakle se dodaju novi videi (korisnik 2026-11-30).
+        self.show_sidebar_tab("files");
     }
 
     /// Add All to Queue: svaki video koji nije u redu, sa svojim podešavanjima.
