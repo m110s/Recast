@@ -102,9 +102,9 @@ impl Window {
         let Some(info) = group.template().and_then(|t| t.info()) else { return };
         imp.pages_stale.borrow_mut().retain(|p| *p != page);
         let child = match page {
-            "video" => edge_margins(self.video_page(&group, &info)),
+            "video" => self.video_page(&group, &info),
             "tracks" => self.tracks_page(&group, &info),
-            _ => edge_margins(self.output_page(&group, &info)),
+            _ => self.output_page(&group, &info),
         };
         if imp.pages_locked.get() {
             lock_editors(&child);
@@ -870,15 +870,6 @@ impl Window {
 
 /// Ono od čega zavisi sadržaj kartice Output, a menja se u drugim karticama: predlog
 /// imena, opis posla (video / audio / titlovi), izmene traka, poglavlja i procena.
-/// Video / Output: mala margina gore i dole (korisnik 2026-12-01: tekst ne „udara“ direktno
-/// u liniju zaglavlja i trake posla dok se skroluje). Okvir kao kod Tracks je proban i
-/// odbačen („okvir u okviru“ — redovi su već u karticama).
-fn edge_margins(page: gtk::Widget) -> gtk::Widget {
-    page.set_margin_top(10);
-    page.set_margin_bottom(10);
-    page
-}
-
 fn output_page_key(info: &MediaInfo, s: &JobSettings, estimate: Option<&Estimate>, busy: bool) -> String {
     let name = plan::output_name(info, &JobSettings { file_name: None, ..s.clone() });
     format!(

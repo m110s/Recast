@@ -1,6 +1,6 @@
 [package]
 name = "recast"
-version = "0.25.15"
+version = "0.25.16"
 edition = "2024"
 rust-version = "1.85"
 description = "AV1 video konverter za filmove i serije (GTK4/libadwaita)"
