@@ -529,12 +529,22 @@ template $RecastWindow: Adw.ApplicationWindow {
 
                 // Zaglavlje posla (korisnik 2026-11-30: „nigde nemamo zaglavlje nad kojim
                 // videom radimo“) — kroz sve kartice, kao traka posla dole. Stalne visine.
+                // Linija ispod zaglavlja je u ravni sa gornjom ivicom kartice u sidebaru
+                // (tabovi 6 + 40 + 12, kartica 6): red 1 (40) + red 2 + 2.
                 Box job_header {
-                  spacing: 10;
-                  margin-top: 8;
-                  margin-bottom: 8;
+                  orientation: vertical;
+                  margin-top: 6;
+                  margin-bottom: 2;
                   margin-start: 24;
                   margin-end: 18;
+
+                  // Red 1 kao red tabova u sidebaru (6 px ispod headerbara, 40 px visok —
+                  // toggle 34 + okvir 3 + 3):
+                  // naslov je u ravni sa Files / Videos / Queue za svaki font (korisnik
+                  // 2026-11-30: simetrija sa sidebarom).
+                  Box {
+                    spacing: 10;
+                    height-request: 40;
 
                   Image job_header_icon {
                     icon-name: "video-x-generic-symbolic";
@@ -545,34 +555,17 @@ template $RecastWindow: Adw.ApplicationWindow {
                     ]
                   }
 
-                  Box job_header_text {
-                    orientation: vertical;
-                    spacing: 2;
+                  Label job_title {
+                    xalign: 0;
                     hexpand: true;
                     valign: center;
+                    ellipsize: middle;
+                    single-line-mode: true;
                     has-tooltip: true;
 
-                    Label job_title {
-                      xalign: 0;
-                      ellipsize: middle;
-                      single-line-mode: true;
-
-                      styles [
-                        "heading",
-                      ]
-                    }
-
-                    Label job_facts {
-                      xalign: 0;
-                      ellipsize: end;
-                      single-line-mode: true;
-
-                      styles [
-                        "dim-label",
-                        "caption",
-                        "numeric",
-                      ]
-                    }
+                    styles [
+                      "heading",
+                    ]
                   }
 
                   // Podešavanja ovog videa na ostale (epizode iste sezone…).
@@ -657,6 +650,22 @@ template $RecastWindow: Adw.ApplicationWindow {
                         };
                       };
                     };
+                  }
+                  }
+
+                  // Red 2: činjenice o izvoru, poravnate sa početkom naslova (ikonica 16 + 10).
+                  Label job_facts {
+                    xalign: 0;
+                    margin-start: 26;
+                    ellipsize: end;
+                    single-line-mode: true;
+                    has-tooltip: true;
+
+                    styles [
+                      "dim-label",
+                      "caption",
+                      "numeric",
+                    ]
                   }
                 }
 

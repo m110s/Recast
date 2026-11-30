@@ -24,21 +24,23 @@ impl Window {
     /// otvaranju popover-a.
     pub(super) fn setup_job_header(&self) {
         let imp = self.imp();
-        imp.job_header_text.connect_query_tooltip(clone!(
-            #[weak(rename_to = win)]
-            self,
-            #[upgrade_or]
-            false,
-            move |_, _, _, _, tooltip| {
-                let Some(item) = win.imp().shown.borrow().clone() else { return false };
-                let path = item.path_buf();
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let folder = path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-                let output = win.work().map(|g| g.output_name()).filter(|o| !o.is_empty() && *o != name);
-                super::name_path_note_tooltip(tooltip, &name, &folder, output.map(|o| format!("Output: {o}")).as_deref());
-                true
-            }
-        ));
+        for label in [&*imp.job_title, &*imp.job_facts] {
+            label.connect_query_tooltip(clone!(
+                #[weak(rename_to = win)]
+                self,
+                #[upgrade_or]
+                false,
+                move |_, _, _, _, tooltip| {
+                    let Some(item) = win.imp().shown.borrow().clone() else { return false };
+                    let path = item.path_buf();
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let folder = path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+                    let output = win.work().map(|g| g.output_name()).filter(|o| !o.is_empty() && *o != name);
+                    super::name_path_note_tooltip(tooltip, &name, &folder, output.map(|o| format!("Output: {o}")).as_deref());
+                    true
+                }
+            ));
+        }
         imp.job_source_popover.connect_show(clone!(
             #[weak(rename_to = win)]
             self,

@@ -34,7 +34,7 @@ pub struct Window {
     #[template_child]
     pub videos_queue_all: TemplateChild<gtk::Button>,
     #[template_child]
-    pub job_header_text: TemplateChild<gtk::Box>,
+    pub job_header: TemplateChild<gtk::Box>,
     #[template_child]
     pub job_title: TemplateChild<gtk::Label>,
     #[template_child]
