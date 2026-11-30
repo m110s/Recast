@@ -607,11 +607,25 @@ impl Window {
             }
             let row_h = adj.upper() / n as f64;
             let (top, bottom) = (pos as f64 * row_h, (pos + 1) as f64 * row_h);
-            if top < adj.value() {
-                adj.set_value(top);
+            let target = if top < adj.value() {
+                top
             } else if bottom > adj.value() + adj.page_size() {
-                adj.set_value(bottom - adj.page_size());
-            }
+                bottom - adj.page_size()
+            } else {
+                return;
+            };
+            // Glatko, ne skokom (korisnik 2026-11-30: Chapters je poslednji red — panel
+            // skrati tabelu pa je skrol skakao ~500 px u jednom kadru).
+            let a = adj.clone();
+            let anim = adw::TimedAnimation::new(
+                &scroller,
+                adj.value(),
+                target,
+                250,
+                adw::CallbackAnimationTarget::new(move |v| a.set_value(v)),
+            );
+            anim.set_easing(adw::Easing::EaseOutCubic);
+            anim.play();
         });
     }
 
