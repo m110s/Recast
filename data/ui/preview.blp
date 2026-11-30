@@ -44,6 +44,11 @@ template $RecastPreview: Box {
         child: Box {
           orientation: vertical;
 
+        // Gornji deo trake (video sa crnim trakama: traka podeljena gore / dole).
+        Box frame_strip_top {
+          visible: false;
+        }
+
         Stack stack {
           vexpand: true;
           transition-type: crossfade;
