@@ -102,9 +102,9 @@ impl Window {
         let Some(info) = group.template().and_then(|t| t.info()) else { return };
         imp.pages_stale.borrow_mut().retain(|p| *p != page);
         let child = match page {
-            "video" => self.video_page(&group, &info),
+            "video" => framed(&self.video_page(&group, &info)),
             "tracks" => self.tracks_page(&group, &info),
-            _ => self.output_page(&group, &info),
+            _ => framed(&self.output_page(&group, &info)),
         };
         if imp.pages_locked.get() {
             lock_editors(&child);
@@ -870,6 +870,31 @@ impl Window {
 
 /// Ono od čega zavisi sadržaj kartice Output, a menja se u drugim karticama: predlog
 /// imena, opis posla (video / audio / titlovi), izmene traka, poglavlja i procena.
+/// Kartica Video / Output u okviru kao Tracks (korisnik 2026-12-01: „tracks mnogo bolje
+/// izgleda, ne udara tekst u samu ivicu naslova i footera“): iste margine stranice
+/// (20 / 16 / 16 / 16) i `view card` (8 / 8 / 4 / 4); stranica skroluje unutar kartice.
+fn framed(content: &gtk::Widget) -> gtk::Widget {
+    let frame = gtk::Frame::builder()
+        .child(content)
+        .vexpand(true)
+        .margin_start(8)
+        .margin_end(8)
+        .margin_top(4)
+        .margin_bottom(4)
+        .css_classes(["view", "card"])
+        .build();
+    frame.set_overflow(gtk::Overflow::Hidden);
+    let page = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .margin_top(20)
+        .margin_bottom(16)
+        .margin_start(16)
+        .margin_end(16)
+        .build();
+    page.append(&frame);
+    page.upcast()
+}
+
 fn output_page_key(info: &MediaInfo, s: &JobSettings, estimate: Option<&Estimate>, busy: bool) -> String {
     let name = plan::output_name(info, &JobSettings { file_name: None, ..s.clone() });
     format!(
