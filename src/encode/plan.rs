@@ -906,7 +906,7 @@ mod tests {
         let a = &p.args;
         assert!(has(a, &["-map", "0:0"]));
         assert!(has(a, &["-filter:v:0", "crop=1920:800:0:140"]));
-        assert!(has(a, &["-c:v", "libsvtav1", "-preset", "5", "-crf", "28"]));
+        assert!(has(a, &["-c:v", "libsvtav1", "-preset", "5", "-crf", "25"]));
         assert!(has(a, &["-pix_fmt", "yuv420p10le"]));
         assert!(has(a, &["-g", "96"])); // 4 s × 24 fps
         assert!(has(a, &["-map", "0:1", "-c:a:0", "copy"]));
@@ -1260,7 +1260,7 @@ mod tests {
         };
         let p = build(&info(), &s, "/v/Film.mkv".into()).unwrap();
         assert!(has(&p.args, &["-filter:v:0", "crop=1920:800:0:140,scale=1280:534:flags=lanczos"]));
-        assert!(has(&p.args, &["-crf", "26"]));
+        assert!(has(&p.args, &["-crf", "24"]));
         assert!(p.video.contains("scale 1280×534"));
         // GPU: smanjenje na CPU-u, pa upload.
         let s = JobSettings { encoder: Some(EncoderKind::VaapiAv1), ..s };

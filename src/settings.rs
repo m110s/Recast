@@ -255,10 +255,14 @@ pub const DEFAULT_OUTPUT_NAME_TAG: &str = "m110s";
 pub const CHAPTER_INTERVALS: &[u32] = &[0, 5, 10, 15];
 /// Šablon do 0.18 — fajl sa njim prelazi na novi podrazumevani (`migrate`).
 const OLD_OUTPUT_NAME_PATTERN: &str = "{name}_({n})";
-/// 1 = šablon imena sa poljima (0.19.0).
-const SETTINGS_VERSION: u32 = 1;
+/// 1 = šablon imena sa poljima (0.19.0), 2 = SVT-AV1 SDR CRF 24 / 25 / 26 (0.25.17).
+const SETTINGS_VERSION: u32 = 2;
 pub const DEFAULT_TARGET_VMAF: f64 = 95.0;
-pub const DEFAULT_SVT_AV1_CRF: CrfTiers = CrfTiers { sd: 26, hd: 28, uhd: 30 };
+/// Korisnik 2026-12-01: ručno radi SDR na CRF 24–25 (Sherlock 1080p BD), pa predlog prati
+/// to — SD 24, HD 25, 4K 26 (do 0.25.16: 26 / 28 / 30). Veća slika podnosi viši CRF.
+pub const DEFAULT_SVT_AV1_CRF: CrfTiers = CrfTiers { sd: 24, hd: 25, uhd: 26 };
+/// Podrazumevano do 0.25.16 — fajl sa tim vrednostima prelazi na nove (`migrate`).
+const OLD_SVT_AV1_CRF: CrfTiers = CrfTiers { sd: 26, hd: 28, uhd: 30 };
 pub const DEFAULT_X265_CRF: CrfTiers = CrfTiers { sd: 20, hd: 21, uhd: 22 };
 /// VAAPI AV1 (RX 9060 XT, 1080p SDR, 2026-11-28): QP 70 ≈ VMAF 97.7 ≈ SVT CRF 28 p5 + VB
 /// pri sličnoj veličini. 4K: malo više (veća slika podnosi više).
@@ -279,6 +283,9 @@ impl Settings {
     fn migrate(&mut self) {
         if self.version < 1 && self.output_name_pattern == OLD_OUTPUT_NAME_PATTERN {
             self.output_name_pattern = DEFAULT_OUTPUT_NAME_PATTERN.to_string();
+        }
+        if self.version < 2 && self.svt_av1_crf == OLD_SVT_AV1_CRF {
+            self.svt_av1_crf = DEFAULT_SVT_AV1_CRF;
         }
         self.version = SETTINGS_VERSION;
     }
@@ -488,6 +495,16 @@ mod tests {
         s.migrate();
         assert_eq!(s.output_name_pattern, "{name}_({n})");
         assert_eq!(sanitize_name_tag(" .m110s. "), "m110s");
+        // Verzija 1 sa starim podrazumevanim SDR CRF-om → novi; ručne vrednosti ostaju.
+        let mut s: Settings = toml::from_str("version = 1\n[svt_av1_crf]\nsd = 26\nhd = 28\nuhd = 30\n").unwrap();
+        s.migrate();
+        assert_eq!(s.svt_av1_crf, DEFAULT_SVT_AV1_CRF);
+        let mut s: Settings = toml::from_str("version = 1\n[svt_av1_crf]\nsd = 26\nhd = 27\nuhd = 30\n").unwrap();
+        s.migrate();
+        assert_eq!(s.svt_av1_crf, CrfTiers { sd: 26, hd: 27, uhd: 30 });
+        let mut s: Settings = toml::from_str("version = 2\n[svt_av1_crf]\nsd = 26\nhd = 28\nuhd = 30\n").unwrap();
+        s.migrate();
+        assert_eq!(s.svt_av1_crf, OLD_SVT_AV1_CRF);
         assert_eq!(sanitize_name_tag(""), "");
     }
 
@@ -510,7 +527,7 @@ mod tests {
         // Stari fajl bez kvaliteta → podrazumevano; tabele posle vrednosti u TOML-u.
         let s: Settings = toml::from_str("encoder = \"x265\"\n").unwrap();
         assert_eq!(s.target_vmaf, DEFAULT_TARGET_VMAF);
-        assert_eq!(s.default_crf(EncoderKind::SvtAv1, 1080, false), 28);
+        assert_eq!(s.default_crf(EncoderKind::SvtAv1, 1080, false), 25);
         assert_eq!(s.default_crf(EncoderKind::X265, 2160, false), 22);
         assert_eq!(s.default_crf(EncoderKind::SvtAv1, 2160, true), 23);
         assert!(s.variance_boost);

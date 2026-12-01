@@ -368,12 +368,12 @@ mod tests {
     fn crf_by_height() {
         let v = |h| VideoStream { height: h, ..Default::default() };
         let crf = |e, h| default_crf(e, &v(h), h);
-        assert_eq!(crf(EncoderKind::SvtAv1, 720), 26);
-        assert_eq!(crf(EncoderKind::SvtAv1, 1080), 28);
-        assert_eq!(crf(EncoderKind::SvtAv1, 2160), 30);
+        assert_eq!(crf(EncoderKind::SvtAv1, 720), 24);
+        assert_eq!(crf(EncoderKind::SvtAv1, 1080), 25);
+        assert_eq!(crf(EncoderKind::SvtAv1, 2160), 26);
         assert_eq!(crf(EncoderKind::X265, 1080), 21);
         // 4K smanjen na 1080p → CRF za HD.
-        assert_eq!(default_crf(EncoderKind::SvtAv1, &v(2160), 804), 28);
+        assert_eq!(default_crf(EncoderKind::SvtAv1, &v(2160), 804), 25);
     }
 
     #[test]
