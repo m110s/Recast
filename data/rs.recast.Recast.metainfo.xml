@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>rs.recast.Recast</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Recast</name>
+  <summary>AV1 converter for movies and TV series</summary>
+  <description>
+    <p>
+      Recast converts movies and TV series to AV1 (or HEVC). It analyzes every video first —
+      black bars, interlacing, film grain, a test encode — and suggests the settings, which can
+      all be changed.
+    </p>
+    <ul>
+      <li>SVT-AV1, x265 and GPU (VAAPI) AV1 encoders</li>
+      <li>HDR10 and Dolby Vision (profile 10.1) kept in the output</li>
+      <li>Audio tracks copied or converted to Opus or FLAC, subtitles and chapters kept</li>
+      <li>One video or a whole season: set up one episode and apply its settings to the rest</li>
+      <li>Encoding queue with pause, resume and a lower process priority</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">rs.recast.Recast.desktop</launchable>
+  <provides>
+    <binary>recast</binary>
+  </provides>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Video</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.25.19" date="2026-12-01"/>
+  </releases>
+</component>

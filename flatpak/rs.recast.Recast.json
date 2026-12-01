@@ -1,0 +1,189 @@
+{
+    "app-id": "rs.recast.Recast",
+    "runtime": "org.gnome.Platform",
+    "runtime-version": "51",
+    "sdk": "org.gnome.Sdk",
+    "sdk-extensions": [
+        "org.freedesktop.Sdk.Extension.rust-stable"
+    ],
+    "command": "recast",
+    "finish-args": [
+        "--share=ipc",
+        "--socket=fallback-x11",
+        "--socket=wayland",
+        "--device=dri",
+        "--filesystem=host"
+    ],
+    "build-options": {
+        "append-path": "/usr/lib/sdk/rust-stable/bin",
+        "env": {
+            "CARGO_HOME": "/run/build/recast/cargo",
+            "RUST_BACKTRACE": "1"
+        }
+    },
+    "cleanup": [
+        "/include",
+        "/lib/pkgconfig",
+        "/lib/cmake",
+        "/share/doc",
+        "/share/man",
+        "*.a",
+        "*.la"
+    ],
+    "modules": [
+        {
+            "name": "svt-av1",
+            "buildsystem": "cmake-ninja",
+            "config-opts": [
+                "-DCMAKE_BUILD_TYPE=Release",
+                "-DBUILD_APPS=OFF",
+                "-DBUILD_TESTING=OFF"
+            ],
+            "sources": [
+                {
+                    "type": "archive",
+                    "url": "https://gitlab.com/AOMediaCodec/SVT-AV1/-/archive/v4.3.0/SVT-AV1-v4.3.0.tar.gz",
+                    "sha256": "95ce8fc2381ba707e65ac8b9b2e165915bfbe9cd4d2f7b0f58d64ce31bd98f6d"
+                }
+            ]
+        },
+        {
+            "name": "x265",
+            "buildsystem": "simple",
+            "build-commands": [
+                "cmake -S source -B build-10 -G Ninja -W no-dev -DCMAKE_BUILD_TYPE=Release -DENABLE_CLI=OFF -DENABLE_SHARED=OFF -DEXPORT_C_API=OFF -DHIGH_BIT_DEPTH=ON",
+                "ninja -C build-10",
+                "cmake -S source -B build -G Ninja -W no-dev -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/app -DENABLE_CLI=OFF -DENABLE_SHARED=ON -DEXTRA_LIB=x265_main10.a -DEXTRA_LINK_FLAGS=-L. -DLINKED_10BIT=ON",
+                "ln -sr build-10/libx265.a build/libx265_main10.a",
+                "ninja -C build",
+                "ninja -C build install"
+            ],
+            "sources": [
+                {
+                    "type": "git",
+                    "url": "https://github.com/Multicorewareinc/x265.git",
+                    "tag": "4.3",
+                    "commit": "e9b88125dc21393b3fd8d68e98083bdfb89778a8"
+                }
+            ]
+        },
+        {
+            "name": "zimg",
+            "buildsystem": "autotools",
+            "config-opts": [
+                "--disable-static"
+            ],
+            "sources": [
+                {
+                    "type": "git",
+                    "url": "https://github.com/sekrit-twc/zimg.git",
+                    "tag": "release-3.0.6",
+                    "commit": "f819b14e8f39d1282400b0d9543e8ef73c1b2bbd"
+                },
+                {
+                    "type": "script",
+                    "dest-filename": "autogen.sh",
+                    "commands": [
+                        "autoreconf -fiv"
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "xxd",
+            "buildsystem": "simple",
+            "build-commands": [
+                "install -Dm755 xxd.py /app/bin/xxd"
+            ],
+            "cleanup": [
+                "*"
+            ],
+            "sources": [
+                {
+                    "type": "file",
+                    "path": "xxd.py"
+                }
+            ]
+        },
+        {
+            "name": "libvmaf",
+            "buildsystem": "meson",
+            "subdir": "libvmaf",
+            "config-opts": [
+                "-Denable_tests=false",
+                "-Denable_docs=false",
+                "-Dbuilt_in_models=true"
+            ],
+            "cleanup": [
+                "/bin/vmaf"
+            ],
+            "sources": [
+                {
+                    "type": "archive",
+                    "url": "https://github.com/Netflix/vmaf/archive/refs/tags/v3.2.1.tar.gz",
+                    "sha256": "5df7386911bc15fd1ca783132528748d219768ae4fc5f8e0b61184f041648092"
+                }
+            ]
+        },
+        {
+            "name": "ffmpeg",
+            "buildsystem": "simple",
+            "build-commands": [
+                "./configure --prefix=/app --enable-gpl --enable-version3 --enable-shared --disable-static --disable-doc --disable-ffplay --disable-ffnvcodec --enable-libsvtav1 --enable-libx265 --enable-libdav1d --enable-libopus --enable-libvmaf --enable-libzimg --enable-vaapi --enable-libdrm",
+                "make -j${FLATPAK_BUILDER_N_JOBS}",
+                "make install"
+            ],
+            "cleanup": [
+                "/share/ffmpeg/examples"
+            ],
+            "sources": [
+                {
+                    "type": "archive",
+                    "url": "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz",
+                    "sha256": "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433"
+                }
+            ]
+        },
+        {
+            "name": "dovi_tool",
+            "buildsystem": "simple",
+            "build-commands": [
+                "install -Dm755 dovi_tool /app/bin/dovi_tool"
+            ],
+            "sources": [
+                {
+                    "type": "archive",
+                    "url": "https://github.com/quietvoid/dovi_tool/releases/download/2.3.4/dovi_tool-2.3.4-x86_64-unknown-linux-musl.tar.gz",
+                    "sha256": "1844258e13c26607b32224bf1fa82b595d3b35949f5467405fda560daad32b3f"
+                }
+            ]
+        },
+        {
+            "name": "recast",
+            "buildsystem": "simple",
+            "build-commands": [
+                "mkdir -p ${CARGO_HOME} && printf '[source.crates-io]\\nreplace-with = \"vendored-sources\"\\n\\n[source.vendored-sources]\\ndirectory = \"cargo/vendor\"\\n' > ${CARGO_HOME}/config.toml",
+                "cargo --offline build --release",
+                "install -Dm755 target/release/recast /app/bin/recast",
+                "install -Dm644 data/rs.recast.Recast.desktop /app/share/applications/rs.recast.Recast.desktop",
+                "install -Dm644 data/rs.recast.Recast.metainfo.xml /app/share/metainfo/rs.recast.Recast.metainfo.xml",
+                "install -Dm644 data/icons/scalable/apps/rs.recast.Recast.svg /app/share/icons/hicolor/scalable/apps/rs.recast.Recast.svg"
+            ],
+            "sources": [
+                {
+                    "type": "dir",
+                    "path": "..",
+                    "skip": [
+                        "target",
+                        ".git",
+                        "flatpak/.flatpak-builder",
+                        "flatpak/builddir",
+                        "flatpak/repo",
+                        "flatpak/recast.flatpak"
+                    ]
+                },
+                "cargo-sources.json"
+            ]
+        }
+    ]
+}

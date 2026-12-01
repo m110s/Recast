@@ -1,1 +1,6 @@
 /target
+/flatpak/.flatpak-builder
+/flatpak/builddir
+/flatpak/repo
+/flatpak/recast.flatpak
+/flatpak/build.log
