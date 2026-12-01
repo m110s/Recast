@@ -239,7 +239,7 @@ impl Default for Settings {
             variance_boost_strength: DEFAULT_VB_STRENGTH,
             variance_octile: DEFAULT_VB_OCTILE,
             svt_av1_extra: String::new(),
-            x265_extra: String::new(),
+            x265_extra: DEFAULT_X265_EXTRA.to_string(),
             svt_av1_crf: DEFAULT_SVT_AV1_CRF,
             x265_crf: DEFAULT_X265_CRF,
             vaapi_qp: DEFAULT_VAAPI_QP,
@@ -255,8 +255,12 @@ pub const DEFAULT_OUTPUT_NAME_TAG: &str = "m110s";
 pub const CHAPTER_INTERVALS: &[u32] = &[0, 5, 10, 15];
 /// Šablon do 0.18 — fajl sa njim prelazi na novi podrazumevani (`migrate`).
 const OLD_OUTPUT_NAME_PATTERN: &str = "{name}_({n})";
-/// 1 = šablon imena sa poljima (0.19.0), 2 = SVT-AV1 SDR CRF 24 / 25 / 26 (0.25.17).
-const SETTINGS_VERSION: u32 = 2;
+/// 1 = šablon imena sa poljima (0.19.0), 2 = SVT-AV1 SDR CRF 24 / 25 / 26 (0.25.17),
+/// 3 = x265 `aq-mode=3` (0.25.18).
+const SETTINGS_VERSION: u32 = 3;
+/// x265: AQ sa pristrasnošću ka tamnim scenama — više bitova tamnim, ravnim površinama (banding),
+/// ista uloga kao Variance Boost kod SVT-AV1. Korisnik 2026-12-01. Na HDR-u nije mereno okom.
+pub const DEFAULT_X265_EXTRA: &str = "aq-mode=3";
 pub const DEFAULT_TARGET_VMAF: f64 = 95.0;
 /// Korisnik 2026-12-01: ručno radi SDR na CRF 24–25 (Sherlock 1080p BD), pa predlog prati
 /// to — SD 24, HD 25, 4K 26 (do 0.25.16: 26 / 28 / 30). Veća slika podnosi viši CRF.
@@ -286,6 +290,10 @@ impl Settings {
         }
         if self.version < 2 && self.svt_av1_crf == OLD_SVT_AV1_CRF {
             self.svt_av1_crf = DEFAULT_SVT_AV1_CRF;
+        }
+        // Do verzije 3 je prazno bilo podrazumevano.
+        if self.version < 3 && self.x265_extra.is_empty() {
+            self.x265_extra = DEFAULT_X265_EXTRA.to_string();
         }
         self.version = SETTINGS_VERSION;
     }
@@ -505,6 +513,17 @@ mod tests {
         let mut s: Settings = toml::from_str("version = 2\n[svt_av1_crf]\nsd = 26\nhd = 28\nuhd = 30\n").unwrap();
         s.migrate();
         assert_eq!(s.svt_av1_crf, OLD_SVT_AV1_CRF);
+        // x265: prazno do verzije 3 → aq-mode=3; ručni parametri i kasnije prazno ostaju.
+        let mut s: Settings = toml::from_str("version = 2\nx265_extra = \"\"\n").unwrap();
+        s.migrate();
+        assert_eq!(s.x265_extra, DEFAULT_X265_EXTRA);
+        let mut s: Settings = toml::from_str("version = 2\nx265_extra = \"no-sao=1\"\n").unwrap();
+        s.migrate();
+        assert_eq!(s.x265_extra, "no-sao=1");
+        let mut s: Settings = toml::from_str("version = 3\nx265_extra = \"\"\n").unwrap();
+        s.migrate();
+        assert_eq!(s.x265_extra, "");
+        assert_eq!(Settings::default().x265_extra, DEFAULT_X265_EXTRA);
         assert_eq!(sanitize_name_tag(""), "");
     }
 

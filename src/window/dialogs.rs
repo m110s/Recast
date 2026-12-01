@@ -704,7 +704,7 @@ fn parameters_group(cfg: &settings::Settings, mark: Rc<dyn Fn()>) -> adw::Prefer
             #[weak]
             row,
             move || {
-                row.set_text("");
+                row.set_text(if kind == EncoderKind::X265 { settings::DEFAULT_X265_EXTRA } else { "" });
                 row.emit_by_name::<()>("apply", &[]);
             }
         )));
