@@ -250,7 +250,9 @@ impl Default for Settings {
 /// Korisnik 2026-11-28: očišćeno ime (+ godina, SxxEyy) i opis enkoda, tačke između;
 /// isto ime → `_(2)`, `_(3)`… (`plan::render_name`).
 pub const DEFAULT_OUTPUT_NAME_PATTERN: &str = "{title}.{year}.{episode}.{res}.{hdr}.{codec}.{audio}.{tag}";
-pub const DEFAULT_OUTPUT_NAME_TAG: &str = "m110s";
+/// Neutralan potpis za nove instalacije (korisnik 2026-12-01: Flatpak za drugare ne treba
+/// da nosi njegov potpis); kod korisnika je `m110s` upisan u settings.toml i ostaje.
+pub const DEFAULT_OUTPUT_NAME_TAG: &str = "MyEncode";
 /// Ponuđeni razmaci napravljenih poglavlja (minuti); 0 = ne pravi.
 pub const CHAPTER_INTERVALS: &[u32] = &[0, 5, 10, 15];
 /// Šablon do 0.18 — fajl sa njim prelazi na novi podrazumevani (`migrate`).
@@ -494,7 +496,7 @@ mod tests {
         assert_eq!(s.version, 0);
         s.migrate();
         assert_eq!(s.output_name_pattern, DEFAULT_OUTPUT_NAME_PATTERN);
-        assert_eq!(s.output_name_tag, "m110s");
+        assert_eq!(s.output_name_tag, DEFAULT_OUTPUT_NAME_TAG);
         let mut s: Settings = toml::from_str("output_name_pattern = \"{name}.av1\"\n").unwrap();
         s.migrate();
         assert_eq!(s.output_name_pattern, "{name}.av1");

@@ -1195,12 +1195,12 @@ mod tests {
         i.path = "/nonexistent/v/The.Film.2010.1080p.BluRay.x264-GRP.mkv".into();
         // Podrazumevano (Preferences › Output): folder izvora, šablon sa poljima; default
         // audio je TrueHD Atmos 7.1 (kopija).
-        assert_eq!(output_path(&i, &s), PathBuf::from("/nonexistent/v/The.Film.2010.1080p.AV1.TrueHD.Atmos.7.1.m110s.mkv"));
+        assert_eq!(output_path(&i, &s), PathBuf::from("/nonexistent/v/The.Film.2010.1080p.AV1.TrueHD.Atmos.7.1.MyEncode.mkv"));
         // Opus, x265, smanjeno na 720p.
         s.encoder = Some(EncoderKind::X265);
         s.scale = Some(720);
         s.edit_track(1, |t| t.codec = Some(AudioCodec::Opus));
-        assert_eq!(output_path(&i, &s), PathBuf::from("/nonexistent/v/The.Film.2010.720p.x265.Opus.7.1.m110s.mkv"));
+        assert_eq!(output_path(&i, &s), PathBuf::from("/nonexistent/v/The.Film.2010.720p.x265.Opus.7.1.MyEncode.mkv"));
         s.output_dir = Some("/nonexistent/out".into());
         s.file_name = Some("Antz (1998)".into());
         assert_eq!(output_path(&i, &s), PathBuf::from("/nonexistent/out/Antz (1998).mkv"));
