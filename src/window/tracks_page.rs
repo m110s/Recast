@@ -975,7 +975,7 @@ impl Window {
         let pos = |c: AudioCodec| codecs.iter().position(|x| *x == c).unwrap_or(0) as u32;
         let format = self.panel_combo(
             "Conversion",
-            &["Copy original", "Opus", "FLAC (lossless)"],
+            &["Copy original", if crate::system::opus() { "Opus" } else { "Opus (not available — copied)" }, "FLAC (lossless)"],
             pos(auto_codec),
             e.codec.map(pos),
             index,

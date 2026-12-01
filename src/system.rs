@@ -145,6 +145,9 @@ impl SystemInfo {
         let (value, severity) = flag(self.svtav1, Missing, &svt_ver, "missing — required for AV1 encoding");
         v.push(Check { name: "SVT-AV1", value, severity });
 
+        let (value, severity) = flag(self.x265, Warn, "available", "missing — the HEVC (x265) encoder is unavailable");
+        v.push(Check { name: "x265", value, severity });
+
         let (value, severity) = flag(self.libvmaf, Warn, "available", "missing — automatic CRF search unavailable");
         v.push(Check { name: "VMAF", value, severity });
 
@@ -154,7 +157,7 @@ impl SystemInfo {
         let (value, severity) = flag(self.zscale, Warn, "available", "missing — HDR previews will look washed out");
         v.push(Check { name: "zscale (HDR preview)", value, severity });
 
-        let (value, severity) = flag(self.opus, Warn, "available", "missing — only audio passthrough possible");
+        let (value, severity) = flag(self.opus, Warn, "available", "missing — audio is copied (FLAC when downmixed) instead of Opus");
         v.push(Check { name: "Opus", value, severity });
 
         // VAAPI koristi tek budući profil „Fast HW“ — bez njega ništa ne fali, pa je
@@ -213,21 +216,55 @@ fn gb(bytes: u64) -> f64 {
     bytes as f64 / 1024.0 / 1024.0 / 1024.0
 }
 
-/// GPU AV1 posle provere sistema: 0 = provera još nije gotova, 1 = ne, 2 = da (8- i 10-bit).
-static GPU_AV1: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// Rezultat provere sistema za pravila koja nemaju prozor (`rules`, `plan`): bitovi
+/// `CHECKED` | `GPU` | `SVT` | `X265` | `OPUS`; 0 = provera još nije gotova.
+static CAPS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+const CHECKED: u8 = 1;
+const GPU: u8 = 2;
+const SVT: u8 = 4;
+const X265: u8 = 8;
+const OPUS: u8 = 16;
 
-/// Zapamti rezultat provere sistema za pravila koja nemaju prozor (`rules::auto_encoder`).
+/// Zapamti rezultat provere sistema (`rules::auto_encoder`, audio bez libopus-a).
 pub fn remember(info: &SystemInfo) {
-    let ok = info.vaapi_gpu == Some(true) && info.vaapi_10bit;
-    GPU_AV1.store(if ok { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+    let mut caps = CHECKED;
+    if info.vaapi_gpu == Some(true) && info.vaapi_10bit {
+        caps |= GPU;
+    }
+    for (ok, bit) in [(info.svtav1, SVT), (info.x265, X265), (info.opus, OPUS)] {
+        if ok {
+            caps |= bit;
+        }
+    }
+    CAPS.store(caps, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Bit dostupnosti; `None` dok provera sistema nije gotova.
+fn cap(bit: u8) -> Option<bool> {
+    match CAPS.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => None,
+        c => Some(c & bit != 0),
+    }
 }
 
 /// GPU enkoduje AV1 i u 10-bit (`None` dok provera sistema nije gotova).
 pub fn gpu_av1() -> Option<bool> {
-    match GPU_AV1.load(std::sync::atomic::Ordering::Relaxed) {
-        0 => None,
-        v => Some(v == 2),
-    }
+    cap(GPU)
+}
+
+/// ffmpeg ima libsvtav1 (dok provera nije gotova — pretpostavka da ima).
+pub fn svt_av1() -> bool {
+    cap(SVT).unwrap_or(true)
+}
+
+/// ffmpeg ima libx265 (dok provera nije gotova — pretpostavka da ima).
+pub fn x265() -> bool {
+    cap(X265).unwrap_or(true)
+}
+
+/// ffmpeg ima libopus (dok provera nije gotova — pretpostavka da ima).
+pub fn opus() -> bool {
+    cap(OPUS).unwrap_or(true)
 }
 
 /// Render uređaj za VAAPI enkod: onaj na kom je probni enkod uspeo, inače prvi

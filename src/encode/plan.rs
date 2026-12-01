@@ -354,13 +354,21 @@ pub fn resolve(info: &MediaInfo, s: &JobSettings) -> Option<Resolved> {
             let e = s.track(a.index);
             let downmix = e.downmix.unwrap_or(Downmix::Keep);
             let codec = e.codec.unwrap_or_else(|| rules::default_codec(a));
+            // Downmix traži dekodiranje — kopija se tada pretvara (Opus, bez libopus-a FLAC);
+            // ručni Opus bez libopus-a → kopija (ili FLAC uz downmix).
+            let opus = crate::system::opus();
+            let codec = match (codec, downmix != Downmix::Keep) {
+                (AudioCodec::Copy, true) | (AudioCodec::Opus, true) if !opus => AudioCodec::Flac,
+                (AudioCodec::Copy, true) => AudioCodec::Opus,
+                (AudioCodec::Opus, false) if !opus => AudioCodec::Copy,
+                (c, _) => c,
+            };
             let keep = e.keep.unwrap_or(auto_keep);
             let mut r = ResolvedAudio {
                 stream: a.clone(),
                 keep,
                 auto_keep,
-                // Downmix traži dekodiranje — kopija se tada pretvara u Opus.
-                codec: if codec == AudioCodec::Copy && downmix != Downmix::Keep { AudioCodec::Opus } else { codec },
+                codec,
                 bitrate: 0,
                 downmix,
                 language: e.language.or_else(|| a.language.clone()),

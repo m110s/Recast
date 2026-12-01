@@ -391,10 +391,13 @@ impl Window {
             // Zadržavanje DV (korisnik 2026-11-28: podrazumevano isključeno, uključuje se
             // ručno po poslu): SVT-AV1 + HEVC izvor + dovi_tool.
             // Engine „Auto“ prelazi na SVT-AV1 kad se uključi Keep Dolby Vision.
-            let dv_auto = engine_auto && s.encoder.is_none();
+            let svt = system.as_ref().is_none_or(|s| s.svtav1);
+            let dv_auto = engine_auto && s.encoder.is_none() && svt;
             let encoder = if dv_auto { crate::encode::EncoderKind::SvtAv1 } else { enc };
             let dovi_tool = system.as_ref().is_none_or(|s| s.dovi_tool);
-            let blocked = if encoder == crate::encode::EncoderKind::X265 {
+            let blocked = if !svt {
+                Some("Only HDR10 — Dolby Vision is kept only with SVT-AV1, which is not available (System Check)")
+            } else if encoder == crate::encode::EncoderKind::X265 {
                 Some("Only HDR10 with x265 for now — Dolby Vision is kept only with SVT-AV1")
             } else if encoder != crate::encode::EncoderKind::SvtAv1 {
                 Some("Only HDR10 with the GPU encoder — Dolby Vision is kept only with SVT-AV1")

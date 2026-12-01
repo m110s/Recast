@@ -574,7 +574,9 @@ fn fill_processing_page(page: &adw::PreferencesPage, system: Option<&crate::syst
         ),
     ] {
         let available = system.is_none_or(|s| match kind {
-            None | Some(EncoderKind::SvtAv1) => s.svtav1,
+            // Auto bira među dostupnim (SVT-AV1 / GPU / x265).
+            None => s.svtav1 || s.vaapi_gpu == Some(true) || s.x265,
+            Some(EncoderKind::SvtAv1) => s.svtav1,
             Some(EncoderKind::X265) => s.x265,
             Some(EncoderKind::VaapiAv1) => s.vaapi_gpu == Some(true),
         });

@@ -41,7 +41,8 @@ fn help(c: &Check) -> String {
                 "VMAF" => "Full Analysis (CRF search by quality) needs FFmpeg built with libvmaf.",
                 "XPSNR" => "Optional second quality metric; nothing uses it yet.",
                 "zscale (HDR preview)" => "HDR frames in Overview are tone-mapped with zscale; without it they look washed out. Encoding is not affected.",
-                "Opus" => "Without libopus, audio can only be copied.",
+                "x265" => "x265 encodes HEVC (H.265) for devices without AV1 decoding; without it only AV1 encoders are offered.",
+                "Opus" => "Without libopus, audio tracks are copied as they are (FLAC when the channels are downmixed), so the files are larger.",
                 "dovi_tool" => "Keep Dolby Vision (Video tab) needs dovi_tool to convert the Dolby Vision metadata; without it the output is HDR10, which plays everywhere. Install: sudo pacman -S dovi-tool",
                 _ => "Optional.",
             };

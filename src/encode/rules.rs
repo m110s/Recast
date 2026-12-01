@@ -38,15 +38,30 @@ pub fn auto_encoder_why(s: &JobSettings) -> (EncoderKind, Option<&'static str>) 
     if !cfg.encoder_auto {
         return (cfg.encoder, None);
     }
-    let (e, why) = auto_choice(s.detected.noise, s.dolby_vision.unwrap_or(false), crate::system::gpu_av1());
+    let (e, why) = auto_choice(
+        s.detected.noise,
+        s.dolby_vision.unwrap_or(false),
+        crate::system::gpu_av1(),
+        crate::system::svt_av1(),
+        crate::system::x265(),
+    );
     (e, Some(why))
 }
 
 /// Engine „Auto“ (korisnik 2026-11-28, merenja na RoP 4K HDR i Balkan Line 1080p): GPU je
 /// na čistom izvoru po kvalitetu blizu SVT-AV1 i ~6× brži; SVT-AV1 ostaje za zrnast izvor
 /// (GPU nema sintezu zrna), za zadržavanje Dolby Vision-a i kad GPU nije dostupan. Dok
-/// merenje šuma ne stigne — GPU (brza analiza ga meri pre probnog enkoda).
-pub fn auto_choice(noise: Option<NoiseLevel>, keep_dv: bool, gpu: Option<bool>) -> (EncoderKind, &'static str) {
+/// merenje šuma ne stigne — GPU (brza analiza ga meri pre probnog enkoda). Bez SVT-AV1
+/// (ffmpeg bez libsvtav1) → GPU, a bez oba → x265.
+pub fn auto_choice(noise: Option<NoiseLevel>, keep_dv: bool, gpu: Option<bool>, svt: bool, x265: bool) -> (EncoderKind, &'static str) {
+    if !svt {
+        return match gpu {
+            Some(true) if keep_dv => (EncoderKind::VaapiAv1, "Auto: GPU — SVT-AV1 is not available, so Dolby Vision can't be kept"),
+            Some(true) => (EncoderKind::VaapiAv1, "Auto: GPU — SVT-AV1 is not available"),
+            _ if x265 => (EncoderKind::X265, "Auto: x265 — no AV1 encoder available"),
+            _ => (EncoderKind::SvtAv1, "Auto: SVT-AV1 — not available, check System Check"),
+        };
+    }
     if gpu != Some(true) {
         return (
             EncoderKind::SvtAv1,
@@ -149,7 +164,11 @@ pub fn auto_deinterlace(d: &Detected) -> bool {
 /// Atmos (TrueHD / E-AC-3 JOC) se kopira — Opus gubi objekte (Preferences › Streams ›
 /// Atmos Tracks može da ga pretvori u Opus). Opus ostaje Opus. Ostalo → Opus.
 pub fn default_codec(a: &AudioStream) -> AudioCodec {
-    default_codec_with(a, crate::settings::get().atmos_to_opus)
+    match default_codec_with(a, crate::settings::get().atmos_to_opus) {
+        // ffmpeg bez libopus-a: traka se kopira.
+        AudioCodec::Opus if !crate::system::opus() => AudioCodec::Copy,
+        c => c,
+    }
 }
 
 fn default_codec_with(a: &AudioStream, atmos_to_opus: bool) -> AudioCodec {
@@ -379,7 +398,8 @@ mod tests {
     #[test]
     fn auto_engine() {
         use EncoderKind::{SvtAv1, VaapiAv1};
-        let pick = |noise, dv, gpu| auto_choice(noise, dv, gpu).0;
+        use EncoderKind::X265;
+        let pick = |noise, dv, gpu| auto_choice(noise, dv, gpu, true, true).0;
         // Čist ili blag šum → GPU; od srednjeg zrna → SVT-AV1 (sinteza zrna).
         assert_eq!(pick(Some(NoiseLevel::Clean), false, Some(true)), VaapiAv1);
         assert_eq!(pick(Some(NoiseLevel::Light), false, Some(true)), VaapiAv1);
@@ -391,6 +411,11 @@ mod tests {
         assert_eq!(pick(Some(NoiseLevel::Clean), true, Some(true)), SvtAv1);
         assert_eq!(pick(Some(NoiseLevel::Clean), false, Some(false)), SvtAv1);
         assert_eq!(pick(Some(NoiseLevel::Clean), false, None), SvtAv1);
+        // ffmpeg bez libsvtav1: GPU i za zrno / DV, bez GPU-a x265.
+        assert_eq!(auto_choice(Some(NoiseLevel::Heavy), false, Some(true), false, true).0, VaapiAv1);
+        assert_eq!(auto_choice(Some(NoiseLevel::Clean), true, Some(true), false, true).0, VaapiAv1);
+        assert_eq!(auto_choice(Some(NoiseLevel::Clean), false, Some(false), false, true).0, X265);
+        assert_eq!(auto_choice(Some(NoiseLevel::Clean), false, Some(false), false, false).0, SvtAv1);
         // Engine nije Auto (podrazumevano) → enkoder iz Preferences, bez razloga.
         assert_eq!(auto_encoder_why(&JobSettings::default()), (SvtAv1, None));
         // HDR QP za GPU: 50 (korisnik okom, RoP E01).
