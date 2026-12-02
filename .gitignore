@@ -4,3 +4,5 @@
 /flatpak/repo
 /flatpak/recast.flatpak
 /flatpak/build.log
+# lokalne radne beleške (ne idu na GitHub)
+/CLAUDE.md

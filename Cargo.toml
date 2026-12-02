@@ -3,7 +3,7 @@ name = "recast"
 version = "0.25.20"
 edition = "2024"
 rust-version = "1.85"
-description = "AV1 video konverter za filmove i serije (GTK4/libadwaita)"
+description = "AV1 / HEVC video converter for movies and TV series (GTK4 / libadwaita)"
 license = "GPL-3.0-or-later"
 
 [dependencies]

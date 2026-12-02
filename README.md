@@ -1,49 +1,60 @@
 # Recast
 
-AV1 konverter za filmove i serije — Rust + GTK4 + libadwaita.
+AV1 / HEVC video converter for movies and TV series on the GNOME desktop — Rust, GTK4 and libadwaita.
 
-## Zavisnosti (Arch)
+An alternative to HandBrake with the focus on **automatic analysis of the source** and **suggested settings**:
+every value is a suggestion you can see and change.
+
+## Features
+
+- **Source analysis** — black bar (crop) detection with variable aspect ratio warnings, interlace detection,
+  noise measurement (→ film grain synthesis), a short test encode for the size and time estimate,
+  and an optional VMAF-based quality search (SDR).
+- **Encoders** — SVT-AV1 (with Variance Boost), x265 (HEVC) and AV1 on the GPU through VAAPI;
+  *Auto* picks the GPU for clean sources and SVT-AV1 for grainy ones.
+- **HDR** — HDR10 metadata is carried over; Dolby Vision can be kept as AV1 profile 10.1 (needs `dovi_tool`).
+- **Tracks** — per-track Copy / Opus / FLAC, downmix, language, title, default and forced flags;
+  automatic selection by language rules; chapters copied or created every N minutes.
+- **Many videos at once** — every episode has its own settings; *Apply Settings* copies your changes to other
+  episodes (tracks are matched by language, not by index).
+- **Queue** — pause / resume, lower CPU and I/O priority so the computer stays usable,
+  output names from a template (`Show.S01E01.2160p.HDR.AV1.Opus.7.1.MyEncode.mkv`).
+- The source file is never modified.
+
+## Requirements
+
+- GTK 4.22+ and libadwaita 1.9+
+- `ffmpeg` with libsvtav1, libx265, libopus, libvmaf and zimg (`zscale`)
+- optional: `dovi_tool` (Dolby Vision), a VAAPI driver with AV1 encoding (GPU encoder)
+
+On Arch Linux:
 
 ```
-sudo pacman -S --needed rust gtk4 libadwaita blueprint-compiler ffmpeg
+sudo pacman -S --needed rust gtk4 libadwaita blueprint-compiler ffmpeg dovi-tool
 ```
 
-## Pokretanje
+*System Check* in the app (☰ menu or Ctrl+I) shows what was found and what is missing.
+
+## Build and run
 
 ```
 cargo run --release
-cargo run --release -- /putanja/do/filma.mkv /putanja/do/sezone/
 ```
 
-Fajlovi i folderi mogu i da se prevuku u prozor; folderi se pretražuju rekurzivno i sortiraju prirodno (E2 pre E10).
+Install system-wide into `/usr/local`: `./install.sh` (remove: `./install.sh --uninstall`)
 
-Testovi: `cargo test`
+Install for the current user into `~/.local`: `./install-user.sh` (remove: `./install-user.sh --uninstall`)
 
-Sistemska instalacija u `/usr/local` (skripta sama traži sudo): `./install.sh` (uklanjanje: `./install.sh --uninstall`)
+### Flatpak
 
-Instalacija samo za korisnika, u `~/.local`: `./install-user.sh` (uklanjanje: `./install-user.sh --uninstall`)
+`./flatpak/build.sh --install` builds a Flatpak with its own ffmpeg, SVT-AV1, x265, libvmaf and dovi_tool
+(needs `flatpak-builder`, the GNOME 51 SDK and the rust-stable SDK extension).
 
-## Struktura
+## Status
 
-```
-build.rs              Blueprint (.blp) → .ui, pakovanje u GResource
-data/ui/*.blp         UI (Blueprint)
-data/style.css        globalna CSS pravila
-src/main.rs           AdwApplication, akcije, prečice
-src/config.rs         APP_ID, verzija
-src/window/           glavni prozor: red u sidebaru sa statistikom, Pregled (kadrovi/crop), Detalji
-src/queue/            QueueItem (GObject) i stanja
-src/media/probe.rs    ffprobe → MediaInfo (HDR10, HDR10+, DV, Atmos, MKV BPS tagovi)
-src/media/scan.rs     skupljanje video fajlova iz foldera
-src/media/frames.rs   kadrovi za pregled + crop detekcija, HDR→SDR tonemap, keš
-src/util.rs           formatiranje, prirodno sortiranje
-```
+A personal project, developed and tested on Arch Linux (AMD Ryzen, AMD Radeon RX 9060 XT).
+It works for the author's everyday use; expect rough edges elsewhere.
 
-## Prečice
+## License
 
-| Prečica | Akcija |
-|---|---|
-| Ctrl+O | Dodaj fajlove |
-| Ctrl+Shift+O | Dodaj foldere |
-| Ctrl+W | Zatvori prozor |
-| Ctrl+Q | Izlaz |
+GPL-3.0-or-later — see [LICENSE](LICENSE).
