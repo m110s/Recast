@@ -5,6 +5,8 @@ AV1 / HEVC video converter for movies and TV series on the GNOME desktop — Rus
 An alternative to HandBrake with the focus on **automatic analysis of the source** and **suggested settings**:
 every value is a suggestion you can see and change.
 
+![Overview: the frame with the suggested crop and the source analysis](data/screenshots/overview.png)
+
 ## Features
 
 - **Source analysis** — black bar (crop) detection with variable aspect ratio warnings, interlace detection,
@@ -20,6 +22,33 @@ every value is a suggestion you can see and change.
 - **Queue** — pause / resume, lower CPU and I/O priority so the computer stays usable,
   output names from a template (`Show.S01E01.2160p.HDR.AV1.Opus.7.1.MyEncode.mkv`).
 - The source file is never modified.
+
+## Screenshots
+
+**Video** — every value starts as a suggestion; a changed one is highlighted and ↶ brings the suggestion back.
+
+![Video settings](data/screenshots/video.png)
+
+**Tracks** — what happens with every audio and subtitle track, selected by language rules from Preferences.
+
+![Tracks](data/screenshots/tracks.png)
+
+**Queue** — the encode in progress, with the expected output on the Output tab.
+
+![Queue](data/screenshots/queue.png)
+
+**Preferences**
+
+![Preferences](data/screenshots/preferences.png)
+
+**Dark style**
+
+<table>
+  <tr>
+    <td><img src="data/screenshots/overview-dark.png" alt="Overview in the dark style"></td>
+    <td><img src="data/screenshots/tracks-dark.png" alt="Tracks in the dark style"></td>
+  </tr>
+</table>
 
 ## Requirements
 
@@ -56,6 +85,12 @@ A personal project, **vibe-coded with [Claude](https://claude.ai)**.
 
 Developed and tested on Arch Linux (AMD Ryzen, AMD Radeon RX 9060 XT).
 It works for the author's everyday use; expect rough edges elsewhere.
+
+## Credits
+
+The videos in the screenshots are Blender Foundation open movies, licensed under CC BY 3.0:
+*Tears of Steel* (mango.blender.org), *Sintel* (durian.blender.org) and *Big Buck Bunny* (peach.blender.org).
+The Tears of Steel file was letterboxed to 1920×1080 for the crop demonstration.
 
 ## License
 

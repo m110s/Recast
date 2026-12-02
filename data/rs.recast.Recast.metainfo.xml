@@ -19,6 +19,26 @@
       <li>Encoding queue with pause, resume and a lower process priority</li>
     </ul>
   </description>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/m110s/Recast/master/data/screenshots/overview.png</image>
+      <caption>The source analysis: crop, interlacing, noise, estimate and quality</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/m110s/Recast/master/data/screenshots/video.png</image>
+      <caption>Video settings, every value a suggestion that can be changed</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/m110s/Recast/master/data/screenshots/tracks.png</image>
+      <caption>Audio and subtitle tracks</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/m110s/Recast/master/data/screenshots/queue.png</image>
+      <caption>The encoding queue</caption>
+    </screenshot>
+  </screenshots>
+  <url type="homepage">https://github.com/m110s/Recast</url>
+  <url type="bugtracker">https://github.com/m110s/Recast/issues</url>
   <launchable type="desktop-id">rs.recast.Recast.desktop</launchable>
   <provides>
     <binary>recast</binary>
