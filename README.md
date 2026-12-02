@@ -1,6 +1,10 @@
-# Recast
+<p align="center">
+  <img src="data/icons/scalable/apps/rs.recast.Recast.svg" width="128" alt="Recast icon">
+</p>
 
-AV1 / HEVC video converter for movies and TV series on the GNOME desktop — Rust, GTK4 and libadwaita.
+<h1 align="center">Recast</h1>
+
+<p align="center">AV1 / HEVC video converter for movies and TV series on the GNOME desktop — Rust, GTK4 and libadwaita.</p>
 
 An alternative to HandBrake with the focus on **automatic analysis of the source** and **suggested settings**:
 every value is a suggestion you can see and change.
@@ -50,7 +54,26 @@ every value is a suggestion you can see and change.
   </tr>
 </table>
 
-## Requirements
+## Install (Flatpak)
+
+The easiest way: a Flatpak bundle from the [Releases](https://github.com/m110s/Recast/releases) page.
+It includes everything the app needs (ffmpeg with SVT-AV1, x265, Opus, libvmaf and zimg, plus dovi_tool);
+the GNOME 51 runtime comes from [Flathub](https://flathub.org).
+
+1. Flatpak with the Flathub repository — already there on most distributions; if not, see
+   [flathub.org/setup](https://flathub.org/setup) or add Flathub with:
+   `flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo`
+2. Download `recast.flatpak` from the [latest release](https://github.com/m110s/Recast/releases/latest).
+3. Install it (the GNOME runtime is downloaded from Flathub the first time, a few hundred MB):
+   `flatpak install --user recast.flatpak`
+4. Start *Recast* from the app menu, or with `flatpak run rs.recast.Recast`.
+
+A newer version is installed the same way, over the old one. Remove: `flatpak uninstall --user rs.recast.Recast`
+
+Notes: the GPU encoder (VAAPI) uses the graphics drivers from Flathub (tested with AMD / Mesa); settings are kept in
+`~/.var/app/rs.recast.Recast/`; *Open in Player* uses the system default player.
+
+## Requirements (building from source)
 
 - GTK 4.22+ and libadwaita 1.9+
 - `ffmpeg` with libsvtav1, libx265, libopus, libvmaf and zimg (`zscale`)

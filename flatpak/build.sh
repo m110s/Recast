@@ -10,7 +10,8 @@ if [[ ! -f cargo-sources.json || ../Cargo.lock -nt cargo-sources.json ]]; then
 fi
 
 flatpak-builder --force-clean --repo=repo builddir rs.recast.Recast.json
-flatpak build-bundle repo recast.flatpak rs.recast.Recast
+# --runtime-repo: pri instalaciji flatpak sam nudi GNOME runtime sa Flathub-a.
+flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo repo recast.flatpak rs.recast.Recast
 
 if [[ "${1:-}" == "--install" ]]; then
     flatpak install -y --user --reinstall recast.flatpak
