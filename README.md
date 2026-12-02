@@ -29,28 +29,18 @@ every value is a suggestion you can see and change.
 
 ## Screenshots
 
-**Video** — every value starts as a suggestion; a changed one is highlighted and ↶ brings the suggestion back.
-
-![Video settings](data/screenshots/video.png)
-
-**Tracks** — what happens with every audio and subtitle track, selected by language rules from Preferences.
-
-![Tracks](data/screenshots/tracks.png)
-
-**Queue** — the encode in progress, with the expected output on the Output tab.
-
-![Queue](data/screenshots/queue.png)
-
-**Preferences**
-
-![Preferences](data/screenshots/preferences.png)
-
-**Dark style**
-
 <table>
   <tr>
-    <td><img src="data/screenshots/overview-dark.png" alt="Overview in the dark style"></td>
-    <td><img src="data/screenshots/tracks-dark.png" alt="Tracks in the dark style"></td>
+    <td width="50%"><img src="data/screenshots/video.png" alt="Video settings"><br><sub><b>Video</b> — every value starts as a suggestion; a changed one is highlighted and ↶ brings the suggestion back.</sub></td>
+    <td width="50%"><img src="data/screenshots/tracks.png" alt="Tracks"><br><sub><b>Tracks</b> — what happens with every audio and subtitle track, selected by language rules from Preferences.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="data/screenshots/queue.png" alt="Queue"><br><sub><b>Queue</b> — the encode in progress, with the expected output on the Output tab.</sub></td>
+    <td width="50%"><img src="data/screenshots/preferences.png" alt="Preferences"><br><sub><b>Preferences</b> — encoders, default quality and encoder parameters.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="data/screenshots/overview-dark.png" alt="Overview in the dark style"><br><sub><b>Dark style</b> — Overview.</sub></td>
+    <td width="50%"><img src="data/screenshots/tracks-dark.png" alt="Tracks in the dark style"><br><sub><b>Dark style</b> — Tracks.</sub></td>
   </tr>
 </table>
 
