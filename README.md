@@ -52,8 +52,7 @@ Install for the current user into `~/.local`: `./install-user.sh` (remove: `./in
 
 ## Status
 
-A personal project, **vibe-coded with [Claude](https://claude.ai)**: the author is not a programmer —
-he describes what he wants, tests every version and makes the decisions, Claude writes the code.
+A personal project, **vibe-coded with [Claude](https://claude.ai)**.
 
 Developed and tested on Arch Linux (AMD Ryzen, AMD Radeon RX 9060 XT).
 It works for the author's everyday use; expect rough edges elsewhere.
