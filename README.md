@@ -83,9 +83,7 @@ sudo pacman -S --needed rust gtk4 libadwaita blueprint-compiler ffmpeg dovi-tool
 cargo run --release
 ```
 
-Install system-wide into `/usr/local`: `./install.sh` (remove: `./install.sh --uninstall`)
-
-Install for the current user into `~/.local`: `./install-user.sh` (remove: `./install-user.sh --uninstall`)
+Install system-wide into `/usr/local`: `./install.sh` (asks for sudo itself) · for the current user into `~/.local`: `./install.sh --user` · remove: the same command with `--uninstall`
 
 ### Flatpak
 
