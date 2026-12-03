@@ -541,6 +541,9 @@ impl Window {
             .application_icon(config::APP_ID)
             .version(config::VERSION)
             .comments("AV1 converter for movies and TV series")
+            .license_type(gtk::License::Gpl30)
+            .website("https://github.com/m110s/Recast")
+            .issue_url("https://github.com/m110s/Recast/issues")
             .build()
             .present(Some(self));
     }
