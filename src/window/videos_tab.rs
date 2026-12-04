@@ -929,7 +929,8 @@ fn row_state(group: &JobGroup, item: &QueueItem, in_queue: bool) -> (bool, Strin
     }
     let analyzing = item.frames_busy() || !item.analysis_stage().is_empty() || item.quality_run().is_some();
     let (text, class) = if in_queue {
-        ("In queue", "dim-label")
+        // Zeleno kao „Done“: video je sređen i poslat u red (korisnik 2026-12-04).
+        ("In queue", "success")
     } else if group.settings().has_edits() {
         ("Edited", "accent")
     } else {
