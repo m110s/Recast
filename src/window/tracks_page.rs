@@ -1358,7 +1358,8 @@ fn bind_cell<W: IsA<gtk::Widget>>(factory: &gtk::SignalListItemFactory, update: 
 /// polovini ↓ „Jump to end“, u donjoj ↑ „Jump to start“, skriveno kad tabela staje.
 /// Dole na SREDINI tabele (korisnik 2026-12-05), ne desno: tamo su Language / Title,
 /// samo tekst — desno bi pokrivalo Default / Forced poslednjih traka, a sredina ne
-/// traži prazan prostor na kraju liste.
+/// traži prazan prostor na kraju liste. Vidi se samo dok je miš iznad tabele (kao alati
+/// kadra u Overview-u) — dok se trake samo gledaju, ništa ne zaklanja.
 fn jump_overlay(scroller: &gtk::ScrolledWindow) -> gtk::Overlay {
     let btn = gtk::Button::from_icon_name("go-down-symbolic");
     btn.set_tooltip_text(Some("Jump to end"));
@@ -1381,9 +1382,33 @@ fn jump_overlay(scroller: &gtk::ScrolledWindow) -> gtk::Overlay {
     let adj = scroller.vadjustment();
     // true = dugme pokazuje nadole (skok na kraj)
     let points_down = Rc::new(Cell::new(true));
+    let hovered = Rc::new(Cell::new(false));
+    let scrollable = Rc::new(Cell::new(false));
+    let sync = {
+        let (revealer, hovered, scrollable) = (revealer.downgrade(), hovered.clone(), scrollable.clone());
+        move || {
+            if let Some(r) = revealer.upgrade() {
+                r.set_reveal_child(hovered.get() && scrollable.get());
+            }
+        }
+    };
+    let motion = gtk::EventControllerMotion::new();
+    motion.connect_enter({
+        let (hovered, sync) = (hovered.clone(), sync.clone());
+        move |_, _, _| {
+            hovered.set(true);
+            sync();
+        }
+    });
+    motion.connect_leave({
+        let (hovered, sync) = (hovered.clone(), sync.clone());
+        move |_| {
+            hovered.set(false);
+            sync();
+        }
+    });
+    overlay.add_controller(motion);
     let update = clone!(
-        #[weak]
-        revealer,
         #[weak]
         btn,
         #[strong]
@@ -1391,7 +1416,8 @@ fn jump_overlay(scroller: &gtk::ScrolledWindow) -> gtk::Overlay {
         move |adj: &gtk::Adjustment| {
             let max = adj.upper() - adj.page_size();
             // Par px rezerve: tabela koja „skoro staje“ ne dobija dugme.
-            revealer.set_reveal_child(max > 8.0);
+            scrollable.set(max > 8.0);
+            sync();
             let down = adj.value() < max / 2.0;
             if down != points_down.get() {
                 points_down.set(down);
