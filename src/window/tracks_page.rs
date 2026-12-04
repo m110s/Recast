@@ -271,6 +271,7 @@ impl Window {
         scroller.set_child(Some(&view));
         t.scroller.replace(Some(scroller.clone()));
         self.setup_tracks_scroll_pin(&scroller);
+        let table = jump_overlay(&scroller);
 
         // Zaglavlje liste (kao „Streams“ u mkv-processor-u): naslov + Reset to Auto.
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -304,7 +305,7 @@ impl Window {
 
         let streams_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
         streams_box.append(&header);
-        streams_box.append(&scroller);
+        streams_box.append(&table);
         let frame = gtk::Frame::new(None);
         frame.add_css_class("view");
         frame.add_css_class("card");
@@ -1351,6 +1352,86 @@ fn bind_cell<W: IsA<gtk::Widget>>(factory: &gtk::SignalListItemFactory, update: 
             }
         }
     });
+}
+
+/// Plutajuće dugme za skok na kraj / početak tabele (kao u gsubtitler-u): u gornjoj
+/// polovini ↓ „Jump to end“, u donjoj ↑ „Jump to start“, skriveno kad tabela staje.
+/// Dole na SREDINI tabele (korisnik 2026-12-05), ne desno: tamo su Language / Title,
+/// samo tekst — desno bi pokrivalo Default / Forced poslednjih traka, a sredina ne
+/// traži prazan prostor na kraju liste.
+fn jump_overlay(scroller: &gtk::ScrolledWindow) -> gtk::Overlay {
+    let btn = gtk::Button::from_icon_name("go-down-symbolic");
+    btn.set_tooltip_text(Some("Jump to end"));
+    btn.set_focus_on_click(false);
+    btn.set_size_request(38, 38);
+    btn.add_css_class("circular");
+    btn.add_css_class("tracks-jump-btn");
+    let revealer = gtk::Revealer::builder()
+        .transition_type(gtk::RevealerTransitionType::Crossfade)
+        .transition_duration(200)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::End)
+        .margin_bottom(14)
+        .child(&btn)
+        .build();
+    let overlay = gtk::Overlay::new();
+    overlay.set_child(Some(scroller));
+    overlay.add_overlay(&revealer);
+
+    let adj = scroller.vadjustment();
+    // true = dugme pokazuje nadole (skok na kraj)
+    let points_down = Rc::new(Cell::new(true));
+    let update = clone!(
+        #[weak]
+        revealer,
+        #[weak]
+        btn,
+        #[strong]
+        points_down,
+        move |adj: &gtk::Adjustment| {
+            let max = adj.upper() - adj.page_size();
+            // Par px rezerve: tabela koja „skoro staje“ ne dobija dugme.
+            revealer.set_reveal_child(max > 8.0);
+            let down = adj.value() < max / 2.0;
+            if down != points_down.get() {
+                points_down.set(down);
+                if down {
+                    btn.set_icon_name("go-down-symbolic");
+                    btn.set_tooltip_text(Some("Jump to end"));
+                } else {
+                    btn.set_icon_name("go-up-symbolic");
+                    btn.set_tooltip_text(Some("Jump to start"));
+                }
+            }
+        }
+    );
+    adj.connect_value_changed(update.clone());
+    adj.connect_changed(update);
+
+    let animation: Rc<RefCell<Option<adw::TimedAnimation>>> = Rc::default();
+    btn.connect_clicked(clone!(
+        #[weak]
+        scroller,
+        move |_| {
+            let adj = scroller.vadjustment();
+            let target = if points_down.get() { adj.upper() - adj.page_size() } else { adj.lower() };
+            if let Some(old) = animation.borrow_mut().take() {
+                old.pause();
+            }
+            let a = adj.clone();
+            let anim = adw::TimedAnimation::new(
+                &scroller,
+                adj.value(),
+                target,
+                300,
+                adw::CallbackAnimationTarget::new(move |v| a.set_value(v)),
+            );
+            anim.set_easing(adw::Easing::EaseOutCubic);
+            anim.play();
+            animation.replace(Some(anim));
+        }
+    ));
+    overlay
 }
 
 /// Naslovi kolona centrirani (samo zaglavlje — ne ćelije u listview-u).

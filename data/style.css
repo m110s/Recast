@@ -178,6 +178,20 @@ button.expander-toggle:checked:hover {
   background-color: alpha(currentColor, 0.07);
 }
 
+/* Tracks: plutajuće dugme za skok na kraj / početak (kao u gsubtitler-u). */
+.tracks-jump-btn {
+    background-color: var(--headerbar-bg-color);
+    color: var(--accent-color);
+    border: 1px solid var(--border-color);
+    box-shadow: 0 2px 6px alpha(black, 0.18);
+}
+.tracks-jump-btn:hover {
+    background-image: image(alpha(var(--window-fg-color), 0.07));
+}
+.tracks-jump-btn:active {
+    background-image: image(alpha(var(--window-fg-color), 0.14));
+}
+
 /* Tracks: tabela traka kao u mkv-processor-u (columnview.stream-table). */
 columnview.stream-table {
   background: transparent;
