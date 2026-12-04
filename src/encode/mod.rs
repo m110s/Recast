@@ -2,6 +2,7 @@
 //! `run` je pokreće i čita napredak (`-progress pipe:1`), `rules` su Auto pravila.
 //! Enkoderi su iza `Encoder` trait-a; izbor je `EncoderKind` (kartica Video, prvi red).
 
+pub mod level;
 pub mod naming;
 pub mod plan;
 pub mod rules;
@@ -103,7 +104,8 @@ impl EncoderKind {
 
     pub fn tunes(self) -> &'static [&'static str] {
         match self {
-            Self::SvtAv1 => &["VQ (visual quality)", "PSNR", "SSIM"],
+            // Indeks = SVT `tune` (0–5, SVT-AV1 4.x).
+            Self::SvtAv1 => &["VQ (visual quality)", "PSNR", "SSIM", "IQ (still images)", "MS-SSIM", "VMAF"],
             Self::X265 => &["None", "Grain", "Animation"],
             Self::VaapiAv1 => &[],
         }

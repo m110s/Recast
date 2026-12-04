@@ -280,7 +280,7 @@ impl Window {
                 "Tune",
                 match enc {
                     crate::encode::EncoderKind::X265 => "Grain keeps film grain; Animation for cartoons",
-                    _ => "VQ looks sharper to the eye; PSNR / SSIM optimize for metrics",
+                    _ => "VQ looks best to the eye; the others optimize for a metric, IQ is meant for still images",
                 },
                 enc.tunes(),
                 rules::auto_tune(enc, &s.detected) as u32,
@@ -929,6 +929,7 @@ fn result_group(info: &MediaInfo, r: &plan::Resolved, e: Option<&Estimate>, busy
         picture.push(format!("{} fps", format_fps(fps)));
     }
     g.add(&value_row("Video", &picture.join(" · ")));
+    g.add(&value_row("Profile and Level", &crate::encode::level::describe(v.encoder, v.ten_bit, w, h, src.fps)));
     let mut how = vec![format!("{} · {} {} · {}", v.encoder.display_name(), v.encoder.quality_name(), v.crf, v.encoder.preset_label(v.preset))];
     if v.film_grain > 0 {
         how.push(format!("film grain {}", v.film_grain));

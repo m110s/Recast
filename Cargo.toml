@@ -1,6 +1,6 @@
 [package]
 name = "recast"
-version = "0.25.21"
+version = "0.25.22"
 edition = "2024"
 rust-version = "1.85"
 description = "AV1 / HEVC video converter for movies and TV series (GTK4 / libadwaita)"
