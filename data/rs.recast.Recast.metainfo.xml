@@ -49,6 +49,15 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.26.4" date="2026-12-05">
+      <description>
+        <ul>
+          <li>Tracks: a floating button jumps to the end or the start of a long track list; it shows while the mouse is over the table</li>
+          <li>Tracks: column headers are centered right away, without a jump the first time a video is shown</li>
+          <li>Videos: "In queue" is shown in green, like "Done", so it is easy to see which videos are ready</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.26.0" date="2026-12-04">
       <description>
         <ul>
