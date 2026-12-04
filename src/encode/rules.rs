@@ -10,7 +10,7 @@ use crate::{
         analysis::NoiseLevel,
         probe::{AudioStream, SubtitleStream, VideoStream},
     },
-    queue::settings::{AudioCodec, Detected, JobSettings},
+    queue::settings::{AudioCodec, Container, Detected, JobSettings},
     settings::{self, Settings},
 };
 
@@ -40,7 +40,8 @@ pub fn auto_encoder_why(s: &JobSettings) -> (EncoderKind, Option<&'static str>) 
     }
     let (e, why) = auto_choice(
         s.detected.noise,
-        s.dolby_vision.unwrap_or(false),
+        // MP4 ne zadržava DV (`plan::resolve`) — tada ni razlog za SVT-AV1.
+        s.dolby_vision.unwrap_or(false) && s.container != Some(Container::Mp4),
         crate::system::gpu_av1(),
         crate::system::svt_av1(),
         crate::system::x265(),
@@ -168,6 +169,21 @@ pub fn default_codec(a: &AudioStream) -> AudioCodec {
         // ffmpeg bez libopus-a: traka se kopira.
         AudioCodec::Opus if !crate::system::opus() => AudioCodec::Copy,
         c => c,
+    }
+}
+
+/// Audio koji može da se kopira u MP4 (ffmpeg 9.1: AAC, AC-3, E-AC-3, DTS, FLAC, Opus,
+/// MP3, ALAC, PCM). TrueHD samo eksperimentalno (`-strict -2`, malo koji plejer) — ne.
+pub fn mp4_can_copy(a: &AudioStream) -> bool {
+    matches!(a.codec.as_str(), "aac" | "ac3" | "eac3" | "dts" | "flac" | "opus" | "mp3" | "mp2" | "alac") || a.codec.starts_with("pcm_")
+}
+
+/// Kopija koju kontejner ne prima → Opus (bez libopus-a FLAC).
+pub fn container_codec(c: AudioCodec, a: &AudioStream, container: Container) -> AudioCodec {
+    if c == AudioCodec::Copy && container == Container::Mp4 && !mp4_can_copy(a) {
+        if crate::system::opus() { AudioCodec::Opus } else { AudioCodec::Flac }
+    } else {
+        c
     }
 }
 

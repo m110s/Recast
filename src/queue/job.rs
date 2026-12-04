@@ -277,7 +277,12 @@ impl JobGroup {
             (None, Some(item)) => item
                 .output()
                 .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-                .or_else(|| info.as_ref().map(|info| format!("{}.mkv", crate::encode::plan::output_name(info, &self.settings())))),
+                .or_else(|| {
+                    info.as_ref().map(|info| {
+                        let s = self.settings();
+                        format!("{}.{}", crate::encode::plan::output_name(info, &s), s.container.unwrap_or_default().ext())
+                    })
+                }),
             _ => None,
         };
         self.set_output_name(output.unwrap_or_else(|| self.title()));

@@ -68,6 +68,42 @@ pub enum AudioCodec {
     Flac,
 }
 
+/// Kontejner izlaza (kartica Output › Container). MP4 je tu „ako nekom zatreba“
+/// (korisnik 2026-12-04): titlovi se izbacuju, TrueHD se ne kopira, bez priloga i DV-a.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Container {
+    #[default]
+    Mkv,
+    Mp4,
+}
+
+impl Container {
+    pub const ALL: [Self; 2] = [Self::Mkv, Self::Mp4];
+
+    /// Ekstenzija bez tačke.
+    pub fn ext(self) -> &'static str {
+        match self {
+            Self::Mkv => "mkv",
+            Self::Mp4 => "mp4",
+        }
+    }
+
+    /// ffmpeg `-f`.
+    pub fn format(self) -> &'static str {
+        match self {
+            Self::Mkv => "matroska",
+            Self::Mp4 => "mp4",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Mkv => "Matroska (MKV)",
+            Self::Mp4 => "MP4",
+        }
+    }
+}
+
 /// Poglavlja izlaza (red Chapters u kartici Tracks).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Chapters {
@@ -160,6 +196,8 @@ pub struct JobSettings {
     pub file_name: Option<String>,
     /// Naslov u kontejneru; `None` = kao izvor.
     pub container_title: Option<String>,
+    /// Kontejner; `None` = MKV.
+    pub container: Option<Container>,
 }
 
 impl JobSettings {

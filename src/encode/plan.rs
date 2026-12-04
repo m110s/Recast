@@ -19,7 +19,7 @@ use crate::{
         probe::{AudioStream, SubtitleStream, VideoStream},
     },
     media::analysis::{FieldOrder, VideoJob},
-    queue::settings::{AudioCodec, Chapters, Crop, CropChoice, Downmix, JobSettings},
+    queue::settings::{AudioCodec, Chapters, Container, Crop, CropChoice, Downmix, JobSettings},
 };
 
 /// Podfolderi izlaza (po kodeku: `AV1/`, `HEVC/`) — skeniranje foldera ih preskače.
@@ -254,6 +254,7 @@ pub struct Resolved {
     pub chapters: Chapters,
     /// Predlog (Preferences) — `chapters` različit od njega = ručna izmena.
     pub auto_chapters: Chapters,
+    pub container: Container,
 }
 
 /// Počeci napravljenih poglavlja na svakih `minutes` (sekunde). Poslednje poglavlje kraće
@@ -304,6 +305,8 @@ pub fn resolve(info: &MediaInfo, s: &JobSettings) -> Option<Resolved> {
         Some(CropChoice::Custom(r)) => (!r.is_full(v.width, v.height)).then_some(r),
     };
     let cfg = crate::settings::get();
+    let container = s.container.unwrap_or_default();
+    let mp4 = container == Container::Mp4;
     let ve = s.track(v.index);
     let encoder = s.encoder.unwrap_or_else(|| rules::auto_encoder(s));
     let (cw, ch) = crop.map(|c| (c.w, c.h)).unwrap_or((v.width, v.height));
@@ -340,7 +343,8 @@ pub fn resolve(info: &MediaInfo, s: &JobSettings) -> Option<Resolved> {
                 _ => FieldOrder::Tff,
             }
         }),
-        dolby_vision: dovi_keep(v, encoder, s.dolby_vision.unwrap_or(false)),
+        // MP4: bez DV (zapis DV konfiguracije u MP4 nije proveren) — HDR10 osnova.
+        dolby_vision: dovi_keep(v, encoder, s.dolby_vision.unwrap_or(false) && !mp4),
         language: ve.language.or_else(|| v.language.clone()),
         // Preferences › Streams › Remove Video Track Name.
         title: ve.title.or_else(|| if cfg.clear_video_track_name { None } else { v.title.clone() }),
@@ -363,6 +367,8 @@ pub fn resolve(info: &MediaInfo, s: &JobSettings) -> Option<Resolved> {
                 (AudioCodec::Opus, false) if !opus => AudioCodec::Copy,
                 (c, _) => c,
             };
+            // MP4 ne prima TrueHD (i sl.) — kopija postaje Opus.
+            let codec = rules::container_codec(codec, a, container);
             let keep = e.keep.unwrap_or(auto_keep);
             let mut r = ResolvedAudio {
                 stream: a.clone(),
@@ -398,8 +404,9 @@ pub fn resolve(info: &MediaInfo, s: &JobSettings) -> Option<Resolved> {
         .iter()
         .map(|t| {
             let e = s.track(t.index);
-            let auto_keep = rules::auto_keep_subtitle(t, &cfg);
-            let keep = e.keep.unwrap_or(auto_keep);
+            // MP4: titlovi izvora (PGS, ASS, SRT) ne idu u MP4 bez pretvaranja — izbacuju se svi.
+            let auto_keep = !mp4 && rules::auto_keep_subtitle(t, &cfg);
+            let keep = !mp4 && e.keep.unwrap_or(auto_keep);
             ResolvedSubtitle {
                 stream: t.clone(),
                 keep,
@@ -417,7 +424,7 @@ pub fn resolve(info: &MediaInfo, s: &JobSettings) -> Option<Resolved> {
         Chapters::Copy if !source_has => Chapters::Drop,
         c => c,
     };
-    Some(Resolved { video, audio, subtitles, chapters, auto_chapters })
+    Some(Resolved { video, audio, subtitles, chapters, auto_chapters, container })
 }
 
 /// Dolby Vision ostaje samo ako je uključen, enkoder je SVT-AV1 (ffmpeg pravi AV1 DV
@@ -509,7 +516,7 @@ pub fn strip_number_suffix(stem: &str) -> Option<&str> {
     (open > 0 && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then(|| &rest[..open])
 }
 
-/// Ime izlaza bez `.mkv`: ručno ime posla ili šablon iz Preferences sa prvim slobodnim
+/// Ime izlaza bez ekstenzije: ručno ime posla ili šablon iz Preferences sa prvim slobodnim
 /// brojem u folderu izlaza.
 pub fn output_name(info: &MediaInfo, s: &JobSettings) -> String {
     output_path(info, s).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
@@ -528,13 +535,14 @@ pub fn output_path(info: &MediaInfo, s: &JobSettings) -> PathBuf {
             (cfg.output_name_pattern, naming::parts(info, s, &cfg.output_name_tag))
         }
     };
+    let ext = s.container.unwrap_or_default().ext();
     for n in 1..10_000u32 {
-        let path = dir.join(format!("{}.mkv", naming::render(&pattern, &parts, n)));
+        let path = dir.join(format!("{}.{ext}", naming::render(&pattern, &parts, n)));
         if !path.exists() && path != input {
             return path;
         }
     }
-    dir.join(format!("{}_({}).mkv", parts.name, std::process::id()))
+    dir.join(format!("{}_({}).{ext}", parts.name, std::process::id()))
 }
 
 // ---------------------------------------------------------------- komanda
@@ -733,7 +741,11 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
     }
 
     // ---- prilozi (fontovi za ASS), poglavlja, metapodaci
-    a.extend(["-map", "0:t?", "-c:t", "copy", "-map_metadata", "0", "-map_chapters"].map(String::from));
+    // MP4 nema priloge (fontovi su ionako za ASS titlove, kojih u MP4 nema).
+    if r.container == Container::Mkv {
+        a.extend(["-map", "0:t?", "-c:t", "copy"].map(String::from));
+    }
+    a.extend(["-map_metadata", "0", "-map_chapters"].map(String::from));
     a.push(match (r.chapters, chapters_input) {
         (_, Some(input)) => input.to_string(),
         (Chapters::Copy, _) => "0".into(),
@@ -743,7 +755,14 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
     if let Some(title) = s.container_title.clone().or_else(|| naming::container_title(&info.path)) {
         a.extend(["-metadata".into(), format!("title={title}")]);
     }
-    a.extend(["-f".into(), "matroska".into(), part.to_string_lossy().into_owned()]);
+    if r.container == Container::Mp4 {
+        // Apple traži `hvc1` (ffmpeg podrazumevano `hev1`); indeks na početku fajla.
+        if v.encoder == EncoderKind::X265 {
+            a.extend(["-tag:v:0", "hvc1"].map(String::from));
+        }
+        a.extend(["-movflags", "+faststart"].map(String::from));
+    }
+    a.extend(["-f".into(), r.container.format().into(), part.to_string_lossy().into_owned()]);
 
     let fps = src.fps.filter(|f| f.is_finite() && *f > 0.0);
     let (args, mux) = match &video_tmp {
@@ -935,6 +954,26 @@ mod tests {
         assert_eq!(a.last().unwrap(), "/v/AV1/Film.mkv.part");
         assert!(!a.iter().any(|x| x.contains("enable-hdr")));
         assert_eq!(p.audio, "Copy TrueHD Atmos + Opus 384k");
+    }
+
+    #[test]
+    fn mp4_container() {
+        let mut s = JobSettings { container: Some(Container::Mp4), encoder: Some(EncoderKind::X265), ..Default::default() };
+        s.edit_track(2, |t| t.keep = Some(true));
+        s.edit_track(3, |t| t.keep = Some(true)); // ručno uključen titl ipak ne ide u MP4
+        let r = resolve(&info(), &s).unwrap();
+        assert_eq!(r.audio[0].codec, AudioCodec::Opus); // TrueHD se ne kopira u MP4
+        assert!(!r.subtitles[0].keep);
+        let p = build(&info(), &s, "/v/Film.mp4".into()).unwrap();
+        let a = &p.args;
+        assert!(has(a, &["-map", "0:1", "-c:a:0", "libopus", "-b:a:0", "512k"]));
+        assert!(!a.iter().any(|x| x == "0:3" || x == "0:t?"));
+        assert!(has(a, &["-tag:v:0", "hvc1"]));
+        assert!(has(a, &["-movflags", "+faststart", "-f", "mp4", "/v/Film.mp4.part"]));
+        // AC-3 može da se kopira u MP4.
+        let mut s2 = s.clone();
+        s2.edit_track(2, |t| t.codec = Some(AudioCodec::Copy));
+        assert_eq!(resolve(&info(), &s2).unwrap().audio[1].codec, AudioCodec::Copy);
     }
 
     #[test]

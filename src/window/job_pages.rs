@@ -14,7 +14,7 @@ use crate::{
     media::{MediaInfo, analysis::Estimate, frames::CropRect, probe::Transfer},
     queue::{
         ItemState, JobGroup,
-        settings::{AudioCodec, Chapters, Crop, CropChoice, JobSettings},
+        settings::{AudioCodec, Chapters, Container, Crop, CropChoice, JobSettings},
     },
     util::{format_bitrate, format_duration, format_fps, format_size},
 };
@@ -407,6 +407,8 @@ impl Window {
                 Some("Only HDR10 — the frame rate of the source is unknown")
             } else if !dovi_tool {
                 Some("Only HDR10 — keeping Dolby Vision needs dovi_tool (sudo pacman -S dovi-tool)")
+            } else if s.container == Some(Container::Mp4) {
+                Some("Only HDR10 in MP4 — Dolby Vision is kept only in MKV (Output › Format)")
             } else {
                 None
             };
@@ -659,7 +661,10 @@ impl Window {
             "File Name",
             &auto_name,
             s.file_name.clone(),
-            Some(".mkv"),
+            Some(match s.container.unwrap_or_default() {
+                Container::Mkv => ".mkv",
+                Container::Mp4 => ".mp4",
+            }),
             |s, v| s.file_name = v,
         ));
 
@@ -679,7 +684,36 @@ impl Window {
         }
 
         let container = adw::PreferencesGroup::builder().title("Container").build();
-        container.add(&value_row("Format", "Matroska (MKV)"));
+        // MP4 „ako nekom zatreba“ (korisnik 2026-12-04): objašnjenje samo u tooltip-u.
+        let pos = |c: Container| Container::ALL.iter().position(|x| *x == c).unwrap_or(0) as u32;
+        let labels: Vec<&str> = Container::ALL.iter().map(|c| c.label()).collect();
+        let format = self.combo_row(
+            "Format",
+            "MKV keeps every track · MP4 for players that can't open MKV",
+            &labels,
+            0,
+            s.container.map(pos),
+            |s, v| s.container = v.map(|v| Container::ALL[v as usize]),
+        );
+        format.set_tooltip_text(Some(
+            "MKV: all tracks, subtitles, fonts and Dolby Vision are kept.\n\
+             MP4: all subtitles are left out (MP4 can't hold PGS / ASS / SRT as they are), \
+             TrueHD is converted to Opus instead of copied, fonts are not copied and \
+             Dolby Vision is not kept (HDR10 base).",
+        ));
+        // Trake i ime zavise od kontejnera — kartice iznova, posle zatvaranja popover-a.
+        format.connect_selected_notify(clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |_| {
+                glib::idle_add_local_once(clone!(
+                    #[weak]
+                    win,
+                    move || win.refresh_job_pages(true)
+                ));
+            }
+        ));
+        container.add(&format);
         // Naslov: predlog je očišćeno ime („The Rings Of Power - S01E01“), ne naziv izdanja.
         let auto_title = crate::encode::naming::container_title(&input).or_else(|| info.title.clone()).unwrap_or_default();
         container.add(&self.entry_row("Title", &auto_title, s.container_title.clone(), None, |s, v| s.container_title = v));
@@ -692,7 +726,14 @@ impl Window {
             _ => "none".to_string(),
         };
         container.add(&value_row("Chapters", &format!("{chapters} · change in Tracks › Chapters")));
-        container.add(&value_row("Attachments and Tags", "Fonts (for ASS subtitles) and tags are copied from the source"));
+        container.add(&value_row(
+            "Attachments and Tags",
+            if s.container == Some(Container::Mp4) {
+                "Tags are copied from the source · no fonts in MP4"
+            } else {
+                "Fonts (for ASS subtitles) and tags are copied from the source"
+            },
+        ));
         page.add(&container);
         page.upcast()
     }
@@ -876,7 +917,8 @@ impl Window {
 fn output_page_key(info: &MediaInfo, s: &JobSettings, estimate: Option<&Estimate>, busy: bool) -> String {
     let name = plan::output_name(info, &JobSettings { file_name: None, ..s.clone() });
     format!(
-        "{name}|{:?}|{}|{:?}|{:?}|{busy}",
+        "{name}|{:?}|{:?}|{}|{:?}|{:?}|{busy}",
+        s.container,
         plan::resolve(info, s).map(|r| r.chapters),
         plan::describe(info, s),
         s.tracks,
@@ -1058,7 +1100,12 @@ fn subtitle_group(info: &MediaInfo, r: &plan::Resolved) -> adw::PreferencesGroup
     let kept: Vec<&plan::ResolvedSubtitle> = r.subtitles.iter().filter(|t| t.keep).collect();
     let g = adw::PreferencesGroup::builder().title("Subtitles").description(plural(kept.len(), "track")).build();
     if kept.is_empty() {
-        g.add(&value_row("No Subtitles", "Every subtitle track is dropped (Tracks)"));
+        let why = if r.container == Container::Mp4 && !r.subtitles.is_empty() {
+            "MP4 can't hold the subtitles — MKV in Container › Format keeps them"
+        } else {
+            "Every subtitle track is dropped (Tracks)"
+        };
+        g.add(&value_row("No Subtitles", why));
     }
     for t in kept {
         let size = super::preview::subtitle_bytes(t, d).map(|b| format!(" · ≈ {}", format_size(b as u64))).unwrap_or_default();

@@ -30,7 +30,7 @@ use crate::{
     media::{MediaInfo, probe::codec_display},
     queue::{
         JobGroup,
-        settings::{AudioCodec, Chapters, Downmix, TrackEdit},
+        settings::{AudioCodec, Chapters, Container, Downmix, TrackEdit},
     },
     util::{format_bitrate, format_size},
 };
@@ -78,6 +78,8 @@ pub struct RowData {
     pub forced: bool,
     /// Akcija se razlikuje od predloga (istaknuto).
     pub action_edited: bool,
+    /// Traka ne može u izlaz (MP4 bez titlova) — checkbox neaktivan, ovo je tooltip.
+    pub blocked: Option<&'static str>,
 }
 
 mod imp {
@@ -167,6 +169,7 @@ fn rows(info: &MediaInfo, s: &crate::queue::settings::JobSettings) -> Vec<RowDat
         action_edited: s.encoder.is_some() || s.crf.is_some(),
         default: false,
         forced: false,
+        blocked: None,
     });
     for a in &r.audio {
         let e = s.track(a.stream.index);
@@ -182,6 +185,7 @@ fn rows(info: &MediaInfo, s: &crate::queue::settings::JobSettings) -> Vec<RowDat
             action_edited: e.codec.is_some() || e.bitrate.is_some() || e.downmix.is_some(),
             default: a.default,
             forced: a.forced,
+            blocked: None,
         });
     }
     for t in &r.subtitles {
@@ -203,6 +207,7 @@ fn rows(info: &MediaInfo, s: &crate::queue::settings::JobSettings) -> Vec<RowDat
             action_edited: false,
             default: t.default,
             forced: t.forced,
+            blocked: (r.container == Container::Mp4).then_some("MP4 can't hold subtitles — choose MKV in Output › Format to keep them"),
         });
     }
     // Poglavlja: red i kad ih izvor nema (mogu da se naprave).
@@ -227,6 +232,7 @@ fn rows(info: &MediaInfo, s: &crate::queue::settings::JobSettings) -> Vec<RowDat
         action_edited: s.chapters.is_some_and(|c| c != r.auto_chapters),
         default: false,
         forced: false,
+        blocked: None,
     });
     out
 }
@@ -699,8 +705,12 @@ impl Window {
             if c.is_active() != d.keep {
                 c.set_active(d.keep);
             }
-            c.set_sensitive(d.kind != Kind::Video && !locked());
-            c.set_tooltip_text(Some(if d.kind == Kind::Video { "Video is always included" } else { "Include in output" }));
+            c.set_sensitive(d.kind != Kind::Video && d.blocked.is_none() && !locked());
+            c.set_tooltip_text(Some(match (d.kind, d.blocked) {
+                (Kind::Video, _) => "Video is always included",
+                (_, Some(why)) => why,
+                _ => "Include in output",
+            }));
         });
         add_column(view, "Select", 56, false, factory);
     }
@@ -952,7 +962,14 @@ impl Window {
     fn conversion_rows(&self, a: &plan::ResolvedAudio, e: &TrackEdit, duration: Option<f64>) -> Vec<gtk::Widget> {
         let index = a.stream.index;
         let mut rows: Vec<gtk::Widget> = Vec::new();
-        let auto_codec = rules::default_codec(&a.stream);
+        let container = self.work().map(|g| g.settings().container.unwrap_or_default()).unwrap_or_default();
+        // Predlog kakav će stvarno biti (MP4: TrueHD → Opus).
+        let auto_codec = rules::container_codec(rules::default_codec(&a.stream), &a.stream, container);
+        let copy_label = if container == Container::Mp4 && !rules::mp4_can_copy(&a.stream) {
+            "Copy original (not in MP4 — converted)"
+        } else {
+            "Copy original"
+        };
         let edited = e.codec.is_some() || e.bitrate.is_some() || e.downmix.is_some();
         let mut summary = vec![a.action_label()];
         if let Some(d) = duration {
@@ -975,7 +992,7 @@ impl Window {
         let pos = |c: AudioCodec| codecs.iter().position(|x| *x == c).unwrap_or(0) as u32;
         let format = self.panel_combo(
             "Conversion",
-            &["Copy original", if crate::system::opus() { "Opus" } else { "Opus (not available — copied)" }, "FLAC (lossless)"],
+            &[copy_label, if crate::system::opus() { "Opus" } else { "Opus (not available — copied)" }, "FLAC (lossless)"],
             pos(auto_codec),
             e.codec.map(pos),
             index,

@@ -26,7 +26,7 @@ impl Part {
             Self::Crop => "Crop",
             Self::Tracks => "Tracks",
             Self::Chapters => "Chapters",
-            Self::Output => "Output Folder",
+            Self::Output => "Output Folder and Format",
         }
     }
 }
@@ -120,7 +120,10 @@ pub fn apply(src: &JobSettings, src_info: &MediaInfo, dst: &mut JobSettings, dst
             }
             Part::Crop => dst.crop_choice = src.crop_choice,
             Part::Chapters => dst.chapters = src.chapters,
-            Part::Output => dst.output_dir = src.output_dir.clone(),
+            Part::Output => {
+                dst.output_dir = src.output_dir.clone();
+                dst.container = src.container;
+            }
             Part::Tracks => {
                 dst.tracks.clear();
                 let from = slots(src_info);
@@ -199,6 +202,9 @@ pub fn describe(s: &JobSettings, info: &MediaInfo, part: Part) -> Vec<String> {
         Part::Output => {
             if let Some(d) = &s.output_dir {
                 out.push(d.to_string_lossy().into_owned());
+            }
+            if let Some(c) = s.container {
+                out.push(c.label().to_string());
             }
         }
         Part::Tracks => {
