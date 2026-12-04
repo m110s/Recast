@@ -404,12 +404,11 @@ impl Window {
         page.append(&frame);
         page.append(&panel);
 
-        // Naslovi kolona centrirani kao sadržaj (GTK ih poravnava levo).
-        glib::idle_add_local_once(clone!(
-            #[weak]
-            view,
-            move || center_header_labels(view.upcast_ref())
-        ));
+        // Naslovi kolona centrirani kao sadržaj (GTK ih poravnava levo). Odmah, ne
+        // u idle-u: zaglavlja nastaju već pri dodavanju kolona, a idle se izvršava
+        // posle prvog crtanja — naslovi su se pri svakom novom videu iscrtali levo
+        // pa skočili na sredinu (korisnik 2026-12-05).
+        center_header_labels(view.upcast_ref());
         page.upcast()
     }
 
