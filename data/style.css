@@ -73,14 +73,29 @@ toggle-group.theme-toggle-group > toggle {
   min-height: 34px;
 }
 
-/* Tabovi sidebara (Files / Info / Queue): AdwInlineViewSwitcher pune širine,
+/* Tabovi sidebara (Files / Videos / Queue): AdwToggleGroup pune širine,
  * toggle 34 px, ikonice u accent boji — isto kao mkv-processor i Flacsmith. */
-.sidebar-switcher toggle-group > toggle {
+toggle-group.sidebar-switcher > toggle {
   min-height: 34px;
 }
 
-.sidebar-switcher toggle-group > toggle image {
+toggle-group.sidebar-switcher > toggle image {
   color: @accent_color;
+}
+
+/* Broj na tabu (Videos: nije u redu, Queue: nije gotovo) — desno od naziva, accent
+ * krug sa belim brojem; dve cifre = zaobljen pravougaonik iste visine. Adwaita badge
+ * (sivo preko ikonice, 0.6rem) se na svetloj temi nije čitao. */
+toggle-group.sidebar-switcher > toggle label.tab-badge {
+  background: @accent_bg_color;
+  color: @accent_fg_color;
+  border-radius: 9px;
+  /* min-width je širina sadržaja (bez padding-a): 12 + 2 × 3 = 18 = krug za jednu cifru. */
+  min-width: 12px;
+  min-height: 18px;
+  padding: 0 3px;
+  font-size: 0.75rem;
+  font-weight: 800;
 }
 
 /* Explorer (Files tab): padding je na sadržaju reda, da klik / desni klik /

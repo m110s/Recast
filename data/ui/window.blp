@@ -54,9 +54,9 @@ template $RecastWindow: Adw.ApplicationWindow {
           content: Box {
             orientation: vertical;
 
-            Adw.InlineViewSwitcher sidebar_switcher {
-              stack: sidebar_tabs;
-              display-mode: both;
+            // Tabovi: AdwToggleGroup umesto AdwInlineViewSwitcher-a — badge (broj) stoji
+            // desno od naziva, u accent krugu (`setup_sidebar_switcher`).
+            Adw.ToggleGroup sidebar_switcher {
               homogeneous: true;
               hexpand: true;
               margin-top: 6;

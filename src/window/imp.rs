@@ -18,6 +18,8 @@ pub struct Window {
     #[template_child]
     pub split_view: TemplateChild<adw::NavigationSplitView>,
     #[template_child]
+    pub sidebar_switcher: TemplateChild<adw::ToggleGroup>,
+    #[template_child]
     pub sidebar_tabs: TemplateChild<adw::ViewStack>,
     #[template_child]
     pub files_box: TemplateChild<gtk::Box>,

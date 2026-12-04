@@ -52,6 +52,7 @@ impl Window {
         imp.queue
             .set(store.clone())
             .expect("setup se poziva jednom");
+        self.setup_sidebar_switcher();
         self.setup_videos_tab();
         self.setup_queue_tab();
         self.setup_job_header();
@@ -106,6 +107,50 @@ impl Window {
                 }
             }
         ));
+    }
+
+    /// Tabovi sidebara (Files / Videos / Queue): toggle po strani `sidebar_tabs` sa
+    /// ikonicom, nazivom i brojem (`badge-number` strane) desno od naziva — accent krug
+    /// sa belim brojem (korisnik 2026-12-04: Adwaita badge preko ikonice se nije čitao).
+    fn setup_sidebar_switcher(&self) {
+        let imp = self.imp();
+        let group = imp.sidebar_switcher.get();
+        let stack = imp.sidebar_tabs.get();
+        let pages = stack.pages();
+        for i in 0..pages.n_items() {
+            let Some(page) = pages.item(i).and_downcast::<adw::ViewStackPage>() else { continue };
+            let name = page.name().unwrap_or_default();
+            let content = gtk::Box::builder().spacing(6).halign(gtk::Align::Center).build();
+            if let Some(icon) = page.icon_name() {
+                content.append(&gtk::Image::from_icon_name(&icon));
+            }
+            let title = gtk::Label::new(page.title().as_deref());
+            title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            content.append(&title);
+            let badge = gtk::Label::builder().valign(gtk::Align::Center).justify(gtk::Justification::Center).build();
+            badge.add_css_class("tab-badge");
+            badge.add_css_class("numeric");
+            content.append(&badge);
+            let what = match name.as_str() {
+                "videos" => "not in the queue yet",
+                "queue" => "not encoded yet",
+                _ => "",
+            };
+            let update = move |p: &adw::ViewStackPage| {
+                let n = p.badge_number();
+                badge.set_visible(n > 0);
+                badge.set_label(&n.to_string());
+                badge.set_tooltip_text(Some(&format!("{n} {}{what}", if n == 1 { "video " } else { "videos " })));
+            };
+            update(&page);
+            page.connect_badge_number_notify(update);
+            group.add(adw::Toggle::builder().name(name.as_str()).child(&content).build());
+        }
+        stack
+            .bind_property("visible-child-name", &group, "active-name")
+            .bidirectional()
+            .sync_create()
+            .build();
     }
 
     fn set_drop_highlight(&self, on: bool) {
