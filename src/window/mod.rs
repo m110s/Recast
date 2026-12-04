@@ -110,8 +110,8 @@ impl Window {
     }
 
     /// Tabovi sidebara (Files / Videos / Queue): toggle po strani `sidebar_tabs` sa
-    /// ikonicom, nazivom i brojem (`badge-number` strane) desno od naziva — accent krug
-    /// sa belim brojem (korisnik 2026-12-04: Adwaita badge preko ikonice se nije čitao).
+    /// ikonicom, nazivom i brojem (`badge-number` strane) u gornjem desnom uglu — accent
+    /// krug sa belim brojem (korisnik 2026-12-04: Adwaita badge preko ikonice se nije čitao).
     fn setup_sidebar_switcher(&self) {
         let imp = self.imp();
         let group = imp.sidebar_switcher.get();
@@ -127,10 +127,19 @@ impl Window {
             let title = gtk::Label::new(page.title().as_deref());
             title.set_ellipsize(gtk::pango::EllipsizeMode::End);
             content.append(&title);
-            let badge = gtk::Label::builder().valign(gtk::Align::Center).justify(gtk::Justification::Center).build();
+            // Broj u gornjem desnom uglu taba, preko (Overlay) — pojava / nestanak ne
+            // pomera ikonicu i naziv (korisnik 2026-12-04: broj desno od naziva je
+            // pomerao tekst pri svakom dodavanju / brisanju).
+            let badge = gtk::Label::builder()
+                .halign(gtk::Align::End)
+                .valign(gtk::Align::Start)
+                .justify(gtk::Justification::Center)
+                .can_target(false)
+                .build();
             badge.add_css_class("tab-badge");
             badge.add_css_class("numeric");
-            content.append(&badge);
+            let overlay = gtk::Overlay::builder().child(&content).build();
+            overlay.add_overlay(&badge);
             let what = match name.as_str() {
                 "videos" => "not in the queue yet",
                 "queue" => "not encoded yet",
@@ -144,7 +153,7 @@ impl Window {
             };
             update(&page);
             page.connect_badge_number_notify(update);
-            group.add(adw::Toggle::builder().name(name.as_str()).child(&content).build());
+            group.add(adw::Toggle::builder().name(name.as_str()).child(&overlay).build());
         }
         stack
             .bind_property("visible-child-name", &group, "active-name")

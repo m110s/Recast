@@ -83,18 +83,20 @@ toggle-group.sidebar-switcher > toggle image {
   color: @accent_color;
 }
 
-/* Broj na tabu (Videos: nije u redu, Queue: nije gotovo) — desno od naziva, accent
- * krug sa belim brojem; dve cifre = zaobljen pravougaonik iste visine. Adwaita badge
- * (sivo preko ikonice, 0.6rem) se na svetloj temi nije čitao. */
+/* Broj na tabu (Videos: nije u redu, Queue: nije gotovo) — gornji desni ugao taba
+ * (Overlay, ne pomera naziv), accent krug sa belim brojem; dve cifre stanu, tri = zaobljen
+ * pravougaonik. Adwaita badge (sivo preko ikonice, 0.6rem) se na svetloj temi nije čitao.
+ * min-width je širina sadržaja (bez padding-a): 10 + 2 × 3 = 16 = krug za jednu cifru. */
 toggle-group.sidebar-switcher > toggle label.tab-badge {
   background: @accent_bg_color;
   color: @accent_fg_color;
-  border-radius: 9px;
-  /* min-width je širina sadržaja (bez padding-a): 12 + 2 × 3 = 18 = krug za jednu cifru. */
-  min-width: 12px;
-  min-height: 18px;
+  border-radius: 8px;
+  min-width: 10px;
+  min-height: 16px;
   padding: 0 3px;
-  font-size: 0.75rem;
+  margin-top: 2px;
+  margin-right: 3px;
+  font-size: 0.7rem;
   font-weight: 800;
 }
 
