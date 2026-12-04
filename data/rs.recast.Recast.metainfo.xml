@@ -49,6 +49,16 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.26.0" date="2026-12-04">
+      <description>
+        <ul>
+          <li>Output: choose the container, MKV or MP4 (MP4 leaves out subtitles, fonts and Dolby Vision, and converts TrueHD to Opus)</li>
+          <li>Output shows the profile and level of the encoded video, to check it against a player</li>
+          <li>SVT-AV1 Tune: IQ, MS-SSIM and VMAF added</li>
+          <li>Sidebar tabs: the count of videos not in the queue / jobs not encoded is an easy-to-read accent badge</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.25.21" date="2026-12-03">
       <description>
         <ul>
