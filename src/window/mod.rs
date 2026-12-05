@@ -595,6 +595,7 @@ impl Window {
             .application_icon(config::APP_ID)
             .version(config::VERSION)
             .comments("AV1 converter for movies and TV series")
+            .developers(vec!["Milos".to_string(), "Claude.ai".to_string()])
             .license_type(gtk::License::Gpl30)
             .website("https://github.com/m110s/Recast")
             .issue_url("https://github.com/m110s/Recast/issues")
