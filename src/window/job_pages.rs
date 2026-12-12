@@ -142,7 +142,7 @@ impl Window {
         // Prvo enkoder — od njega zavisi kodek (AV1 / HEVC) i sve ispod.
         let encoder = adw::PreferencesGroup::builder()
             .title("Encoder")
-            .description("Every value starts as a suggestion. A changed value turns blue — ↶ brings the suggestion back.")
+            .description("Changed values turn blue — ↶ brings the suggestion back")
             .build();
         let system = self.imp().system.get().cloned();
         let names: Vec<String> = crate::encode::EncoderKind::ALL
@@ -164,7 +164,7 @@ impl Window {
         let engine_auto = auto_why.is_some();
         let encoder_row = self.combo_row(
             "Encoder",
-            auto_why.unwrap_or("AV1: smallest files, newer players · HEVC: plays almost everywhere · GPU: several times faster"),
+            auto_why.unwrap_or("AV1 smallest · HEVC plays everywhere · GPU fastest"),
             &name_refs,
             pos(auto_enc),
             s.encoder.map(pos),
@@ -175,6 +175,7 @@ impl Window {
                 s.preset = None;
                 s.tune = None;
                 s.film_grain = None;
+                s.grain_denoise = None;
                 s.extra_params = None;
             },
         );
@@ -190,6 +191,10 @@ impl Window {
                 ));
             }
         ));
+        tip(
+            &encoder_row,
+            "SVT-AV1 (AV1): smallest files, needs a newer player\nx265 (HEVC): plays almost everywhere\nVAAPI (GPU, AV1): several times faster, about the same quality on a clean source — no film grain synthesis, Variance Boost or Dolby Vision\n\nAuto: GPU for a clean source, SVT-AV1 for a grainy one or to keep Dolby Vision",
+        );
         encoder.add(&encoder_row);
         page.add(&encoder);
 
@@ -206,20 +211,27 @@ impl Window {
                 s.encoder = Some(enc);
             }
         };
-        let crf_why = if hw && rules::found_crf(enc, v, &s.detected).is_none() {
-            if rules::is_hdr(v) {
-                "Constant quality (QP 0–255) · lower = better quality, bigger file · HDR value from Preferences".to_string()
-            } else {
-                format!("Constant quality (QP 0–255) · lower = better quality, bigger file · suggested for {res}")
-            }
-        } else if rules::found_crf(enc, v, &s.detected).is_some() {
-            format!("Lower = better quality, bigger file · from full analysis (VMAF {})", crate::util::vmaf_label(rules::target_vmaf()))
+        let found = rules::found_crf(enc, v, &s.detected).is_some();
+        let crf_why = if found {
+            format!("Lower = better, bigger file · VMAF {} from analysis", crate::util::vmaf_label(rules::target_vmaf()))
         } else if rules::is_hdr(v) {
-            "Lower = better quality, bigger file · HDR value from Preferences (VMAF does not see banding in HDR, so there is no full analysis)".to_string()
+            "Lower = better, bigger file · HDR default".to_string()
         } else {
-            format!("Lower = better quality, bigger file · suggested for {res} (Full Analysis in Overview finds it by quality)")
+            format!("Lower = better, bigger file · default for {res}")
         };
-        quality.add(&self.spin_row(
+        let mut crf_tip = if hw {
+            "Constant quality, QP 0–255. Lower = better quality and a bigger file.".to_string()
+        } else {
+            "Constant quality. Lower = better quality and a bigger file; about ±6 doubles or halves the size.".to_string()
+        };
+        crf_tip.push_str(if found {
+            "\n\nFound by Full Analysis (Overview) for the target VMAF in Preferences."
+        } else if rules::is_hdr(v) {
+            "\n\nHDR value from Preferences › Processing › Quality. There is no Full Analysis for HDR: VMAF does not see banding in HDR video."
+        } else {
+            "\n\nDefault for this resolution from Preferences › Processing › Quality. Full Analysis in Overview finds the value by quality (VMAF)."
+        });
+        let crf_row = self.spin_row(
             if hw { "QP" } else { "CRF" },
             &crf_why,
             (0.0, enc.max_crf() as f64, 1.0),
@@ -229,11 +241,13 @@ impl Window {
                 s.crf = v.map(|v| v as u8);
                 pin(s, v.is_some());
             },
-        ));
-        match enc.preset_names() {
-            None => quality.add(&self.spin_row(
+        );
+        tip(&crf_row, &crf_tip);
+        quality.add(&crf_row);
+        let preset_row: adw::PreferencesRow = match enc.preset_names() {
+            None => self.spin_row(
                 "Preset",
-                "Lower = slower and slightly better · 4–6 is the usual range",
+                "Lower = slower, slightly better · 4–6 usual",
                 (0.0, enc.max_preset() as f64, 1.0),
                 rules::default_preset(enc) as f64,
                 s.preset.map(f64::from),
@@ -241,14 +255,11 @@ impl Window {
                     s.preset = v.map(|v| v as u8);
                     pin(s, v.is_some());
                 },
-            )),
-            Some(names) => quality.add(&self.combo_row(
+            )
+            .upcast(),
+            Some(names) => self.combo_row(
                 "Preset",
-                if hw {
-                    "Quality: about 3% smaller at the same quality, 2–2.5× slower (still faster than SVT-AV1)"
-                } else {
-                    "Slower = smaller file at the same quality"
-                },
+                if hw { "Speed is the usual choice" } else { "Slower = smaller file, same quality" },
                 names,
                 rules::default_preset(enc) as u32,
                 s.preset.map(u32::from),
@@ -256,32 +267,25 @@ impl Window {
                     s.preset = v.map(|v| v as u8);
                     pin(s, v.is_some());
                 },
-            )),
-        }
-        if enc.has_film_grain() {
-            let grain_why = match s.detected.noise {
-                Some(n) => format!("Grain synthesis, 0 = off · from noise measurement: {}", n.label().to_lowercase()),
-                None => "Grain synthesis, 0 = off · suggestion comes with the noise measurement".to_string(),
-            };
-            quality.add(&self.spin_row(
-                "Film Grain",
-                &grain_why,
-                (0.0, 50.0, 1.0),
-                rules::auto_film_grain(&s.detected) as f64,
-                s.film_grain.map(f64::from),
-                move |s, v| {
-                    s.film_grain = v.map(|v| v as u8);
-                    pin(s, v.is_some());
-                },
-            ));
-        }
+            )
+            .upcast(),
+        };
+        tip(
+            &preset_row,
+            if hw {
+                "Speed: the fastest mode.\nQuality: about 3% smaller at the same quality, 2–2.5× slower (still faster than SVT-AV1)."
+            } else if enc == crate::encode::EncoderKind::X265 {
+                "Slower presets give a smaller file at the same quality. slow is a good balance; slower and veryslow take much longer for a few percent."
+            } else {
+                "Lower = slower and slightly better (smaller file at the same quality). 4–6 is the usual range; each step down is clearly slower for a small gain."
+            },
+        );
+        quality.add(&preset_row);
         if !enc.tunes().is_empty() {
-            quality.add(&self.combo_row(
+            let x265 = enc == crate::encode::EncoderKind::X265;
+            let tune_row = self.combo_row(
                 "Tune",
-                match enc {
-                    crate::encode::EncoderKind::X265 => "Grain keeps film grain; Animation for cartoons",
-                    _ => "VQ looks best to the eye; the others optimize for a metric, IQ is meant for still images",
-                },
+                if x265 { "Grain for film grain · Animation for cartoons" } else { "VQ looks best to the eye" },
                 enc.tunes(),
                 rules::auto_tune(enc, &s.detected) as u32,
                 s.tune.map(u32::from),
@@ -289,102 +293,112 @@ impl Window {
                     s.tune = v.map(|v| v as u8);
                     pin(s, v.is_some());
                 },
-            ));
+            );
+            tip(
+                &tune_row,
+                if x265 {
+                    "None: general use.\nGrain: keeps film grain instead of smoothing it (bigger file).\nAnimation: flat areas and sharp edges of cartoons."
+                } else {
+                    "VQ: tuned for how the picture looks to the eye — the right choice for watching.\nPSNR, SSIM, MS-SSIM, VMAF: tuned for a metric (for tests).\nIQ: meant for still images."
+                },
+            );
+            quality.add(&tune_row);
         }
-        if enc == crate::encode::EncoderKind::SvtAv1 {
-            let cfg = crate::settings::get();
-            quality.add(&self.combo_row(
-                "Variance Boost",
-                "More bits for low-contrast areas — removes banding in gradients, fog and dark scenes · about +50–70% size",
-                &["Off", "On"],
-                u32::from(cfg.variance_boost),
-                s.variance_boost.map(u32::from),
-                |s, v| s.variance_boost = v.map(|v| v == 1),
-            ));
-            quality.add(&self.spin_row(
-                "Variance Boost Strength",
-                "1 smooth / animation · 2 most films · 3 high-contrast mix (horror, thrillers) · 4 extreme",
-                (1.0, 4.0, 1.0),
-                cfg.variance_boost_strength as f64,
-                s.vb_strength.map(f64::from),
-                |s, v| s.vb_strength = v.map(|v| v as u8),
-            ));
-            quality.add(&self.spin_row(
-                "Variance Octile",
-                "How much of a block must be low-contrast to boost it · lower = more blocks, bigger file · 4–7 recommended",
-                (1.0, 8.0, 1.0),
-                cfg.variance_octile as f64,
-                s.vb_octile.map(f64::from),
-                |s, v| s.vb_octile = v.map(|v| v as u8),
-            ));
-        }
-        let extra_auto = crate::settings::get().extra_params(enc).to_string();
         if hw {
             let note = adw::ActionRow::builder().title("GPU Encoder").build();
             note.set_use_markup(false);
-            note.set_subtitle("Encoded on the graphics card (VAAPI) — no film grain synthesis, Variance Boost or extra parameters; frames are decoded and cropped on the CPU");
+            note.set_subtitle("No grain synthesis, Variance Boost or extra parameters");
+            tip(&note, "Encoded on the graphics card (VAAPI). It has no film grain synthesis, Variance Boost or extra parameters; frames are decoded and cropped on the CPU.");
             align_info_row(&note);
             quality.add(&note);
-        } else {
-            quality.add(&self.entry_row(
-            &format!("Extra {} Parameters (key=value:key=value)", enc.label()),
-            &extra_auto,
-            s.extra_params.clone(),
-            None,
-            move |s, v| {
-                pin(s, v.is_some());
-                s.extra_params = v;
-            },
-        ));
         }
         page.add(&quality);
 
+        if enc.has_film_grain() {
+            page.add(&self.grain_group(&s, pin));
+        }
+        if enc == crate::encode::EncoderKind::SvtAv1 {
+            page.add(&self.variance_boost_group(&s));
+        }
+        if !hw {
+            let advanced = adw::PreferencesGroup::builder()
+                .title("Advanced")
+                .description("Only for what has no option above")
+                .build();
+            let extra_auto = crate::settings::get().extra_params(enc).to_string();
+            advanced.add(&self.entry_row(
+                &format!("Extra {} Parameters (key=value:key=value)", enc.label()),
+                &extra_auto,
+                s.extra_params.clone(),
+                None,
+                move |s, v| {
+                    pin(s, v.is_some());
+                    s.extra_params = v;
+                },
+            ));
+            page.add(&advanced);
+        }
+
         let picture = adw::PreferencesGroup::builder().title("Picture").build();
-        picture.add(&self.combo_row(
+        let depth_row = self.combo_row(
             "Bit Depth",
-            if rules::is_hdr(v) {
-                "10-bit compresses better and avoids banding · HDR in 8-bit will show banding"
-            } else {
-                "10-bit compresses better and avoids banding, also for 8-bit sources"
-            },
+            if rules::is_hdr(v) { "HDR needs 10-bit" } else { "10-bit compresses better" },
             &["10-bit", "8-bit"],
             if rules::DEFAULT_TEN_BIT { 0 } else { 1 },
             s.ten_bit.map(|t| if t { 0 } else { 1 }),
             |s, v| s.ten_bit = v.map(|v| v == 0),
-        ));
-        picture.add(&self.spin_row(
+        );
+        tip(
+            &depth_row,
+            if rules::is_hdr(v) {
+                "10-bit compresses better and avoids banding. HDR in 8-bit will show banding."
+            } else {
+                "10-bit compresses better and avoids banding, also for an 8-bit source. 8-bit only for very old players."
+            },
+        );
+        picture.add(&depth_row);
+        let keyint_row = self.spin_row(
             "Keyframe Interval",
-            "Seconds between keyframes (seeking precision vs. size)",
+            "Seconds · shorter = faster seeking",
             (1.0, 20.0, 1.0),
             rules::DEFAULT_KEYINT_SECS as f64,
             s.keyint_secs.map(f64::from),
             |s, v| s.keyint_secs = v.map(|v| v as u32),
-        ));
+        );
+        tip(
+            &keyint_row,
+            "Seconds between keyframes. A player can start only from a keyframe, so a shorter interval seeks faster (TVs, Fire TV) and costs a little size: 4 s is about the same as 10 s for SVT-AV1, about +4% for the GPU.",
+        );
+        picture.add(&keyint_row);
         let deint_why = match s.detected.interlace {
             Some(i) => format!("bwdif · source: {}", i.label().to_lowercase()),
             None => "bwdif · suggestion comes with the interlace check".to_string(),
         };
-        picture.add(&self.combo_row(
+        let deint_row = self.combo_row(
             "Deinterlace",
             &deint_why,
             &["Off", "On"],
             u32::from(rules::auto_deinterlace(&s.detected)),
             s.deinterlace.map(u32::from),
             |s, v| s.deinterlace = v.map(|v| v == 1),
-        ));
+        );
+        tip(&deint_row, "Interlaced video (TV, DVD) is turned into full frames with the bwdif filter, before cropping. The suggestion comes from the interlace check (idet).");
+        picture.add(&deint_row);
         self.add_crop_rows(&picture, group, info, &s);
         self.add_resolution_row(&picture, &r.video, &s);
         let hdr = adw::ActionRow::builder()
             .title("HDR")
-            .subtitle(if v.hdr.transfer.is_some() {
-                format!(
-                    "HDR10 — color, mastering display and MaxCLL are copied to the output · {} from the HDR value in Preferences",
-                    enc.quality_name()
-                )
-            } else {
-                "SDR source".to_string()
-            })
+            .subtitle(if v.hdr.transfer.is_some() { "HDR10 · metadata copied" } else { "SDR source" })
             .build();
+        if v.hdr.transfer.is_some() {
+            tip(
+                &hdr,
+                &format!(
+                    "Color, mastering display and MaxCLL / MaxFALL are copied to the output. {} comes from the HDR value in Preferences › Processing › Quality.",
+                    enc.quality_name()
+                ),
+            );
+        }
         align_info_row(&hdr);
         picture.add(&hdr);
         if let Some(dvc) = &v.hdr.dolby_vision {
@@ -396,37 +410,46 @@ impl Window {
             let encoder = if dv_auto { crate::encode::EncoderKind::SvtAv1 } else { enc };
             let dovi_tool = system.as_ref().is_none_or(|s| s.dovi_tool);
             let blocked = if !svt {
-                Some("Only HDR10 — Dolby Vision is kept only with SVT-AV1, which is not available (System Check)")
+                Some(("HDR10 only — SVT-AV1 not available", "Dolby Vision is kept only with SVT-AV1, which is not available (System Check)."))
             } else if encoder == crate::encode::EncoderKind::X265 {
-                Some("Only HDR10 with x265 for now — Dolby Vision is kept only with SVT-AV1")
+                Some(("HDR10 only with x265", "Dolby Vision is kept only with SVT-AV1 for now."))
             } else if encoder != crate::encode::EncoderKind::SvtAv1 {
-                Some("Only HDR10 with the GPU encoder — Dolby Vision is kept only with SVT-AV1")
+                Some(("HDR10 only with the GPU encoder", "Dolby Vision is kept only with SVT-AV1."))
             } else if v.codec != "hevc" {
-                Some("Only HDR10 — Dolby Vision can be kept only from an HEVC source")
+                Some(("HDR10 only — source is not HEVC", "Dolby Vision can be kept only from an HEVC source."))
             } else if v.fps_rational.is_none() {
-                Some("Only HDR10 — the frame rate of the source is unknown")
+                Some(("HDR10 only — frame rate unknown", "Keeping Dolby Vision needs the exact frame rate of the source."))
             } else if !dovi_tool {
-                Some("Only HDR10 — keeping Dolby Vision needs dovi_tool (sudo pacman -S dovi-tool)")
+                Some(("HDR10 only — dovi_tool missing", "Keeping Dolby Vision needs dovi_tool (sudo pacman -S dovi-tool)."))
             } else if s.container == Some(Container::Mp4) {
-                Some("Only HDR10 in MP4 — Dolby Vision is kept only in MKV (Output › Format)")
+                Some(("HDR10 only in MP4", "Dolby Vision is kept only in MKV (Output › Format)."))
             } else {
                 None
             };
             match blocked {
-                Some(why) => {
+                Some((why, long)) => {
                     let dv = adw::ActionRow::builder().title("Dolby Vision").build();
                     dv.set_use_markup(false);
                     dv.set_subtitle(why);
+                    tip(&dv, long);
                     align_info_row(&dv);
                     picture.add(&dv);
                 }
                 None => {
-                    let hint = match (dvc.profile, dvc.has_el) {
-                        (5, _) => "P5 → AV1 DV P10.0: no HDR10 base — plays correctly only with Dolby Vision",
-                        (7, true) => "P7 → AV1 DV P10.1 (HDR10 compatible): RPU converted like P8.1, enhancement layer dropped",
-                        _ => "→ AV1 DV P10.1 (HDR10 compatible); players without AV1 Dolby Vision play HDR10",
+                    let (hint, long) = match (dvc.profile, dvc.has_el) {
+                        (5, _) => ("P5 → AV1 DV P10.0", "No HDR10 base layer — plays correctly only on Dolby Vision players."),
+                        (7, true) => (
+                            "P7 → AV1 DV P10.1",
+                            "HDR10 compatible: the RPU is converted like P8.1 and the enhancement layer is dropped. Players without AV1 Dolby Vision play HDR10.",
+                        ),
+                        _ => ("→ AV1 DV P10.1", "HDR10 compatible: players without AV1 Dolby Vision play HDR10."),
                     };
-                    let hint = if dv_auto && enc.is_hw() { format!("{hint} · Auto switches to SVT-AV1") } else { hint.to_string() };
+                    let hint = if dv_auto && enc.is_hw() { format!("{hint} · Auto: SVT-AV1") } else { hint.to_string() };
+                    let long = if dv_auto && enc.is_hw() {
+                        format!("{long}\n\nKeep Dolby Vision switches the Auto encoder to SVT-AV1 (the GPU can't keep it).")
+                    } else {
+                        long.to_string()
+                    };
                     let dv = self.combo_row(
                         "Dolby Vision",
                         &hint,
@@ -435,6 +458,7 @@ impl Window {
                         s.dolby_vision.map(u32::from),
                         |s, v| s.dolby_vision = v.map(|v| v == 1),
                     );
+                    tip(&dv, &long);
                     if dv_auto {
                         // Auto enkoder se menja (GPU ↔ SVT-AV1) — redovi iznad zavise od njega.
                         dv.connect_selected_notify(clone!(
@@ -464,7 +488,7 @@ impl Window {
         let (w, h) = (v.width, v.height);
         let auto = plan::auto_crop(v, s);
         let auto_text = match (s.crop, auto) {
-            (Crop::Detect, _) => "Auto: detected before encoding (frames not analyzed yet)".to_string(),
+            (Crop::Detect, _) => "Auto: found before encoding".to_string(),
             (_, Some(c)) => format!("Auto: {}×{} from frame analysis", c.w, c.h),
             _ => "Auto: no black bars found".to_string(),
         };
@@ -481,6 +505,7 @@ impl Window {
             .build();
         row.set_use_markup(false);
         row.set_subtitle(&auto_text);
+        tip(&row, "Auto: black bars found by frame analysis (Overview shows the crop on the frames).\nNone: keep the whole picture.\nCustom: pixels removed from each edge, in steps of 2.");
         align_info_row(row.upcast_ref());
 
         // Margine za Custom: polazna vrednost je predlog analize.
@@ -559,12 +584,13 @@ impl Window {
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         let current = s.scale.and_then(|c| classes.iter().position(|x| *x == c)).map(|i| i as u32 + 1);
         let hint = match v.scale {
-            Some((w, h)) => format!("Downscale only, after crop (Lanczos) · {cw}×{ch} → {w}×{h} · smaller file, less detail"),
-            None => format!("Downscale only, after crop (Lanczos) · now {cw}×{ch}, the same as the source"),
+            Some((w, h)) => format!("{cw}×{ch} → {w}×{h}"),
+            None => format!("Downscale only · now {cw}×{ch}"),
         };
         let row = self.combo_row("Resolution", &hint, &refs, 0, current, move |s, v| {
             s.scale = v.map(|v| classes[v as usize - 1]);
         });
+        tip(&row, "Downscale only (never up), after the crop, with Lanczos. Smaller file and faster encode, less detail. CRF / QP and the estimate follow the new resolution.");
         // Opis (nova veličina), predlog CRF / QP po rezoluciji i procena zavise od izbora.
         row.connect_selected_notify(clone!(
             #[weak(rename_to = win)]
@@ -763,6 +789,109 @@ impl Window {
         }
         let path: PathBuf = plan::output_path(&info, &s);
         set_path_subtitle(&row, &path.to_string_lossy());
+    }
+
+    /// Grupa Film Grain (SVT-AV1): jačina sinteze + uklanjanje zrna iz izvora. Uklanjanje
+    /// je sivo dok je jačina 0 — bez sinteze nema šta da ga zameni.
+    fn grain_group(&self, s: &JobSettings, pin: impl Fn(&mut JobSettings, bool) + Copy + 'static) -> adw::PreferencesGroup {
+        let group = adw::PreferencesGroup::builder()
+            .title("Film Grain")
+            .description("Added by the player, not stored in the file")
+            .build();
+        let grain_why = match s.detected.noise {
+            Some(n) => format!("0 = off · noise measurement: {}", n.label().to_lowercase()),
+            None => "0 = off · waits for the noise measurement".to_string(),
+        };
+        let level = self.spin_row(
+            "Film Grain",
+            &grain_why,
+            (0.0, 50.0, 1.0),
+            rules::auto_film_grain(&s.detected) as f64,
+            s.film_grain.map(f64::from),
+            move |s, v| {
+                s.film_grain = v.map(|v| v as u8);
+                pin(s, v.is_some());
+            },
+        );
+        let denoise = self.combo_row(
+            "Remove Source Grain",
+            "Much smaller files for grainy sources",
+            &["Off", "On"],
+            u32::from(rules::DEFAULT_GRAIN_DENOISE),
+            s.grain_denoise.map(u32::from),
+            move |s, v| {
+                s.grain_denoise = v.map(|v| v == 1);
+                pin(s, v.is_some());
+            },
+        );
+        tip(&level, "Strength of film grain synthesis. SVT-AV1 measures the grain of the source and stores a small description of it; the player adds grain back while playing.\n\nSuggested from the noise measurement (Overview › Analysis).");
+        let sync = clone!(
+            #[weak]
+            denoise,
+            move |level: &adw::SpinRow| {
+                let on = level.value() > 0.0;
+                denoise.set_sensitive(on);
+                tip(&denoise, if on { "Before encoding, grain and noise are filtered out of the source (as strong as Film Grain), so the encoder does not spend bits on them; the player synthesizes the grain back.\n\nMuch smaller files for grainy or noisy sources (dark films often several times smaller). Fine detail can get a little softer.\n\nOff: the source is encoded with its own grain and synthesized grain is added on top — almost no saving." } else { "Works only together with Film Grain above 0" });
+            }
+        );
+        sync(&level);
+        level.connect_value_notify(sync);
+        group.add(&level);
+        group.add(&denoise);
+        group
+    }
+
+    /// Grupa Variance Boost (SVT-AV1): jačina i octile su sivi dok je VB isključen.
+    fn variance_boost_group(&self, s: &JobSettings) -> adw::PreferencesGroup {
+        let cfg = crate::settings::get();
+        let group = adw::PreferencesGroup::builder()
+            .title("Variance Boost")
+            .description("Against banding in dark and flat areas")
+            .build();
+        let enable = self.combo_row(
+            "Variance Boost",
+            "About +50–70% size",
+            &["Off", "On"],
+            u32::from(cfg.variance_boost),
+            s.variance_boost.map(u32::from),
+            |s, v| s.variance_boost = v.map(|v| v == 1),
+        );
+        let strength = self.spin_row(
+            "Strength",
+            "2 for most films",
+            (1.0, 4.0, 1.0),
+            cfg.variance_boost_strength as f64,
+            s.vb_strength.map(f64::from),
+            |s, v| s.vb_strength = v.map(|v| v as u8),
+        );
+        let octile = self.spin_row(
+            "Octile",
+            "Lower = more blocks boosted, bigger file",
+            (1.0, 8.0, 1.0),
+            cfg.variance_octile as f64,
+            s.vb_octile.map(f64::from),
+            |s, v| s.vb_octile = v.map(|v| v as u8),
+        );
+        let sync = clone!(
+            #[weak]
+            strength,
+            #[weak]
+            octile,
+            move |enable: &adw::ComboRow| {
+                let on = enable.selected() == 1;
+                for (row, long) in [(strength.upcast_ref::<gtk::Widget>(), "1: smooth content, animation\n2: most films\n3: high-contrast mix (horror, thrillers)\n4: extreme"), (octile.upcast_ref(), "How much of a 64×64 block must be low-contrast for it to be boosted. Lower = more blocks boosted, bigger file. 4–7 recommended (SVT default 5).")] {
+                    row.set_sensitive(on);
+                    tip(row, if on { long } else { "Variance Boost is off" });
+                }
+            }
+        );
+        tip(&enable, "Gives more bits to low-contrast areas (gradients, fog, dark scenes) and removes banding there. About +50–70% size.\n\nOn dark, noisy HDR sources it can make the file several times bigger, because the noise gets encoded too — there use Film Grain with Remove Source Grain instead.");
+        sync(&enable);
+        enable.connect_selected_notify(sync);
+        group.add(&enable);
+        group.add(&strength);
+        group.add(&octile);
+        group
     }
 
     // ------------------------------------------------------------ gradivni redovi
@@ -974,7 +1103,7 @@ fn result_group(info: &MediaInfo, r: &plan::Resolved, e: Option<&Estimate>, busy
     g.add(&value_row("Profile and Level", &crate::encode::level::describe(v.encoder, v.ten_bit, w, h, src.fps)));
     let mut how = vec![format!("{} · {} {} · {}", v.encoder.display_name(), v.encoder.quality_name(), v.crf, v.encoder.preset_label(v.preset))];
     if v.film_grain > 0 {
-        how.push(format!("film grain {}", v.film_grain));
+        how.push(format!("film grain {}{}", v.film_grain, if v.grain_denoise { " (source grain removed)" } else { "" }));
     }
     if let Some((strength, octile)) = v.variance_boost {
         how.push(format!("variance boost {strength}/{octile}"));
@@ -1239,6 +1368,11 @@ fn set_path_subtitle(row: &adw::ActionRow, path: &str) {
 /// Opis je ISTI u oba stanja (korisnik 2026-11-28: promena ne sme da prelomi tekst u
 /// drugi red); promenjena vrednost = opis u accent boji (`changed-row`) + ↶, čiji
 /// tooltip kaže predlog („Back to the suggestion (5)“).
+/// Detaljan opis reda u tooltip-u (opis ispod naslova je kratak, jedan red).
+pub(super) fn tip(w: &impl IsA<gtk::Widget>, text: &str) {
+    w.set_tooltip_text(Some(text));
+}
+
 pub(super) fn set_auto_subtitle(row: &adw::PreferencesRow, changed: bool, _auto: &str, hint: &str) {
     if let Some(r) = row.downcast_ref::<adw::ActionRow>() {
         // Bez markup-a: apostrof i `&` se prikazuju kako jesu.

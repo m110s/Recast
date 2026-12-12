@@ -104,6 +104,7 @@ pub fn apply(src: &JobSettings, src_info: &MediaInfo, dst: &mut JobSettings, dst
                 dst.crf = src.crf;
                 dst.preset = src.preset;
                 dst.film_grain = src.film_grain;
+                dst.grain_denoise = src.grain_denoise;
                 dst.tune = src.tune;
                 dst.variance_boost = src.variance_boost;
                 dst.vb_strength = src.vb_strength;
@@ -159,6 +160,9 @@ pub fn describe(s: &JobSettings, info: &MediaInfo, part: Part) -> Vec<String> {
             }
             if let Some(g) = s.film_grain {
                 out.push(format!("film grain {g}"));
+            }
+            if let Some(d) = s.grain_denoise {
+                out.push(if d { "grain removal on".into() } else { "grain removal off".into() });
             }
             if let Some(t) = s.tune {
                 out.push(format!("tune {t}"));

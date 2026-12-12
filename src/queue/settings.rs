@@ -171,6 +171,9 @@ pub struct JobSettings {
     pub preset: Option<u8>,
     /// SVT-AV1 film-grain (0 = isključeno).
     pub film_grain: Option<u8>,
+    /// SVT-AV1 `film-grain-denoise`: pre enkoda se iz izvora ukloni zrno (jačinom iz
+    /// Film Grain), a dekoder ga posle doda sintezom; `None` = Auto (isključeno).
+    pub grain_denoise: Option<bool>,
     /// Indeks u `EncoderKind::tunes()` (SVT: VQ / PSNR / SSIM / IQ / MS-SSIM / VMAF; x265: None / Grain / Animation).
     pub tune: Option<u8>,
     /// SVT-AV1 Variance Boost i njegova jačina / octile; `None` = Preferences.

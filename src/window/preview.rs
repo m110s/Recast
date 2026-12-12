@@ -1233,7 +1233,9 @@ impl Preview {
             crate::media::frames::tonemap_note(hdr, zscale)
         };
         if let Some(t) = fa.map(|f| f.tonemap.clone()).unwrap_or_else(predicted) {
-            add_note(Status::Info, "Preview", &t);
+            let (text, long) = crate::media::frames::tonemap_tip(&t);
+            add(Status::Info, "Preview", text);
+            tip(long);
         }
         let mut errors = analysis.errors.clone();
         if let Some(fa) = fa {

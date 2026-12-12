@@ -382,10 +382,29 @@ mod tests {
 
 /// Napomena o prikazu HDR kadrova (red „Preview“ u kartici Analysis). Poznata je već posle
 /// ffprobe-a, pa se red prikazuje od početka — da kartica ne naraste kad stignu kadrovi.
+/// Napomena za red Preview (jedan red; tehnika u tooltip-u — `tonemap_tip`).
+pub const PREVIEW_SDR: &str = "HDR shown as SDR here — the encode stays HDR";
+pub const PREVIEW_RAW: &str = "HDR shown without conversion — colors look washed out";
+
+/// Objašnjenje reda Preview. Prepoznaje i stari tekst iz keša kadrova (do 0.26.x).
+pub fn tonemap_tip(note: &str) -> (&'static str, &'static str) {
+    if note == PREVIEW_RAW || note.contains("lacks zscale") {
+        (
+            PREVIEW_RAW,
+            "The frames in Overview are HDR, but ffmpeg has no zscale filter, so they are shown without conversion to SDR — pale, washed-out colors. Only the preview; the encode is not affected.",
+        )
+    } else {
+        (
+            PREVIEW_SDR,
+            "Screens and GTK show SDR, so the frames in Overview are converted from HDR (PQ, BT.2020, up to 1000+ nits) to SDR with ffmpeg zscale + hable tone mapping. Colors and brightness are approximate — dark films look darker than on an HDR TV.\n\nOnly the preview: the encode keeps the original HDR picture and metadata.",
+        )
+    }
+}
+
 pub fn tonemap_note(hdr: bool, zscale: bool) -> Option<String> {
     match (hdr, zscale) {
         (false, _) => None,
-        (true, true) => Some("HDR → SDR (zscale + hable), preview only".to_string()),
-        (true, false) => Some("HDR without tone mapping (ffmpeg lacks zscale) — colors look washed out".to_string()),
+        (true, true) => Some(PREVIEW_SDR.to_string()),
+        (true, false) => Some(PREVIEW_RAW.to_string()),
     }
 }

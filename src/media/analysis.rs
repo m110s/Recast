@@ -714,6 +714,7 @@ fn with_crf_no_grain(args: &[String], crf: u8) -> Vec<String> {
         if out[i] == "-svtav1-params" && i + 1 < out.len() {
             out[i + 1] = out[i + 1]
                 .split(':')
+                .filter(|p| !p.starts_with("film-grain-denoise="))
                 .map(|p| if p.starts_with("film-grain=") { "film-grain=0" } else { p })
                 .collect::<Vec<_>>()
                 .join(":");

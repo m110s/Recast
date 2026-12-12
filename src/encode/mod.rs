@@ -164,6 +164,8 @@ pub struct VideoParams {
     pub crf: u8,
     pub preset: u8,
     pub film_grain: u8,
+    /// `film-grain-denoise=1` (ima smisla samo uz film_grain > 0).
+    pub grain_denoise: bool,
     /// Indeks u `EncoderKind::tunes()`.
     pub tune: u8,
     pub ten_bit: bool,
@@ -194,6 +196,11 @@ pub struct SvtAv1;
 impl Encoder for SvtAv1 {
     fn video_args(&self, p: &VideoParams) -> Vec<String> {
         let mut params = vec![format!("tune={}", p.tune), format!("film-grain={}", p.film_grain)];
+        // Bez ovoga SVT (od 2.x) ne dira izvor: zrno izvora se kodira, a sintetisano se
+        // doda preko njega — nema uštede.
+        if p.film_grain > 0 && p.grain_denoise {
+            params.push("film-grain-denoise=1".into());
+        }
         if let Some((strength, octile)) = p.variance_boost {
             params.push(format!("enable-variance-boost=1:variance-boost-strength={strength}:variance-octile={octile}"));
         }

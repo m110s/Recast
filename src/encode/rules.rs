@@ -57,7 +57,7 @@ pub fn auto_encoder_why(s: &JobSettings) -> (EncoderKind, Option<&'static str>) 
 pub fn auto_choice(noise: Option<NoiseLevel>, keep_dv: bool, gpu: Option<bool>, svt: bool, x265: bool) -> (EncoderKind, &'static str) {
     if !svt {
         return match gpu {
-            Some(true) if keep_dv => (EncoderKind::VaapiAv1, "Auto: GPU — SVT-AV1 is not available, so Dolby Vision can't be kept"),
+            Some(true) if keep_dv => (EncoderKind::VaapiAv1, "Auto: GPU — no SVT-AV1, Dolby Vision can't be kept"),
             Some(true) => (EncoderKind::VaapiAv1, "Auto: GPU — SVT-AV1 is not available"),
             _ if x265 => (EncoderKind::X265, "Auto: x265 — no AV1 encoder available"),
             _ => (EncoderKind::SvtAv1, "Auto: SVT-AV1 — not available, check System Check"),
@@ -70,14 +70,14 @@ pub fn auto_choice(noise: Option<NoiseLevel>, keep_dv: bool, gpu: Option<bool>, 
         );
     }
     if keep_dv {
-        return (EncoderKind::SvtAv1, "Auto: SVT-AV1 — Dolby Vision is kept only with SVT-AV1");
+        return (EncoderKind::SvtAv1, "Auto: SVT-AV1 — needed to keep Dolby Vision");
     }
     match noise {
         Some(n) if n >= NoiseLevel::Moderate => {
-            (EncoderKind::SvtAv1, "Auto: SVT-AV1 — grainy source, the GPU has no film grain synthesis")
+            (EncoderKind::SvtAv1, "Auto: SVT-AV1 — grainy source")
         }
-        Some(_) => (EncoderKind::VaapiAv1, "Auto: GPU — clean source, several times faster at about the same quality"),
-        None => (EncoderKind::VaapiAv1, "Auto: GPU — changes to SVT-AV1 if the noise check finds grain"),
+        Some(_) => (EncoderKind::VaapiAv1, "Auto: GPU — clean source, several times faster"),
+        None => (EncoderKind::VaapiAv1, "Auto: GPU — SVT-AV1 if the noise check finds grain"),
     }
 }
 
@@ -151,6 +151,11 @@ pub fn auto_crf(e: EncoderKind, v: &VideoStream, d: &Detected, height: u32) -> u
 pub fn auto_film_grain(d: &Detected) -> u8 {
     d.noise.map(NoiseLevel::svt_film_grain).unwrap_or(DEFAULT_FILM_GRAIN)
 }
+
+/// Uklanjanje zrna pre enkoda uz sintezu (`film-grain-denoise`). Isključeno kao u
+/// SVT-AV1 (denoiser ume da omekša detalje); uključuje se po poslu za zrnast / šumovit
+/// izvor, gde enkoder inače troši bitove na šum.
+pub const DEFAULT_GRAIN_DENOISE: bool = false;
 
 /// x265: `tune grain` za izvor sa srednjim ili jačim zrnom; SVT: VQ.
 pub fn auto_tune(e: EncoderKind, d: &Detected) -> u8 {

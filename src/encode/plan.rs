@@ -99,6 +99,8 @@ pub struct ResolvedVideo {
     pub crf: u8,
     pub preset: u8,
     pub film_grain: u8,
+    /// `film-grain-denoise=1` (samo uz film_grain > 0).
+    pub grain_denoise: bool,
     pub tune: u8,
     pub ten_bit: bool,
     pub keyint_secs: u32,
@@ -312,12 +314,14 @@ pub fn resolve(info: &MediaInfo, s: &JobSettings) -> Option<Resolved> {
     let (cw, ch) = crop.map(|c| (c.w, c.h)).unwrap_or((v.width, v.height));
     let scale = s.scale.and_then(|class| scaled_size(cw, ch, class));
     let tier_height = scale.map(|(_, h)| h).unwrap_or(v.height);
+    let film_grain = if encoder.has_film_grain() { s.film_grain.unwrap_or_else(|| rules::auto_film_grain(&s.detected)) } else { 0 };
     let video = ResolvedVideo {
         stream: v.clone(),
         encoder,
         crf: s.crf.unwrap_or_else(|| rules::auto_crf(encoder, v, &s.detected, tier_height)).min(encoder.max_crf()),
         preset: s.preset.unwrap_or_else(|| rules::default_preset(encoder)).min(encoder.max_preset()),
-        film_grain: if encoder.has_film_grain() { s.film_grain.unwrap_or_else(|| rules::auto_film_grain(&s.detected)) } else { 0 },
+        film_grain,
+        grain_denoise: film_grain > 0 && s.grain_denoise.unwrap_or(rules::DEFAULT_GRAIN_DENOISE),
         tune: s.tune.unwrap_or_else(|| rules::auto_tune(encoder, &s.detected)),
         ten_bit: s.ten_bit.unwrap_or(rules::DEFAULT_TEN_BIT),
         keyint_secs: s.keyint_secs.unwrap_or(rules::DEFAULT_KEYINT_SECS),
@@ -446,7 +450,7 @@ pub fn describe(info: &MediaInfo, s: &JobSettings) -> String {
         parts.push("8-bit".into());
     }
     if v.film_grain > 0 {
-        parts.push(format!("grain {}", v.film_grain));
+        parts.push(format!("grain {}{}", v.film_grain, if v.grain_denoise { " + denoise" } else { "" }));
     }
     if let Some((strength, octile)) = v.variance_boost {
         parts.push(format!("VB {strength}/{octile}"));
@@ -809,6 +813,7 @@ pub fn video_job(v: &ResolvedVideo) -> VideoJob {
         crf: v.crf,
         preset: v.preset,
         film_grain: v.film_grain,
+        grain_denoise: v.grain_denoise,
         tune: v.tune,
         ten_bit: v.ten_bit,
         keyint: ((fps * v.keyint_secs as f64).round() as u32).max(1),
@@ -830,7 +835,7 @@ pub fn video_job(v: &ResolvedVideo) -> VideoJob {
 /// Opis video podešavanja koja utiču na veličinu i brzinu (ključ procene).
 pub fn video_key(v: &ResolvedVideo) -> String {
     format!(
-        "{} CRF {} · {} · grain {} · tune {} · vb {:?} · extra {} · {} · crop {} · deint {}{}",
+        "{} CRF {} · {} · grain {} · tune {} · vb {:?} · extra {} · {} · crop {} · deint {}{}{}",
         v.encoder.label(),
         v.crf,
         v.encoder.preset_label(v.preset),
@@ -842,7 +847,8 @@ pub fn video_key(v: &ResolvedVideo) -> String {
         v.crop.map(|c| format!("{}×{}", c.w, c.h)).unwrap_or_else(|| "none".into()),
         v.deinterlace.is_some(),
         // Bez smanjenja ključ ostaje isti kao ranije (procene u kešu važe).
-        v.scale.map(|(w, h)| format!(" · scale {w}×{h}")).unwrap_or_default()
+        v.scale.map(|(w, h)| format!(" · scale {w}×{h}")).unwrap_or_default(),
+        if v.grain_denoise { " · denoise" } else { "" }
     )
 }
 
@@ -1027,6 +1033,24 @@ mod tests {
         let s = JobSettings { encoder: Some(EncoderKind::X265), extra_params: Some("aq-mode=3:no-sao=1".into()), ..Default::default() };
         let p = build(&info(), &s, "/v/HEVC/Film.mkv".into()).unwrap();
         assert!(p.args.iter().any(|x| x == "log-level=error:aq-mode=3:no-sao=1"));
+    }
+
+    #[test]
+    fn grain_denoise() {
+        let params = |s: &JobSettings| {
+            let p = build(&info(), s, "/v/AV1/Film.mkv".into()).unwrap();
+            p.args.iter().find(|x| x.starts_with("tune=")).cloned().unwrap()
+        };
+        // Uključeno uz zrno → film-grain-denoise=1; bez zrna se ne šalje.
+        let s = JobSettings { film_grain: Some(8), grain_denoise: Some(true), ..Default::default() };
+        assert!(params(&s).contains("film-grain=8:film-grain-denoise=1"));
+        assert!(describe(&info(), &s).contains("grain 8 + denoise"));
+        let s = JobSettings { film_grain: Some(0), grain_denoise: Some(true), ..Default::default() };
+        assert!(!params(&s).contains("denoise"));
+        // Auto: isključeno; ključ procene ostaje kao ranije.
+        let s = JobSettings { film_grain: Some(8), ..Default::default() };
+        assert!(!params(&s).contains("denoise"));
+        assert!(!video_key(&resolve(&info(), &s).unwrap().video).contains("denoise"));
     }
 
     #[test]
