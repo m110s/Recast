@@ -650,9 +650,8 @@ impl Window {
                     input,
                     async move {
                         let dialog = gtk::FileDialog::builder().title("Output Folder").modal(true).build();
-                        if let Some(dir) = input.parent() {
-                            dialog.set_initial_folder(Some(&gtk::gio::File::for_path(dir)));
-                        }
+                        let dir = crate::encode::plan::source_dir(&input);
+                        dialog.set_initial_folder(Some(&gtk::gio::File::for_path(dir)));
                         if let Ok(f) = dialog.select_folder_future(Some(&win)).await {
                             if let Some(p) = f.path() {
                                 set_path_subtitle(&folder, &p.to_string_lossy());

@@ -1,5 +1,6 @@
 mod analysis;
 mod details;
+mod disc_titles;
 mod dialogs;
 mod prefs_lists;
 mod encoding;
@@ -360,23 +361,44 @@ impl Window {
             self,
             async move {
                 // Skeniranje i upis u „Recent“ (broj video fajlova po putanji) van UI niti.
-                let files = gio::spawn_blocking(move || {
+                let (files, discs) = gio::spawn_blocking(move || {
                     let mut files = Vec::new();
+                    let mut discs = Vec::new();
                     let mut counts = Vec::new();
                     for p in paths {
-                        let found = scan::collect_videos(vec![p.clone()]);
-                        counts.push((p, recent_items(&found)));
-                        files.extend(found);
+                        let found = scan::collect(vec![p.clone()]);
+                        counts.push((p, recent_items(&found.files)));
+                        files.extend(found.files);
+                        discs.extend(found.discs);
                     }
                     if record_recent {
                         recent::record(&counts);
                     }
-                    files
+                    (files, discs)
                 })
                 .await
                 .unwrap_or_default();
+                // Blu-ray: šta je izabrano sa diska i šta je preskočeno (meniji, petlje, dodaci).
+                for d in &discs {
+                    let (words, year, _) = crate::encode::naming::parse_name(&d.name);
+                    let name = match (words.is_empty(), year) {
+                        (true, _) => d.name.clone(),
+                        (false, Some(y)) => format!("{} ({y})", words.join(" ")),
+                        (false, None) => words.join(" "),
+                    };
+                    let toast = adw::Toast::builder()
+                        .title(glib::markup_escape_text(&format!("{name} (Blu-ray): {}", d.summary())))
+                        .button_label("Choose Titles…")
+                        .action_name("win.choose-titles")
+                        .action_target(&d.root.to_string_lossy().to_variant())
+                        .timeout(8)
+                        .build();
+                    win.imp().toast_overlay.add_toast(toast);
+                }
                 if files.is_empty() {
-                    win.toast("No video files found");
+                    if discs.is_empty() {
+                        win.toast("No video files found");
+                    }
                     return;
                 }
                 win.add_files(files, mode);

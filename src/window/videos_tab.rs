@@ -237,8 +237,10 @@ impl Window {
         // Tooltip: puno ime izvora, folder.
         if let Some(item) = &item {
             let path = item.path_buf();
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let folder = path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            let name = crate::media::bluray::display_name(&path)
+                .or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .unwrap_or_default();
+            let folder = crate::encode::plan::source_dir(&path).to_string_lossy().into_owned();
             super::set_name_path_tooltip(row.upcast_ref(), &name, &folder);
         }
 

@@ -1,6 +1,9 @@
 //! Skupljanje video fajlova iz prevučenih/izabranih putanja.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use super::bluray::{self, Disc};
 
 use crate::util::natural_cmp;
 
@@ -48,33 +51,72 @@ pub fn episode_tag_at(name: &str) -> Option<(usize, u32, u32)> {
     })
 }
 
+/// Rezultat skeniranja: video fajlovi + Blu-ray diskovi na koje se naišlo (za toast).
+#[derive(Default)]
+pub struct Collected {
+    pub files: Vec<PathBuf>,
+    pub discs: Vec<Arc<Disc>>,
+}
+
 /// Folderi se pretražuju rekurzivno (samo video ekstenzije, prirodno sortirano);
 /// eksplicitno izabrani fajlovi se uzimaju takvi kakvi su.
 pub fn collect_videos(paths: Vec<PathBuf>) -> Vec<PathBuf> {
-    let mut out = Vec::new();
+    collect(paths).files
+}
+
+/// Kao `collect_videos`; Blu-ray disk (`BDMV/`) daje samo film ili epizode
+/// (`bluray::Disc::main_titles`), ne sve `.m2ts` fajlove (menije, petlje, dodatke).
+pub fn collect(paths: Vec<PathBuf>) -> Collected {
+    let mut c = Collected::default();
     for path in paths {
         if path.is_dir() {
             let mut found = Vec::new();
-            walk(&path, 0, &mut found);
+            walk(&path, 0, &mut found, &mut c.discs);
             found.sort_by(|a, b| natural_cmp(&a.to_string_lossy(), &b.to_string_lossy()));
-            out.extend(found);
+            c.files.extend(found);
         } else if path.is_file() {
-            out.push(path);
+            c.files.push(path);
         }
     }
-    out
+    c.files.dedup();
+    c
 }
 
-fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+/// Film / epizode diska (samo podržani naslovi) u `out`; disk se pamti jednom.
+fn add_disc(root: &Path, out: &mut Vec<PathBuf>, discs: &mut Vec<Arc<Disc>>) -> Option<Arc<Disc>> {
+    let disc = bluray::disc(root)?;
+    if !discs.iter().any(|d| d.root == disc.root) {
+        out.extend(disc.main_titles().filter_map(|t| t.clip_path.clone()));
+        discs.push(disc.clone());
+    }
+    Some(disc)
+}
+
+fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>, discs: &mut Vec<Arc<Disc>>) {
     if depth > MAX_DEPTH {
         return;
+    }
+    // Blu-ray: folder diska (ili sam `BDMV` / `STREAM`) → naslovi iz playlist-i. Ostali
+    // fajlovi u folderu diska (npr. naš izlaz pored `BDMV`) se gledaju normalno.
+    let mut disc_name = None;
+    if let Some(root) = bluray::disc_root_of_dir(dir) {
+        let disc = add_disc(&root, out, discs);
+        if root != dir {
+            return;
+        }
+        disc_name = disc.map(|d| d.name.clone());
     }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    let paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    let paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| disc_name.is_none() || !p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("BDMV")))
+        .collect();
     let stem = |p: &Path| p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let video_stems: Vec<String> = paths.iter().filter(|p| p.is_file() && is_video(p)).map(|p| stem(p)).collect();
+    let mut video_stems: Vec<String> = paths.iter().filter(|p| p.is_file() && is_video(p)).map(|p| stem(p)).collect();
+    video_stems.extend(disc_name);
     let cfg = crate::settings::get();
     // Preferences › General › Files › Skip Encoded Outputs (podrazumevano uključeno).
     let skip_outputs = cfg.skip_encoded_outputs;
@@ -91,7 +133,7 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
             continue;
         }
         if path.is_dir() {
-            walk(&path, depth + 1, out);
+            walk(&path, depth + 1, out, discs);
         } else if is_video(&path) {
             // Izlaz pored originala nije nov izvor: stari šablon („Film_(1).mkv“ uz
             // „Film.mkv“) i novi („Film.2010.1080p.AV1.Opus.5.1.m110s.mkv“ uz izvor istog

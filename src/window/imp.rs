@@ -228,6 +228,8 @@ impl ObjectSubclass for Window {
         for (name, f) in [
             ("win.queue-remove-episode", super::Window::queue_remove_episode as fn(&super::Window, &str)),
             ("win.episode-template", super::Window::use_as_template),
+            // Blu-ray: izbor naslova (putanja foldera diska).
+            ("win.choose-titles", super::Window::choose_titles),
         ] {
             klass.install_action(name, Some(glib::VariantTy::STRING), move |win, _, param| {
                 if let Some(path) = param.and_then(|p| p.get::<String>()) {

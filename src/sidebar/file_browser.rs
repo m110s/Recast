@@ -1399,6 +1399,13 @@ impl FileBrowser {
                 // Folder: ulazak ili svi video fajlovi u njemu u listu Videos
                 item(&open, "Open", "fb.browse", None);
                 item(&open, "Add to Videos", "fb.add-selected", add_accel);
+                // Blu-ray disk: ručni izbor naslova (film / epizode / dodaci).
+                let path = PathBuf::from(entry.full_path());
+                if crate::media::bluray::disc_root_of_dir(&path).is_some() {
+                    let it = gio::MenuItem::new(Some("Choose Titles…"), None);
+                    it.set_action_and_target_value(Some("win.choose-titles"), Some(&path.to_string_lossy().to_variant()));
+                    open.append_item(&it);
+                }
             } else if entry.kind().is_addable() {
                 item(&open, "Open", "fb.open", None);
             }

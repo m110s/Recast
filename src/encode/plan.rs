@@ -503,11 +503,20 @@ pub fn output_dir(input: &Path, s: &JobSettings) -> PathBuf {
     s.output_dir
         .clone()
         .or_else(|| crate::settings::get().custom_output_folder())
-        .unwrap_or_else(|| input.parent().unwrap_or(Path::new(".")).to_path_buf())
+        .unwrap_or_else(|| source_dir(input))
+}
+
+/// Folder izvora; za `.m2ts` sa Blu-ray diska folder diska (pored `BDMV`, ne u `STREAM`).
+pub fn source_dir(input: &Path) -> PathBuf {
+    crate::media::bluray::source_dir(input).unwrap_or_else(|| input.parent().unwrap_or(Path::new(".")).to_path_buf())
 }
 
 /// Ime izvora bez ekstenzije i bez postojećeg `_(N)` sufiksa („Film_(2)“ → „Film“).
+/// Blu-ray `.m2ts` → ime diska (`bluray::source_stem`), ne „00013“.
 pub(crate) fn clean_stem(input: &Path) -> String {
+    if let Some(name) = crate::media::bluray::source_stem(input) {
+        return name;
+    }
     let stem = input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "output".into());
     strip_number_suffix(&stem).unwrap_or(&stem).to_string()
 }
@@ -609,16 +618,16 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
 
     // Napravljena poglavlja: FFMETADATA kao poslednji ulaz — svi ulazi idu pre izlaznih
     // opcija (`-map` ispred `-i` bi ffmpeg primenio na taj ulaz i javio grešku).
-    let chapters_file = match r.chapters {
-        Chapters::Every(minutes) => {
-            let starts = generated_chapters(duration, minutes);
-            (!starts.is_empty()).then(|| ChaptersFile {
-                path: crate::media::frames::cache_dir_for(&info.path).join("chapters.txt"),
-                content: chapters_ffmetadata(&starts, duration),
-            })
-        }
-        _ => None,
+    // Blu-ray `.m2ts` nema poglavlja u fajlu — „Copy“ piše poglavlja iz playlist-e.
+    let starts = match r.chapters {
+        Chapters::Every(minutes) => generated_chapters(duration, minutes),
+        Chapters::Copy if info.disc_playlist.is_some() => info.chapter_list.iter().map(|c| c.start).collect(),
+        _ => Vec::new(),
     };
+    let chapters_file = (!starts.is_empty()).then(|| ChaptersFile {
+        path: crate::media::frames::cache_dir_for(&info.path).join("chapters.txt"),
+        content: chapters_ffmetadata(&starts, duration),
+    });
 
     // `enc` = komanda koja enkodira video; `a` = komanda koja piše izlaz (bez DV ista).
     let mut enc = header();
@@ -706,6 +715,10 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
         video.push_str(" · HDR10");
     }
 
+    // Jezik trake u samom fajlu: Blu-ray `.m2ts` ga nema (jezik je iz playlist-e), pa se
+    // tada uvek upisuje.
+    let in_file = |l: &Option<String>| if info.disc_playlist.is_some() { None } else { l.clone() };
+
     // ---- audio
     for (k, t) in r.audio.iter().filter(|t| t.keep).enumerate() {
         let spec = format!("a:{k}");
@@ -732,7 +745,7 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
             clear_stale_tags(&mut a, &spec);
         }
         let flags = ((t.default, t.forced) != (t.stream.default, false)).then_some((t.default, t.forced));
-        track_metadata(&mut a, &spec, changed(&t.language, &t.stream.language), changed(&t.title, &t.stream.title), flags);
+        track_metadata(&mut a, &spec, changed(&t.language, &in_file(&t.stream.language)), changed(&t.title, &t.stream.title), flags);
     }
 
     // ---- titlovi (mov_text iz MP4 → SRT; ostalo kopija)
@@ -741,7 +754,7 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
         let c = if t.stream.codec == "mov_text" { "srt" } else { "copy" };
         a.extend(["-map".into(), format!("{sub_input}:{}", t.stream.index), format!("-c:{spec}"), c.into()]);
         let flags = ((t.default, t.forced) != (t.stream.default, t.stream.forced)).then_some((t.default, t.forced));
-        track_metadata(&mut a, &spec, changed(&t.language, &t.stream.language), changed(&t.title, &t.stream.title), flags);
+        track_metadata(&mut a, &spec, changed(&t.language, &in_file(&t.stream.language)), changed(&t.title, &t.stream.title), flags);
     }
 
     // ---- prilozi (fontovi za ASS), poglavlja, metapodaci
@@ -891,7 +904,7 @@ fn opus_layout(a: &AudioStream) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::media::probe::{ContentLight, HdrInfo, Transfer};
+    use crate::media::probe::{Chapter, ContentLight, HdrInfo, Transfer};
 
     fn info() -> MediaInfo {
         MediaInfo {
@@ -928,6 +941,26 @@ mod tests {
 
     fn has(args: &[String], pair: &[&str]) -> bool {
         args.windows(pair.len()).any(|w| w.iter().zip(pair).all(|(a, b)| a == b))
+    }
+
+    #[test]
+    fn bluray_source() {
+        // Blu-ray `.m2ts`: jezici i poglavlja su iz playlist-e — upisuju se uvek.
+        let mut i = info();
+        i.disc_playlist = Some(13);
+        i.duration = Some(1200.0);
+        i.chapters = 2;
+        i.chapter_list = vec![Chapter { start: 0.0, title: None }, Chapter { start: 610.5, title: None }];
+        let p = build(&i, &JobSettings::default(), "/v/Film.mkv".into()).unwrap();
+        assert!(has(&p.args, &["-metadata:s:a:0", "language=eng"]));
+        assert!(has(&p.args, &["-metadata:s:s:0", "language=srp"]));
+        let f = p.chapters_file.as_ref().unwrap();
+        assert!(f.content.contains("START=610500\nEND=1200000\ntitle=Chapter 02"));
+        let at = p.args.iter().position(|x| x == "-map_chapters").unwrap();
+        assert_eq!(p.args[at + 1], "1");
+        // Običan fajl: jezik isti kao u izvoru se ne piše.
+        let p = build(&info(), &JobSettings::default(), "/v/Film.mkv".into()).unwrap();
+        assert!(!has(&p.args, &["-metadata:s:a:0", "language=eng"]));
     }
 
     #[test]

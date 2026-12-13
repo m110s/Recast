@@ -33,8 +33,10 @@ impl Window {
                 move |_, _, _, _, tooltip| {
                     let Some(item) = win.imp().shown.borrow().clone() else { return false };
                     let path = item.path_buf();
-                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    let folder = path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+                    let name = crate::media::bluray::display_name(&path)
+                        .or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()))
+                        .unwrap_or_default();
+                    let folder = crate::encode::plan::source_dir(&path).to_string_lossy().into_owned();
                     let output = win.work().map(|g| g.output_name()).filter(|o| !o.is_empty() && *o != name);
                     super::name_path_note_tooltip(tooltip, &name, &folder, output.map(|o| format!("Output: {o}")).as_deref());
                     true

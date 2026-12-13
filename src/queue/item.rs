@@ -134,9 +134,8 @@ glib::wrapper! {
 
 impl QueueItem {
     pub fn new(path: &Path) -> Self {
-        let title = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
+        let title = crate::media::bluray::display_name(path)
+            .or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()))
             .unwrap_or_else(|| path.to_string_lossy().into_owned());
         let obj: Self = glib::Object::builder().property("title", title).build();
         *obj.imp().path.borrow_mut() = path.to_path_buf();

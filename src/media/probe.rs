@@ -33,6 +33,9 @@ pub struct MediaInfo {
     pub other_streams: usize,
     /// Ceo ffprobe JSON (Info tab → „Copy ffprobe JSON“).
     pub raw_json: String,
+    /// Blu-ray `.m2ts`: jezici traka i poglavlja su iz playlist-e (`bluray::Title`), ne
+    /// iz fajla — enkod ih zato uvek upisuje (jezik, FFMETADATA poglavlja).
+    pub disc_playlist: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -177,8 +180,18 @@ pub fn probe(path: &Path) -> Result<MediaInfo, ProbeError> {
     )?;
     let raw: RawOutput =
         serde_json::from_slice(&json).map_err(|e| ProbeError::Parse(e.to_string()))?;
+    let pids: Vec<(u32, Option<u16>)> = raw
+        .streams
+        .iter()
+        .map(|s| (s.index, s.id.as_deref().and_then(|id| u16::from_str_radix(id.trim_start_matches("0x"), 16).ok())))
+        .collect();
     let mut info = MediaInfo::from_raw(path, raw);
     info.raw_json = String::from_utf8_lossy(&json).into_owned();
+    if let Some(disc) = crate::media::bluray::disc_of_clip(path) {
+        if let Some(title) = disc.title_for_clip(path) {
+            info.apply_disc_title(title, &pids);
+        }
+    }
 
     // HDR10 statički metapodaci (mastering display, MaxCLL) i HDR10+ žive u side data prvog frejma.
     // 10-bit izvor bez boja u kontejneru (loš remux): boje se čitaju iz prvog frejma.
@@ -256,6 +269,8 @@ struct RawFormat {
 #[derive(Debug, Deserialize, Default)]
 struct RawStream {
     index: u32,
+    /// PID u MPEG-TS („0x1100“) — veza sa playlist-om Blu-ray diska.
+    id: Option<String>,
     codec_type: Option<String>,
     codec_name: Option<String>,
     profile: Option<String>,
@@ -309,6 +324,26 @@ struct RawFrame {
 // ---------------------------------------------------------------- konverzija
 
 impl MediaInfo {
+    /// Jezici (po PID-u) i poglavlja iz playlist-e Blu-ray diska.
+    pub fn apply_disc_title(&mut self, title: &crate::media::bluray::Title, pids: &[(u32, Option<u16>)]) {
+        let lang = |index: u32| {
+            let pid = pids.iter().find(|(i, _)| *i == index)?.1?;
+            title.playlist.streams.iter().find(|s| s.pid == pid)?.language.clone()
+        };
+        for a in &mut self.audio {
+            a.language = a.language.take().or_else(|| lang(a.index));
+        }
+        for t in &mut self.subtitles {
+            t.language = t.language.take().or_else(|| lang(t.index));
+        }
+        let starts = &title.playlist.chapters;
+        if starts.len() > 1 {
+            self.chapter_list = starts.iter().map(|&start| Chapter { start, title: None }).collect();
+            self.chapters = starts.len();
+        }
+        self.disc_playlist = Some(title.playlist.number);
+    }
+
     fn from_raw(path: &Path, raw: RawOutput) -> Self {
         let mut info = MediaInfo {
             path: path.to_path_buf(),

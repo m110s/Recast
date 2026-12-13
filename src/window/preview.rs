@@ -637,7 +637,7 @@ impl Preview {
     fn show_message(&self, title: &str, description: &str) {
         let imp = self.imp();
         imp.message_page.set_title(title);
-        imp.message_page.set_description(Some(&glib::markup_escape_text(description)));
+        imp.message_page.set_description(Some(&glib::markup_escape_text(&shorten(description, 240))));
         imp.stack.set_visible_child_name("message");
         imp.frame_label.set_label("");
         imp.position_button.set_visible(false);
@@ -1241,8 +1241,20 @@ impl Preview {
         if let Some(fa) = fa {
             errors.extend(fa.errors.iter().cloned());
         }
+        // Jedan red (ffmpeg greške umeju da budu dugačke — npr. menu klip od 0 s sa diska),
+        // cela poruka u tooltip-u.
         if !errors.is_empty() {
-            add_note(Status::Error, "Errors", &errors.join(" · "));
+            let frames = errors.iter().filter(|e| e.starts_with("frame ")).count();
+            let mut short: Vec<String> = errors
+                .iter()
+                .filter(|e| !e.starts_with("frame "))
+                .map(|e| e.split(':').next().unwrap_or(e).trim().to_string())
+                .collect();
+            if frames > 0 {
+                short.insert(0, format!("{frames} frame{} could not be extracted", if frames == 1 { "" } else { "s" }));
+            }
+            add(Status::Error, "Errors", &short.join(" · "));
+            tip(&errors.iter().map(|e| shorten(e, 400)).collect::<Vec<_>>().join("\n\n"));
         }
         self.render_rows(specs.into_inner());
     }
@@ -1327,5 +1339,13 @@ impl Preview {
             .unwrap_or(0.0);
         // Plejer iz Preferences › General › Player (mpv / VLC / Celluloid kreću od kadra).
         crate::player::open(&path, time);
+    }
+}
+
+/// Tekst do `max` znakova (sa „…“).
+fn shorten(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((i, _)) => format!("{}…", &text[..i]),
+        None => text.to_string(),
     }
 }
