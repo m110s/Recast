@@ -17,7 +17,10 @@ use crate::{
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Detected {
     pub interlace: Option<Interlace>,
+    /// Šum za enkoder (HDR: PQ kodne vrednosti) — uklanjanje zrna, Variance Boost, enkoder.
     pub noise: Option<NoiseLevel>,
+    /// Vidljivo zrno (HDR posle tonemap-a; SDR = `noise`) — jačina sinteze zrna.
+    pub grain: Option<NoiseLevel>,
     /// CRF iz pune analize — važi samo za enkoder i ciljni VMAF kojim je tražen.
     pub quality: Option<FoundCrf>,
 }

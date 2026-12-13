@@ -183,7 +183,8 @@ fn estimate_tip(e: &Estimate, r: &plan::Resolved) -> String {
     let bucket = estimate_bucket(e, r);
     match crate::speed::factor(&bucket) {
         Some(f) => format!(
-            "Size from a test encode of 3 short clips. Time: the test encode ran at {:.1} fps; real encodes with these settings ({}) were {:.2}× that speed (learned from {} encode{}), so ≈ {:.1} fps.",
+            "Size from a test encode of {} clips × 4 s spread over the video. Time: the test encode ran at {:.1} fps; real encodes with these settings ({}) were {:.2}× that speed (learned from {} encode{}), so ≈ {:.1} fps.",
+            (e.seconds / 4.0).round() as u32,
             e.fps,
             bucket.replace('|', " · "),
             f.ratio,
@@ -192,7 +193,8 @@ fn estimate_tip(e: &Estimate, r: &plan::Resolved) -> String {
             e.fps * f.ratio
         ),
         None => format!(
-            "Size from a test encode of 3 short clips. Time: the test encode speed ({:.1} fps) — short clips include encoder start-up, so for 4K the real encode is usually much faster. After the first full encode with these settings ({}) the time is calibrated.",
+            "Size from a test encode of {} clips × 4 s spread over the video. Time: the test encode speed ({:.1} fps) — short clips include encoder start-up, so for 4K the real encode is usually much faster. After the first full encode with these settings ({}) the time is calibrated.",
+            (e.seconds / 4.0).round() as u32,
             e.fps,
             bucket.replace('|', " · ")
         ),
@@ -1060,17 +1062,35 @@ impl Preview {
         // ---- Šum
         match &analysis.noise {
             Some(n) => {
-                let level = n.level();
+                let (noise, grain) = (Some(n.level()), Some(n.seen_level()));
+                let grainy = rules::grainy_for(noise, grain);
+                let fg = rules::film_grain_for(noise, grain);
                 let action = match resolved.as_ref().map(|r| r.video.encoder) {
-                    Some(EncoderKind::SvtAv1) if level >= NoiseLevel::Moderate => {
-                        format!(" → film-grain {} + remove source grain, no Variance Boost", level.svt_film_grain())
+                    Some(EncoderKind::SvtAv1) if grainy => {
+                        format!(" → film-grain {fg} + remove source grain, no Variance Boost")
                     }
-                    Some(EncoderKind::SvtAv1) if level.svt_film_grain() > 0 => format!(" → film-grain {}", level.svt_film_grain()),
+                    Some(EncoderKind::SvtAv1) if fg > 0 => format!(" → film-grain {fg}"),
                     Some(EncoderKind::SvtAv1) => " → no film grain".into(),
-                    Some(EncoderKind::X265) if level >= NoiseLevel::Moderate => " → tune grain".into(),
+                    Some(EncoderKind::X265) if grainy => " → tune grain".into(),
                     _ => String::new(),
                 };
-                add(Status::Done, "Noise", &format!("{} (σ {:.2}){action}", level.label(), n.sigma));
+                let what = match n.seen {
+                    // HDR taman i čist za oko, a šumovit za enkoder (Sense and Sensibility).
+                    Some(seen) if grainy && n.seen_level() < NoiseLevel::Moderate => format!(
+                        "{} to the eye, noisy HDR signal (σ {seen:.2} / {:.2})",
+                        n.seen_level().label(),
+                        n.sigma
+                    ),
+                    Some(seen) => format!("{} (σ {seen:.2}, HDR signal {:.2})", n.seen_level().label(), n.sigma),
+                    None => format!("{} (σ {:.2})", n.level().label(), n.sigma),
+                };
+                add(Status::Done, "Noise", &format!("{what}{action}"));
+                if let Some(seen) = n.seen {
+                    tip(&format!(
+                        "HDR noise is measured twice:\n\n• on the picture as it looks (tone-mapped to SDR): σ {seen:.2} — sets the film grain strength;\n• on the HDR signal itself (PQ code values): σ {:.2} — dark noise is much stronger there and costs the encoder a lot, so it decides Remove Source Grain and Variance Boost.",
+                        n.sigma
+                    ));
+                }
             }
             None if light_busy => add(Status::Busy, "Noise", "measuring…"),
             None => add(Status::Waiting, "Noise", "waiting…"),
@@ -1098,7 +1118,7 @@ impl Preview {
                     tip(&estimate_tip(e, r));
                 }
             }
-            _ if estimate_busy => add(Status::Busy, "Estimate", "test encode of 3 short clips…"),
+            _ if estimate_busy => add(Status::Busy, "Estimate", "test encode of 24 clips × 4 s…"),
             _ if imp.encoder_busy.get() => {
                 add(Status::Waiting, "Estimate", "waits until the queue finishes or is paused");
                 tip("A test encode now would take CPU from the running encode and measure the wrong speed. It starts by itself when the queue stops or is paused.");

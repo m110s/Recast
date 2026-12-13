@@ -1,6 +1,6 @@
 //! Kalibracija procene vremena enkoda — ~/.local/state/recast/speed.json.
 //!
-//! Probni enkod (3 × 5 s) meri brzinu sa pokretanjem SVT-a i punjenjem / pražnjenjem
+//! Probni enkod (od 0.27.3 24 × 4 s; ranije 3 × 5 s) meri brzinu sa pokretanjem SVT-a i punjenjem / pražnjenjem
 //! lookahead-a, pa je na 4K ~3× sporiji od pravog enkoda (RoP E01: 5.2 vs. 16.7 fps), a
 //! na kratkom isečku brži. Posle svakog pravog enkoda pamti se odnos
 //! **prava brzina / brzina probnog enkoda** po grupi (enkoder · preset · rezolucija), a
@@ -56,12 +56,20 @@ fn load() -> Store {
     fs::read(file()).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
 }
 
+/// Ključ u fajlu: grupa + način probnog enkoda — odnos naučen sa drugim isečcima
+/// (3 × 5 s do 0.27.2) ne važi za nove.
+const METHOD: &str = "24x4s";
+
+fn key(bucket: &str) -> String {
+    format!("{bucket}|{METHOD}")
+}
+
 /// Naučeni odnos za grupu (u testovima se korisnikov fajl ne čita).
 pub fn factor(bucket: &str) -> Option<Factor> {
     if cfg!(test) {
         return None;
     }
-    load().factors.get(bucket).copied().filter(|f| f.ratio.is_finite() && f.ratio > 0.0)
+    load().factors.get(&key(bucket)).copied().filter(|f| f.ratio.is_finite() && f.ratio > 0.0)
 }
 
 /// Klizni prosek: prvi enkod postavlja odnos, sledeći ga pomeraju (do težine 1/`MAX_WEIGHT`).
@@ -86,8 +94,8 @@ pub fn learn(bucket: &str, real_fps: f64, test_fps: f64) {
         return;
     }
     let mut store = load();
-    let f = update(store.factors.get(bucket).copied(), ratio);
-    store.factors.insert(bucket.to_string(), f);
+    let f = update(store.factors.get(&key(bucket)).copied(), ratio);
+    store.factors.insert(key(bucket), f);
     let path = file();
     if let Some(dir) = path.parent() {
         let _ = fs::create_dir_all(dir);

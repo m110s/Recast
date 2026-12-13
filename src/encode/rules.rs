@@ -39,7 +39,8 @@ pub fn auto_encoder_why(s: &JobSettings) -> (EncoderKind, Option<&'static str>) 
         return (cfg.encoder, None);
     }
     let (e, why) = auto_choice(
-        s.detected.noise,
+        // Jači od dva nivoa: zrnast za enkoder ili za oko → SVT-AV1 (sinteza zrna).
+        s.detected.noise.max(s.detected.grain),
         // MP4 ne zadržava DV (`plan::resolve`) — tada ni razlog za SVT-AV1.
         s.dolby_vision.unwrap_or(false) && s.container != Some(Container::Mp4),
         crate::system::gpu_av1(),
@@ -141,14 +142,36 @@ pub fn auto_crf(e: EncoderKind, v: &VideoStream, d: &Detected, height: u32) -> u
     found_crf(e, v, d).unwrap_or_else(|| default_crf(e, v, height))
 }
 
-/// SVT-AV1 film-grain iz izmerenog šuma (0 dok merenje ne stigne).
+/// Najmanja jačina sinteze kad se zrno uklanja iz izvora (`auto_grain_denoise`): nivo je i
+/// jačina uklanjanja, a 8 ostavlja polu-očišćeno zrno koje se raspada u blokove (Sense
+/// and Sensibility, prozor 4:46: 35% zrna originala, blokovi; 10 → 45%, bez blokova), dok
+/// 12+ već skida pore u tamnom krupnom planu. Važi i za HDR izvor koji je šumovit za
+/// enkoder (PQ), a za oko čist ili sa blagim zrnom.
+pub const DENOISE_MIN_GRAIN: u8 = 10;
+
+/// SVT-AV1 film-grain po vidljivom zrnu (0 dok merenje ne stigne); uz uklanjanje zrna
+/// najmanje `DENOISE_MIN_GRAIN`.
 pub fn auto_film_grain(d: &Detected) -> u8 {
-    d.noise.map(NoiseLevel::svt_film_grain).unwrap_or(DEFAULT_FILM_GRAIN)
+    film_grain_for(d.noise, d.grain)
 }
 
-/// Zrnast / šumovit izvor (Moderate i jače): enkoder bi trošio bitove na zrno.
+/// Kao `auto_film_grain`, iz dva nivoa (`noise` za enkoder, `grain` za oko).
+pub fn film_grain_for(noise: Option<NoiseLevel>, grain: Option<NoiseLevel>) -> u8 {
+    match grain.or(noise) {
+        None => DEFAULT_FILM_GRAIN,
+        Some(seen) if grainy_for(noise, grain) => seen.svt_film_grain().max(DENOISE_MIN_GRAIN),
+        Some(seen) => seen.svt_film_grain(),
+    }
+}
+
+/// Zrnast / šumovit izvor (Moderate i jače, za enkoder ili za oko): enkoder bi trošio
+/// bitove na zrno.
 pub fn grainy(d: &Detected) -> bool {
-    d.noise.is_some_and(|n| n >= NoiseLevel::Moderate)
+    grainy_for(d.noise, d.grain)
+}
+
+pub fn grainy_for(noise: Option<NoiseLevel>, grain: Option<NoiseLevel>) -> bool {
+    noise.max(grain).is_some_and(|n| n >= NoiseLevel::Moderate)
 }
 
 /// Uklanjanje zrna pre enkoda uz sintezu (`film-grain-denoise`): za zrnast izvor (enkoder
@@ -334,6 +357,26 @@ fn is_commentary(title: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grain_from_two_levels() {
+        use NoiseLevel::*;
+        // Sideways (SDR, 35 mm): isti nivo za enkoder i oko.
+        assert_eq!(film_grain_for(Some(Moderate), Some(Moderate)), 10);
+        // Sense and Sensibility (HDR): PQ 0.83 Strong, na slici 0.78 Moderate.
+        assert_eq!(film_grain_for(Some(Strong), Some(Moderate)), 10);
+        // HDR šumovit u PQ, a za oko čist → uklanjanje + najmanje 10.
+        let dark = Detected { noise: Some(Strong), grain: Some(Clean), ..Default::default() };
+        assert!(grainy(&dark) && auto_grain_denoise(&dark));
+        assert_eq!(auto_film_grain(&dark), DENOISE_MIN_GRAIN);
+        // Blago zrno: sinteza bez uklanjanja.
+        assert_eq!(film_grain_for(Some(Light), Some(Light)), 6);
+        assert!(!grainy_for(Some(Light), Some(Light)));
+        // Čist izvor, i stari keš bez `grain` (samo `noise`).
+        assert_eq!(film_grain_for(Some(Clean), None), 0);
+        assert_eq!(film_grain_for(None, None), DEFAULT_FILM_GRAIN);
+        assert_eq!(film_grain_for(Some(Heavy), Some(Heavy)), 18);
+    }
 
     #[test]
     fn language_matching() {

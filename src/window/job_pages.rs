@@ -797,7 +797,7 @@ impl Window {
             .title("Film Grain")
             .description("Added by the player, not stored in the file")
             .build();
-        let grain_why = match s.detected.noise {
+        let grain_why = match s.detected.grain.or(s.detected.noise) {
             Some(n) => format!("0 = off · noise measurement: {}", n.label().to_lowercase()),
             None => "0 = off · waits for the noise measurement".to_string(),
         };

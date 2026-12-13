@@ -23,13 +23,14 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::{MediaInfo, frames};
+use super::{MediaInfo, frames, probe::Transfer};
 use crate::encode::EncoderKind;
 
 /// Povećati kad se promeni način merenja (poništava sačuvane rezultate).
 /// 2: VMAF je uparivao pogrešne kadrove na 23.976 fps (vidi `vmaf`).
 /// 3: šum se meri i na umanjenoj slici (filmsko zrno, vidi `measure_noise`).
-const VERSION: u32 = 3;
+/// 4: HDR šum i na slici posle tonemap-a (`Noise::seen`), nova skala zrna.
+const VERSION: u32 = 4;
 
 // ---------------------------------------------------------------- rezultati
 
@@ -90,6 +91,13 @@ pub struct Noise {
     /// Medijana mere na umanjenoj slici (krupno, zgrudvano filmsko zrno).
     #[serde(default)]
     pub coarse: f64,
+    /// HDR: isto merenje na slici posle tonemap-a u SDR (kako oko vidi). `sigma` je na PQ
+    /// kodnim vrednostima, koje enkoder kodira: `sigma` odlučuje o uklanjanju zrna /
+    /// Variance Boost-u, `seen` o jačini sinteze. Sense and Sensibility: PQ 0.83, na slici
+    /// 0.78 (Sideways BD 0.73) — mere su bliske, ali tamna HDR scena može da bude šumovita
+    /// za enkoder, a mirna za oko. SDR: `None`.
+    #[serde(default)]
+    pub seen: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -127,26 +135,35 @@ impl NoiseLevel {
         }
     }
 
-    /// SVT-AV1 `film-grain` (sinteza zrna). Od Moderate ide uz `film-grain-denoise`
-    /// (`rules::auto_grain_denoise`), a tu nivo određuje i jačinu uklanjanja zrna iz izvora:
-    /// premalo (8) ostavi polu-očišćeno zrno koje je skupo i raspada se u blokove, a vrati
-    /// slabo zrno. Mereno 2026-12-13 (zrno ravnih površina posle sinteze prema originalu):
-    /// Sense and Sensibility 8 → 35% (4.2 Mb/s), 20 → 70% (1.9 Mb/s); Sideways bar
-    /// 8 → 54% (4.9 Mb/s), 20 → 68% (2.5 Mb/s). Korisnik: Sense na 20 najbliže originalu.
+    /// SVT-AV1 `film-grain` (sinteza zrna) po vidljivom zrnu (`Noise::seen_level`). Uz
+    /// `film-grain-denoise` nivo određuje i jačinu uklanjanja zrna iz izvora, pa je skala
+    /// umerena (korisnik: kvalitet ispred veličine). Mereno 2026-12-13 (CRF 20 / 25, uz
+    /// denoise; fina struktura 1–2 px bez sinteze prema izvoru · zrno ravnih površina):
+    /// Sideways bar / noć — struktura 0.98 → 0.94 za nivoe 0–16, zrno 50–70% (nivo ne smeta);
+    /// Sense tamni krupni plan — struktura 0.85 (8) · 0.82 (10) · 0.75 (12) · 0.64 (16), pore
+    /// i pegice nestaju od 12; Sense prozor / sto — zrno 37 / 47% (8), 45 / 57% (10),
+    /// 66 / 82% (16). Moderate (Sideways 0.73, Sense 0.78) = 10. Najmanje uz denoise:
+    /// `rules::DENOISE_MIN_GRAIN`.
     pub fn svt_film_grain(self) -> u8 {
         match self {
             Self::Clean => 0,
             Self::Light => 6,
-            Self::Moderate => 16,
-            Self::Strong => 20,
-            Self::Heavy => 25,
+            Self::Moderate => 10,
+            Self::Strong => 14,
+            Self::Heavy => 18,
         }
     }
 }
 
 impl Noise {
+    /// Šum za enkoder (PQ kodne vrednosti kod HDR-a).
     pub fn level(&self) -> NoiseLevel {
         NoiseLevel::from_sigma(self.sigma)
+    }
+
+    /// Vidljivo zrno: HDR posle tonemap-a, SDR isto što i `level`.
+    pub fn seen_level(&self) -> NoiseLevel {
+        NoiseLevel::from_sigma(self.seen.unwrap_or(self.sigma))
     }
 }
 
@@ -395,7 +412,8 @@ const BLOCK: usize = 32;
 ///
 /// Po kadru: Immerkær σ po blokovima 32×32, 10. percentil (ravne površine; ivice i
 /// detalji podižu σ samo u svojim blokovima). Tačka = veća od dve mere, rezultat =
-/// medijana tačaka.
+/// medijana tačaka. HDR se meri još jednom posle tonemap-a u SDR (`Noise::seen`; bez
+/// zscale-a ostaje `None`).
 pub fn measure_noise(info: &MediaInfo) -> Result<Noise, String> {
     let v = info.primary_video().ok_or("No video stream")?;
     let w = NOISE_W.min(v.width) & !1;
@@ -403,6 +421,16 @@ pub fn measure_noise(info: &MediaInfo) -> Result<Noise, String> {
     let cw = NOISE_W.min(v.width / 2) & !1;
     let ch = ((cw as u64 * v.height as u64 / v.width.max(1) as u64) as u32) & !1;
     let spec = stream_spec(info);
+    // Slika kako se vidi (kao pregled, `frames::FramePlan`): hable, SDR BT.709 limited.
+    let display = v.hdr.transfer.map(|tr| {
+        let tin = if tr == Transfer::Hlg { "arib-std-b67" } else { "smpte2084" };
+        let pin = v.color.primaries.as_deref().unwrap_or("bt2020");
+        let min = v.color.matrix.as_deref().unwrap_or("bt2020nc");
+        format!(
+            "zscale=tin={tin}:pin={pin}:min={min}:rin=tv:t=linear:npl=100,format=gbrpf32le,\
+             tonemap=hable:desat=0,zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p16le,"
+        )
+    });
     let grab = |t: f64, filter: String, w: u32, h: u32| -> Option<f64> {
         if w < BLOCK as u32 + 2 || h < BLOCK as u32 + 2 {
             return None;
@@ -419,34 +447,50 @@ pub fn measure_noise(info: &MediaInfo) -> Result<Noise, String> {
             .ok()?;
         point_sigma(&out.stdout, w as usize, h as usize)
     };
-    let results: Vec<(Option<f64>, Option<f64>)> = std::thread::scope(|s| {
+    // Tačka: (fina, krupna) na izvoru, pa isto na prikazanoj slici (HDR).
+    type Point = (Option<f64>, Option<f64>, Option<f64>);
+    let results: Vec<Point> = std::thread::scope(|s| {
         let handles: Vec<_> = points(info, &[0.2, 0.35, 0.5, 0.65, 0.8])
             .into_iter()
             .map(|t| {
-                let grab = &grab;
+                let (grab, display) = (&grab, &display);
                 s.spawn(move || {
                     let fine = grab(t, format!("crop={w}:{h},format=gray16le"), w, h);
                     let coarse = grab(t, format!("scale={cw}:{ch}:flags=area,format=gray16le"), cw, ch);
-                    (fine, coarse)
+                    let seen = display.as_ref().and_then(|d| {
+                        let f = grab(t, format!("crop={w}:{h},{d}format=gray16le"), w, h);
+                        let c = grab(t, format!("{d}scale={cw}:{ch}:flags=area,format=gray16le"), cw, ch);
+                        larger(f, c)
+                    });
+                    (fine, coarse, seen)
                 })
             })
             .collect();
-        handles.into_iter().map(|h| h.join().unwrap_or((None, None))).collect()
+        handles.into_iter().map(|h| h.join().unwrap_or((None, None, None))).collect()
     });
-    let points: Vec<f64> = results
-        .iter()
-        .filter_map(|&(f, c)| match (f, c) {
-            (Some(f), Some(c)) => Some(f.max(c)),
-            (f, c) => f.or(c),
-        })
-        .collect();
+    let points: Vec<f64> = results.iter().filter_map(|&(f, c, _)| larger(f, c)).collect();
     if points.is_empty() {
         return Err("Noise could not be measured".into());
     }
     let fine: Vec<f64> = results.iter().filter_map(|r| r.0).collect();
     let coarse: Vec<f64> = results.iter().filter_map(|r| r.1).collect();
+    let seen: Vec<f64> = results.iter().filter_map(|r| r.2).collect();
     let med = |v: &[f64]| if v.is_empty() { 0.0 } else { median(v) };
-    Ok(Noise { sigma: median(&points), fine: med(&fine), coarse: med(&coarse), points })
+    Ok(Noise {
+        sigma: median(&points),
+        fine: med(&fine),
+        coarse: med(&coarse),
+        seen: (!seen.is_empty()).then(|| median(&seen)),
+        points,
+    })
+}
+
+/// Veća od dve mere tačke (ili ona koja postoji).
+fn larger(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    }
 }
 
 /// σ jedne tačke: 10. percentil blokova svih kadrova (gray16le, skala 8-bit).
@@ -527,13 +571,32 @@ impl VideoJob {
     }
 }
 
-/// 3 isečka po 5 s (25 / 50 / 75%), samo video: bajtova po sekundi i brzina enkoda.
+/// Isečci za procenu: `ESTIMATE_CLIPS` × `ESTIMATE_CLIP_SECS`, ravnomerno od 5 do 95%.
+/// Bitrate po sceni skače 1–20 Mb/s (Sense and Sensibility, 4 s prozori pravog enkoda),
+/// pa malo tačaka promaši: na tom ripu (6.18 GB videa) prosečna greška 3 × 5 s ≈ 50%,
+/// 10 × 4 s 33%, 16 × 4 s 15%, 24 × 4 s 16% (90% pomeraja ispod 29%), 40 × 4 s 9%.
+/// Kratak isečak sam nije problem: 10 × 4 s isečaka = 7.94 Mb/s, isti prozori u pravom
+/// enkodu 8.02 (ključni kadar na 4 s je i u pravom enkodu, `DEFAULT_KEYINT_SECS`).
+const ESTIMATE_CLIPS: usize = 24;
+const ESTIMATE_CLIP_SECS: f64 = 4.0;
+
+/// Probni enkod (vidi `ESTIMATE_CLIPS`), samo video: bajtova po sekundi i brzina enkoda.
 pub fn estimate(info: &MediaInfo, job: &VideoJob, cancel: &Cancel) -> Result<Estimate, String> {
-    const CLIP: f64 = 5.0;
+    const CLIP: f64 = ESTIMATE_CLIP_SECS;
     let dir = work_dir(&info.path, "estimate")?;
     let (mut bytes, mut seconds, mut frames, mut elapsed) = (0u64, 0.0, 0.0, 0.0);
     let fps = info.primary_video().and_then(|v| v.fps).unwrap_or(24.0);
-    for (i, t) in points(info, &[0.25, 0.5, 0.75]).into_iter().enumerate() {
+    let fractions: Vec<f64> =
+        (0..ESTIMATE_CLIPS).map(|i| 0.05 + 0.9 * (i as f64 + 0.5) / ESTIMATE_CLIPS as f64).collect();
+    // Kratak izvor: isečci bi se preklapali — tada manje tačaka.
+    let fit = (info.duration.unwrap_or(0.0) * 0.9 / CLIP).floor() as usize;
+    let fractions: Vec<f64> = if fit < ESTIMATE_CLIPS {
+        let n = fit.max(1);
+        (0..n).map(|i| 0.05 + 0.9 * i as f64 / n as f64).collect()
+    } else {
+        fractions
+    };
+    for (i, t) in points(info, &fractions).into_iter().enumerate() {
         let out = dir.join(format!("clip{i}.mkv"));
         let mut args: Vec<String> =
             vec!["-ss".into(), format!("{t:.3}"), "-t".into(), format!("{CLIP}"), "-i".into(), source_input(info)];
@@ -842,7 +905,8 @@ mod tests {
         assert_eq!(NoiseLevel::from_sigma(0.83), NoiseLevel::Strong); // Sense and Sensibility
         assert_eq!(NoiseLevel::from_sigma(2.73), NoiseLevel::Heavy);
         assert_eq!(NoiseLevel::Light.svt_film_grain(), 6);
-        assert_eq!(NoiseLevel::Strong.svt_film_grain(), 20);
+        assert_eq!(NoiseLevel::Moderate.svt_film_grain(), 10);
+        assert_eq!(NoiseLevel::Strong.svt_film_grain(), 14);
     }
 
     /// Kalibracija šuma: `RECAST_TEST_FILES='a.mkv;b.m2ts' cargo test --release real_noise
@@ -857,14 +921,16 @@ mod tests {
             let name = Path::new(path).file_name().unwrap().to_string_lossy();
             let pts: Vec<String> = n.points.iter().map(|p| format!("{p:.2}")).collect();
             println!(
-                "{:<40} σ {:.2} (fine {:.2}, coarse {:.2}) [{}] → {:?}, grain {}",
+                "{:<40} σ {:.2} (fine {:.2}, coarse {:.2}) [{}] → {:?} · seen {:?} → {:?}, grain {}",
                 name.chars().take(40).collect::<String>(),
                 n.sigma,
                 n.fine,
                 n.coarse,
                 pts.join(" "),
                 n.level(),
-                n.level().svt_film_grain()
+                n.seen.map(|s| (s * 100.0).round() / 100.0),
+                n.seen_level(),
+                n.seen_level().svt_film_grain()
             );
         }
     }

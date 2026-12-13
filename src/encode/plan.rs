@@ -1263,6 +1263,7 @@ mod tests {
             detected: Detected {
                 interlace: Some(Interlace { order: FieldOrder::Bff, tff: 0, bff: 900, progressive: 100, undetermined: 0 }),
                 noise: Some(NoiseLevel::Moderate),
+                grain: Some(NoiseLevel::Moderate),
                 quality: Some(crate::queue::settings::FoundCrf::new(EncoderKind::SvtAv1, 33, rules::target_vmaf())),
             },
             crop: Crop::Rect(CropRect { w: 1920, h: 800, x: 0, y: 140 }),
@@ -1273,7 +1274,7 @@ mod tests {
         assert!(has(&p.args, &["-filter:v:0", "bwdif=mode=send_frame:parity=bff:deint=all,crop=1920:800:0:140"]));
         assert!(has(&p.args, &["-crf", "33"]));
         // Zrnast izvor: sinteza + uklanjanje zrna iz izvora, bez Variance Boost-a.
-        assert!(p.args.iter().any(|x| x.contains("film-grain=16:film-grain-denoise=1")));
+        assert!(p.args.iter().any(|x| x.contains("film-grain=10:film-grain-denoise=1")));
         assert!(!p.args.iter().any(|x| x.contains("variance-boost")));
         // CRF iz pune analize ne važi za drugi enkoder; x265 dobija tune grain.
         s.encoder = Some(EncoderKind::X265);
