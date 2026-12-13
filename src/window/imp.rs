@@ -136,6 +136,8 @@ pub struct Window {
     /// mestu (završen posao ostaje kao zapis — kopija ide na kraj), Discard Changes ga
     /// ostavlja kakav je bio.
     pub work_fork_of: RefCell<Option<JobGroup>>,
+    /// Blagi prekid probnog enkoda koji je u toku (`win.stop-estimate`): stavka i zastavica.
+    pub estimate_stop: RefCell<Option<(QueueItem, crate::media::analysis::Cancel)>>,
     /// `notify::encode-text` na fajlovima posla u redu → traka posla prati enkod.
     pub work_watch: RefCell<Vec<(crate::queue::QueueItem, glib::SignalHandlerId)>>,
     /// Fajl posla koji je prikazan u centru (za sezonu: izabrana epizoda).
@@ -282,6 +284,7 @@ impl ObjectSubclass for Window {
         klass.install_action("win.preferences", None, |win, _, _| win.show_preferences());
         klass.install_action("win.full-analysis", None, |win, _, _| win.full_analysis());
         klass.install_action("win.cancel-analysis", None, |win, _, _| win.cancel_analysis());
+        klass.install_action("win.stop-estimate", None, |win, _, _| win.stop_estimate());
         klass.install_action("win.re-estimate", None, |win, _, _| win.re_estimate());
         klass.install_action("win.shortcuts", None, |win, _, _| win.show_shortcuts());
     }

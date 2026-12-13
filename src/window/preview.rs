@@ -101,6 +101,18 @@ struct InfoRow {
 }
 
 /// Dugme analize u zaglavlju kartice: tekst, akcija, tooltip, istaknuto.
+/// Zrno / uklanjanje zrna / VB u jednom kratkom opisu (red Noise u kartici Analysis).
+fn grain_desc((fg, dn, vb): (u8, bool, bool), vb_part: bool) -> String {
+    let mut t = if fg > 0 { format!("film-grain {fg}") } else { "no film grain".into() };
+    if dn {
+        t.push_str(" + remove source grain");
+    }
+    if vb_part {
+        t.push_str(if vb { ", Variance Boost" } else { ", no Variance Boost" });
+    }
+    t
+}
+
 fn set_header_button(b: &gtk::Button, label: &str, action: &str, tooltip: &str, suggested: bool) {
     b.set_label(label);
     b.set_action_name(Some(action));
@@ -1064,14 +1076,28 @@ impl Preview {
             Some(n) => {
                 let (noise, grain) = (Some(n.level()), Some(n.seen_level()));
                 let grainy = rules::grainy_for(noise, grain);
-                let fg = rules::film_grain_for(noise, grain);
-                let action = match resolved.as_ref().map(|r| r.video.encoder) {
-                    Some(EncoderKind::SvtAv1) if grainy => {
-                        format!(" → film-grain {fg} + remove source grain, no Variance Boost")
+                // Šta će enkod stvarno uraditi (podešavanja posla), a ne samo predlog —
+                // ručna izmena u kartici Video se vidi i ovde (korisnik 2026-12-13).
+                let mut changed: Option<String> = None;
+                let action = match (resolved.as_ref(), settings.as_ref()) {
+                    (Some(r), Some(s)) if r.video.encoder == EncoderKind::SvtAv1 => {
+                        let d = &s.detected;
+                        let sugg_fg = rules::auto_film_grain(d);
+                        let sugg = (sugg_fg, sugg_fg > 0 && rules::auto_grain_denoise(d), rules::auto_variance_boost(d));
+                        let now = (r.video.film_grain, r.video.grain_denoise, r.video.variance_boost.is_some());
+                        let vb_part = grainy || now.2 != sugg.2;
+                        if now == sugg {
+                            format!(" → {}", grain_desc(now, vb_part))
+                        } else {
+                            changed = Some(format!(
+                                "Changed in Video: {}. Suggested for this source: {}.",
+                                grain_desc(now, true),
+                                grain_desc(sugg, true)
+                            ));
+                            format!(" → {} (changed · suggested {})", grain_desc(now, vb_part), grain_desc(sugg, false))
+                        }
                     }
-                    Some(EncoderKind::SvtAv1) if fg > 0 => format!(" → film-grain {fg}"),
-                    Some(EncoderKind::SvtAv1) => " → no film grain".into(),
-                    Some(EncoderKind::X265) if grainy => " → tune grain".into(),
+                    (Some(r), _) if r.video.encoder == EncoderKind::X265 && grainy => " → tune grain".into(),
                     _ => String::new(),
                 };
                 let what = match n.seen {
@@ -1085,11 +1111,15 @@ impl Preview {
                     None => format!("{} (σ {:.2})", n.level().label(), n.sigma),
                 };
                 add(Status::Done, "Noise", &format!("{what}{action}"));
-                if let Some(seen) = n.seen {
-                    tip(&format!(
-                        "HDR noise is measured twice:\n\n• on the picture as it looks (tone-mapped to SDR): σ {seen:.2} — sets the film grain strength;\n• on the HDR signal itself (PQ code values): σ {:.2} — dark noise is much stronger there and costs the encoder a lot, so it decides Remove Source Grain and Variance Boost.",
-                        n.sigma
-                    ));
+                let hdr_tip = n.seen.map(|seen| format!(
+                    "HDR noise is measured twice:\n\n• on the picture as it looks (tone-mapped to SDR): σ {seen:.2} — sets the film grain strength;\n• on the HDR signal itself (PQ code values): σ {:.2} — dark noise is much stronger there and costs the encoder a lot, so it decides Remove Source Grain and Variance Boost.",
+                    n.sigma
+                ));
+                match (changed, hdr_tip) {
+                    (Some(c), Some(h)) => tip(&format!("{c}\n\n{h}")),
+                    (Some(c), None) => tip(&c),
+                    (None, Some(h)) => tip(&h),
+                    (None, None) => {}
                 }
             }
             None if light_busy => add(Status::Busy, "Noise", "measuring…"),
@@ -1098,6 +1128,16 @@ impl Preview {
 
         // ---- Procena (probni enkod)
         match (&analysis.estimate, &info, &resolved) {
+            // Dok radi: koji isečak (blagi prekid — Stop u zaglavlju kartice).
+            _ if estimate_busy => {
+                let clips = crate::media::analysis::ESTIMATE_CLIPS;
+                let text = match stage.split_once(": ") {
+                    Some((_, rest)) => format!("test encode of 4 s clips — {rest}"),
+                    None => format!("test encode of {clips} clips × 4 s…"),
+                };
+                add(Status::Busy, "Estimate", &text);
+                tip("A test encode of short clips spread over the video measures size and speed with the current settings. Stop (top right) finishes the clip in progress and estimates from the clips encoded so far — less accurate.");
+            }
             (Some(e), Some(info), Some(r)) => {
                 let mut text = estimate_text(e, info, r);
                 // Dok se procena ponovo računa, tekst ostaje isti (bez dodatka). Oznaka je
@@ -1118,11 +1158,6 @@ impl Preview {
                     tip(&estimate_tip(e, r));
                 }
             }
-            _ if estimate_busy => add(
-                Status::Busy,
-                "Estimate",
-                &format!("test encode of {} clips × 4 s…", crate::media::analysis::ESTIMATE_CLIPS),
-            ),
             _ if imp.encoder_busy.get() => {
                 add(Status::Waiting, "Estimate", "waits until the queue finishes or is paused");
                 tip("A test encode now would take CPU from the running encode and measure the wrong speed. It starts by itself when the queue stops or is paused.");
@@ -1146,7 +1181,18 @@ impl Preview {
         } else {
             let target = rules::target_vmaf();
             let hdr = resolved.as_ref().is_some_and(|r| rules::is_hdr(&r.video.stream));
+            // Ručni CRF / QP (kartica Video): red kaže šta se stvarno koristi.
+            let crf_changed = settings.as_ref().is_some_and(|s| s.crf.is_some());
             let (status, text, label) = match (&analysis.quality, &resolved) {
+                (_, Some(r)) if hdr && crf_changed => (
+                    Status::Done,
+                    format!(
+                        "HDR — CRF {} (changed in Video; Preferences suggest {}). Full Analysis is not used for HDR: VMAF does not detect banding in HDR video.",
+                        r.video.crf,
+                        rules::default_crf(r.video.encoder, &r.video.stream, r.video.tier_height())
+                    ),
+                    "Full Analysis",
+                ),
                 (_, Some(r)) if hdr && r.video.encoder.is_hw() => (
                     Status::Done,
                     format!(
@@ -1162,6 +1208,21 @@ impl Preview {
                         rules::default_crf(r.video.encoder, &r.video.stream, r.video.tier_height())
                     ),
                     "Full Analysis",
+                ),
+                (_, Some(r)) if crf_changed => (
+                    Status::Done,
+                    format!(
+                        "CRF {} — changed in Video (suggested {}) · Full Analysis finds the CRF for VMAF {}",
+                        r.video.crf,
+                        rules::auto_crf(
+                            r.video.encoder,
+                            &r.video.stream,
+                            &settings.as_ref().map(|s| s.detected.clone()).unwrap_or_default(),
+                            r.video.tier_height()
+                        ),
+                        vmaf_label(target)
+                    ),
+                    if analysis.quality.is_some() { "Run Again" } else { "Full Analysis" },
                 ),
                 (Some(q), Some(r)) if q.encoder != r.video.encoder => (
                     Status::Note,
@@ -1236,6 +1297,16 @@ impl Preview {
                 },
                 analysis.quality.is_none() && !hdr,
             );
+            // Probni enkod u toku: dugme je blagi prekid (procena iz urađenih isečaka).
+            if estimate_busy {
+                set_header_button(
+                    &imp.analysis_button,
+                    "Stop",
+                    "win.stop-estimate",
+                    "Stop the test encode after the clip in progress and estimate from the clips encoded so far",
+                    false,
+                );
+            }
             // GPU (VAAPI): parametar kvaliteta je QP (qindex), ne CRF.
             let text = if resolved.as_ref().is_some_and(|r| r.video.encoder.is_hw()) { text.replace("CRF", "QP") } else { text };
             // HDR: tekst se ne menja (nema pune analize), pa sme da se prelama.

@@ -109,7 +109,43 @@ impl Window {
         let job = plan::video_job(&r.video);
         item.set_analysis_stage("Test encode for size and speed…");
         self.item_updated(item);
-        let result = crate::util::on_thread(move || analysis::estimate(&info, &job, &Cancel::default())).await;
+        // Napredak (isečak N od M) iz radne niti; Stop u kartici Analysis je blagi prekid.
+        let stop = Cancel::default();
+        self.imp().estimate_stop.replace(Some((item.clone(), stop.clone())));
+        self.update_analysis_actions();
+        let (tx, rx) = async_channel::unbounded::<(usize, usize)>();
+        glib::spawn_future_local(clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[strong]
+            item,
+            #[strong]
+            stop,
+            async move {
+                while let Ok((done, total)) = rx.recv().await {
+                    if !item.analysis_stage().starts_with("Test encode") {
+                        continue;
+                    }
+                    item.set_analysis_stage(&if stop.is_cancelled() {
+                        format!("Test encode for size and speed: stopping after clip {} of {total}…", done + 1)
+                    } else {
+                        format!("Test encode for size and speed: clip {} of {total}…", done + 1)
+                    });
+                    win.item_updated(&item);
+                }
+            }
+        ));
+        let thread_stop = stop.clone();
+        let result = crate::util::on_thread(move || {
+            analysis::estimate(&info, &job, &Cancel::default(), &thread_stop, &|done, total| {
+                let _ = tx.send_blocking((done, total));
+            })
+        })
+        .await;
+        self.imp().estimate_stop.replace(None);
+        if stop.is_cancelled() && matches!(result, Ok(Ok(_))) {
+            self.toast("Test encode stopped — the estimate is from the clips encoded so far");
+        }
         self.update_analysis(item, |a| match result {
             Ok(Ok(e)) => a.estimate = Some(e),
             Ok(Err(e)) => a.errors.push(format!("Test encode: {e}")),
@@ -117,6 +153,19 @@ impl Window {
         });
         item.set_analysis_stage("");
         self.item_updated(item);
+        self.update_analysis_actions();
+    }
+
+    /// `win.stop-estimate`: probni enkod staje posle isečka u toku, procena iz urađenih.
+    pub(super) fn stop_estimate(&self) {
+        let Some((item, stop)) = self.imp().estimate_stop.borrow().clone() else { return };
+        stop.cancel();
+        let stage = item.analysis_stage();
+        if let Some(rest) = stage.strip_prefix("Test encode for size and speed: clip ") {
+            item.set_analysis_stage(&format!("Test encode for size and speed: stopping after clip {rest}"));
+        }
+        self.update_analysis_actions();
+        self.item_updated(&item);
     }
 
     /// Stavka posla u radu koja se analizira (šablon).
@@ -241,6 +290,8 @@ impl Window {
         let free = !self.encoder_busy();
         self.action_set_enabled("win.full-analysis", ready && !running && vmaf && !hdr && free);
         self.action_set_enabled("win.cancel-analysis", running);
+        let stop = self.imp().estimate_stop.borrow().as_ref().map(|(_, s)| s.is_cancelled());
+        self.action_set_enabled("win.stop-estimate", stop == Some(false));
         self.action_set_enabled("win.re-estimate", ready && idle && !running && free);
     }
 }

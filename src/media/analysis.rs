@@ -584,7 +584,15 @@ pub const ESTIMATE_CLIPS: usize = 16;
 const ESTIMATE_CLIP_SECS: f64 = 4.0;
 
 /// Probni enkod (vidi `ESTIMATE_CLIPS`), samo video: bajtova po sekundi i brzina enkoda.
-pub fn estimate(info: &MediaInfo, job: &VideoJob, cancel: &Cancel) -> Result<Estimate, String> {
+/// `stop` je blagi prekid: posle isečka koji je u toku procena se računa iz urađenih
+/// (korisnik 2026-12-13: na 4K sa zrnom traje ~4 min). `progress(urađeno, ukupno)`.
+pub fn estimate(
+    info: &MediaInfo,
+    job: &VideoJob,
+    cancel: &Cancel,
+    stop: &Cancel,
+    progress: &dyn Fn(usize, usize),
+) -> Result<Estimate, String> {
     const CLIP: f64 = ESTIMATE_CLIP_SECS;
     let dir = work_dir(&info.path, "estimate")?;
     let (mut bytes, mut seconds, mut frames, mut elapsed) = (0u64, 0.0, 0.0, 0.0);
@@ -599,7 +607,12 @@ pub fn estimate(info: &MediaInfo, job: &VideoJob, cancel: &Cancel) -> Result<Est
     } else {
         fractions
     };
-    for (i, t) in points(info, &fractions).into_iter().enumerate() {
+    let starts = points(info, &fractions);
+    for (i, t) in starts.iter().copied().enumerate() {
+        if i > 0 && stop.is_cancelled() {
+            break;
+        }
+        progress(i, starts.len());
         let out = dir.join(format!("clip{i}.mkv"));
         let mut args: Vec<String> =
             vec!["-ss".into(), format!("{t:.3}"), "-t".into(), format!("{CLIP}"), "-i".into(), source_input(info)];
@@ -952,7 +965,7 @@ mod tests {
         let r = crate::encode::plan::resolve(&info, &crate::queue::settings::JobSettings::default()).unwrap();
         let job = crate::encode::plan::video_job(&r.video);
         let t = Instant::now();
-        let e = estimate(&info, &job, &Cancel::default());
+        let e = estimate(&info, &job, &Cancel::default(), &Cancel::default(), &|_, _| {});
         println!("estimate: {e:?} ({:.1}s)", t.elapsed().as_secs_f64());
         if std::env::var("RECAST_TEST_FULL").is_ok() {
             let t = Instant::now();
