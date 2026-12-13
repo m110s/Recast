@@ -71,7 +71,10 @@ impl Window {
                 sub[0] = format!("Episode {n}");
             }
             if let Some(of) = t.duplicate_of {
-                sub[0] = format!("Duplicate of {of:05}");
+                sub[0] = match t.kind {
+                    TitleKind::Part => format!("Part of {of:05} (scene selection or a cut)"),
+                    _ => format!("Duplicate of {of:05}"),
+                };
             }
             if t.playlist.chapters.len() > 1 {
                 sub.push(format!("{} chapters", t.playlist.chapters.len()));
@@ -83,11 +86,17 @@ impl Window {
             if !tracks.is_empty() {
                 sub.push(tracks);
             }
-            let clip = t.clip_path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
-            let title = match &clip {
-                Some(c) => format!("{} · {:05}.mpls → {c}", format_duration(t.duration()), t.playlist.number),
-                None => format!("{} · {:05}.mpls · {} parts", format_duration(t.duration()), t.playlist.number, t.playlist.items.len()),
+            // „00013.mpls → 00013.m2ts“; od više fajlova „→ 00054 + 00056“, deo fajla „→ part of 00001.m2ts“.
+            let clips: Vec<&str> = t.playlist.items.iter().map(|i| i.clip.as_str()).collect();
+            let target = match (t.source.as_ref().filter(|p| !crate::media::bluray::is_playlist(p)), clips.as_slice()) {
+                (Some(p), _) => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                (None, [one]) if t.segments.is_empty() => format!("{one}.m2ts"),
+                (None, [one]) => format!("part of {one}.m2ts"),
+                (None, many) if many.len() <= 4 => many.join(" + "),
+                (None, many) if many.len() == t.playlist.clip_set().len() => format!("{} files", many.len()),
+                (None, many) => format!("{} parts of {} files", many.len(), t.playlist.clip_set().len()),
             };
+            let title = format!("{} · {:05}.mpls → {target}", format_duration(t.duration()), t.playlist.number);
             let row = adw::ActionRow::builder().use_markup(false).subtitle_lines(2).build();
             row.set_title(&title);
             let reason = match (t.kind, t.unsupported) {
@@ -101,7 +110,7 @@ impl Window {
             }
             row.set_subtitle(&sub.join(" · "));
             let check = gtk::CheckButton::builder().valign(gtk::Align::Center).build();
-            match (&t.clip_path, reason) {
+            match (&t.source, reason) {
                 (Some(path), None) => {
                     check.set_active(t.kind.is_main() || open.contains(path));
                     row.set_activatable_widget(Some(&check));

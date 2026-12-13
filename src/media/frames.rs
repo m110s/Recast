@@ -255,7 +255,7 @@ impl FramePlan {
         let out = crate::util::background(&mut Command::new("ffmpeg"))
             .args(["-hide_banner", "-nostdin", "-nostats", "-loglevel", "info"])
             .args(["-ss", &format!("{time:.3}"), "-i"])
-            .arg(&self.path)
+            .arg(crate::media::bluray::input(&self.path))
             .args(["-filter_complex", &graph])
             .args(["-map", "[full]", "-frames:v", "1", "-update", "1", "-y"])
             .arg(&full)

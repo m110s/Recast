@@ -12,12 +12,16 @@
 //! 5. od ostalih: jedna jasno najduža = film; više sličnog trajanja (≥ 60% najduže) =
 //!    epizode (disk serije); ostalo = dodaci.
 //!
-//! Enkod radi direktno sa `.m2ts` (playlist-a sa jednim delom koji pokriva ceo fajl);
-//! jezici traka (`StnStream`) i poglavlja iz playlist-e se dodaju posle ffprobe-a
-//! (`probe::probe` → `apply_title`). Playlist-e od više delova (seamless branching) i
-//! epizode kao delovi jednog fajla još nisu podržane (`Title::unsupported`).
+//! Izvor naslova (`Title::source`): playlist-a sa jednim delom koji pokriva ceo fajl je sam
+//! `.m2ts`; ostale (više fajlova — seamless branching, ili deo fajla — epizode u jednom
+//! velikom fajlu) su putanja `.mpls` fajla, a ffmpeg ih čita kroz `concat:` / `subfile`
+//! protokol (`input`): delovi idu redom, deo fajla od ulazne tačke (ključni kadar) iz
+//! CLPI EP_map-a — bez libbluray-a (njegov `bluray:` protokol je za skok trošio ~66 s).
+//! Jezici traka (`StnStream`), poglavlja i trajanje iz playlist-e se dodaju posle
+//! ffprobe-a (`probe::probe` → `apply_disc_title`).
 
 use std::collections::{BTreeSet, HashMap};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
@@ -80,7 +84,7 @@ impl Playlist {
         self.items.iter().map(|i| (i.clip.as_str(), i.in_time, i.out_time)).collect()
     }
 
-    fn clip_set(&self) -> BTreeSet<&str> {
+    pub fn clip_set(&self) -> BTreeSet<&str> {
         self.items.iter().map(|i| i.clip.as_str()).collect()
     }
 }
@@ -143,7 +147,8 @@ pub fn parse_mpls(number: u32, d: &[u8]) -> Option<Playlist> {
             let o = marks_at + 6 + m * 14;
             let (Some(&kind), Some(item), Some(ts)) = (d.get(o + 1), u16_at(d, o + 2), u32_at(d, o + 4)) else { break };
             let Some(pi) = items.get(item as usize) else { continue };
-            if kind != 1 {
+            // Oznaka van vremena dela (ne pripada ovoj playlist-i) se preskače.
+            if kind != 1 || ts < pi.in_time || ts >= pi.out_time {
                 continue;
             }
             let t = starts[item as usize] + ts.saturating_sub(pi.in_time) as f64 / TICKS;
@@ -204,6 +209,81 @@ fn clip_span(d: &[u8]) -> Option<(u32, u32)> {
     Some((u32_at(d, o)?, u32_at(d, o + 4)?))
 }
 
+/// CLPI EP_map prvog toka (video): ulazne tačke (ključni kadrovi) kao (PTS 90 kHz, SPN),
+/// rastuće. Raspored kao u libbluray-u (`clpi_parse.c`); bajt u `.m2ts` = SPN × 192.
+fn ep_map(d: &[u8]) -> Option<Vec<(u64, u64)>> {
+    if d.get(0..4)? != b"HDMV" {
+        return None;
+    }
+    let cpi = u32_at(d, 16)? as usize;
+    if u32_at(d, cpi)? == 0 {
+        return None;
+    }
+    let ep = cpi + 6;
+    if *d.get(ep + 1)? == 0 {
+        return None;
+    }
+    // Tok: PID(16) rezervisano(10) tip(4) br. grubih(16) br. finih(18) adresa(32).
+    let e = ep + 2;
+    let bits = d.get(e + 2..e + 8)?.iter().fold(0u64, |acc, &b| acc << 8 | b as u64);
+    let n_coarse = ((bits >> 18) & 0xFFFF) as usize;
+    let n_fine = (bits & 0x3FFFF) as usize;
+    let s = ep + u32_at(d, e + 8)? as usize;
+    let fine_at = s + u32_at(d, s)? as usize;
+    let mut coarse = Vec::with_capacity(n_coarse);
+    for k in 0..n_coarse {
+        let a = u32_at(d, s + 4 + k * 8)?;
+        coarse.push(((a >> 14) as usize, (a & 0x3FFF) as u64, u32_at(d, s + 8 + k * 8)? as u64));
+    }
+    let mut out = Vec::with_capacity(n_fine);
+    let mut c = 0;
+    for j in 0..n_fine {
+        while c + 1 < coarse.len() && coarse[c + 1].0 <= j {
+            c += 1;
+        }
+        let &(_, cpts, cspn) = coarse.get(c)?;
+        let f = u32_at(d, fine_at + j * 4)? as u64;
+        let pts = ((cpts & !1) << 19) + (((f >> 17) & 0x7FF) << 9);
+        let spn = (cspn & !0x1FFFF) + (f & 0x1FFFF);
+        out.push((pts, spn));
+    }
+    Some(out)
+}
+
+/// Deo izvora za ffmpeg: ceo `.m2ts` ili bajtovi [start, end) — od ulazne tačke pre
+/// početka dela (ffmpeg ne može da dekodira od proizvoljnog bajta: „non-existing PPS“).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Segment {
+    pub path: PathBuf,
+    pub start: u64,
+    pub end: Option<u64>,
+}
+
+impl Segment {
+    fn whole(&self) -> bool {
+        self.start == 0 && self.end.is_none()
+    }
+
+    fn url(&self) -> String {
+        let path = self.path.to_string_lossy();
+        if self.whole() {
+            path.into_owned()
+        } else {
+            // `end` 0 = do kraja fajla.
+            format!("subfile,,start,{},end,{},,:{path}", self.start, self.end.unwrap_or(0))
+        }
+    }
+}
+
+/// Deo fajla za `in_time` … `out_time` (45 kHz) po EP_map-u.
+fn segment(path: PathBuf, eps: &[(u64, u64)], item: &PlayItem) -> Segment {
+    let (in90, out90) = (item.in_time as u64 * 2, item.out_time as u64 * 2);
+    let first = eps.iter().rposition(|&(pts, _)| pts <= in90).unwrap_or(0);
+    let start = if first == 0 { 0 } else { eps[first].1 * 192 };
+    let end = eps.iter().find(|&&(pts, _)| pts >= out90).map(|&(_, spn)| spn * 192);
+    Segment { path, start, end }
+}
+
 // ---------------------------------------------------------------- disk
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -214,6 +294,8 @@ pub enum TitleKind {
     Episode,
     /// Dodatak ≥ 10 min.
     Extra,
+    /// Ceo sadržaj je deo druge playlist-e (izbor scena, isečak) — može ručno.
+    Part,
     /// Kraće od 10 min (meni, logo, kratak dodatak).
     Short,
     /// Isti sadržaj kao druga playlist-a.
@@ -230,6 +312,7 @@ impl TitleKind {
             TitleKind::Main => "Main title",
             TitleKind::Episode => "Episode",
             TitleKind::Extra => "Extra",
+            TitleKind::Part => "Part",
             TitleKind::Short => "Short",
             TitleKind::Duplicate => "Duplicate",
             TitleKind::PlayAll => "Play All",
@@ -247,14 +330,16 @@ impl TitleKind {
 pub struct Title {
     pub playlist: Playlist,
     pub kind: TitleKind,
-    /// Za duplikat: broj playlist-e koju ponavlja.
+    /// Za duplikat / deo: broj playlist-e koju ponavlja / koja ga sadrži.
     pub duplicate_of: Option<u32>,
     /// Redni broj epizode na disku (1…), samo kad ih ima više.
     pub episode: Option<u32>,
-    /// Zašto ne može da se enkodira (više delova, deo fajla, nema fajla).
+    /// Zašto ne može da se enkodira (više uglova, nema fajla, nečitljiv CLPI).
     pub unsupported: Option<&'static str>,
-    /// `.m2ts` koji se enkodira (playlist-a sa jednim delom).
-    pub clip_path: Option<PathBuf>,
+    /// Šta se dodaje u Videos: `.m2ts` kad playlist-a pušta ceo jedan fajl, inače `.mpls`.
+    pub source: Option<PathBuf>,
+    /// Delovi za ffmpeg (za `.mpls` izvor).
+    pub segments: Vec<Segment>,
     /// Veličina svih različitih fajlova playlist-e.
     pub size: u64,
 }
@@ -279,11 +364,11 @@ impl Disc {
         self.titles.iter().filter(|t| t.kind.is_main())
     }
 
-    /// Naslov za `.m2ts` (najbolja playlist-a koja ga cela pušta).
-    pub fn title_for_clip(&self, clip: &Path) -> Option<&Title> {
+    /// Naslov za izvor (`.m2ts`: najbolja playlist-a koja ga celog pušta; `.mpls`: ta playlist-a).
+    pub fn title_for(&self, source: &Path) -> Option<&Title> {
         self.titles
             .iter()
-            .filter(|t| t.unsupported.is_none() && t.clip_path.as_deref() == Some(clip))
+            .filter(|t| t.unsupported.is_none() && t.source.as_deref() == Some(source))
             .min_by_key(|t| t.kind)
     }
 
@@ -324,16 +409,28 @@ pub fn disc_root_of_dir(dir: &Path) -> Option<PathBuf> {
     has(parent).then(|| parent.to_path_buf())
 }
 
-/// Folder diska za `.m2ts` iz `BDMV/STREAM` (bez pristupa disku kad putanja nije takva).
-pub fn disc_root_of_clip(path: &Path) -> Option<PathBuf> {
-    let stream = path.parent()?;
-    let bdmv = stream.parent()?;
-    if !stream.file_name()?.eq_ignore_ascii_case("STREAM") || !bdmv.file_name()?.eq_ignore_ascii_case("BDMV") {
+/// Folder diska za `.m2ts` iz `BDMV/STREAM` ili `.mpls` iz `BDMV/PLAYLIST` (bez pristupa
+/// disku kad putanja nije takva).
+pub fn disc_root_of_file(path: &Path) -> Option<PathBuf> {
+    let dir = path.parent()?;
+    let bdmv = dir.parent()?;
+    let dir_name = dir.file_name()?;
+    if !(dir_name.eq_ignore_ascii_case("STREAM") || dir_name.eq_ignore_ascii_case("PLAYLIST"))
+        || !bdmv.file_name()?.eq_ignore_ascii_case("BDMV")
+    {
         return None;
     }
     let root = bdmv.parent()?;
-    bdmv.join("PLAYLIST").is_dir().then(|| root.to_path_buf())
+    (bdmv.join("PLAYLIST").is_dir() && bdmv.join("STREAM").is_dir()).then(|| root.to_path_buf())
 }
+
+/// `.mpls` (izvor naslova od više delova).
+pub fn is_playlist(path: &Path) -> bool {
+    path.extension().is_some_and(|x| x.eq_ignore_ascii_case("mpls"))
+}
+
+/// CLPI jednog fajla: raspon prikaza (45 kHz) + ulazne tačke (PTS 90 kHz, SPN).
+type ClipInfo = (Option<(u32, u32)>, Option<Vec<(u64, u64)>>);
 
 type DiscCache = Mutex<HashMap<PathBuf, (Option<SystemTime>, Arc<Disc>)>>;
 
@@ -354,21 +451,59 @@ pub fn disc(root: &Path) -> Option<Arc<Disc>> {
     Some(d)
 }
 
-/// Disk za `.m2ts` (ako je iz `BDMV/STREAM`).
-pub fn disc_of_clip(path: &Path) -> Option<Arc<Disc>> {
-    disc(&disc_root_of_clip(path)?)
+/// Disk za `.m2ts` / `.mpls` sa diska.
+pub fn disc_of_file(path: &Path) -> Option<Arc<Disc>> {
+    disc(&disc_root_of_file(path)?)
+}
+
+/// Ulaz za ffmpeg / ffprobe: `.mpls` → `concat:` / `subfile` delova, ostalo sama putanja.
+pub fn input(path: &Path) -> OsString {
+    if is_playlist(path) {
+        if let Some(url) = disc_of_file(path).and_then(|d| d.title_for(path).map(|t| segments_url(&t.segments))) {
+            return url.into();
+        }
+    }
+    path.as_os_str().to_owned()
+}
+
+fn segments_url(segments: &[Segment]) -> String {
+    match segments {
+        [one] => one.url(),
+        many => format!("concat:{}", many.iter().map(Segment::url).collect::<Vec<_>>().join("|")),
+    }
+}
+
+/// Veličina izvora (`.mpls` → delovi koje pušta, ne sam fajl playlist-e).
+pub fn source_size(path: &Path) -> u64 {
+    if is_playlist(path) {
+        if let Some(t) = disc_of_file(path).as_deref().and_then(|d| d.title_for(path).map(|t| t.size)) {
+            return t;
+        }
+    }
+    std::fs::metadata(path).map_or(0, |m| m.len())
+}
+
+/// Fajl koji može da se pusti u plejeru (`.mpls` → prvi deo).
+pub fn playable(path: &Path) -> PathBuf {
+    if is_playlist(path) {
+        if let Some(seg) = disc_of_file(path).and_then(|d| d.title_for(path).and_then(|t| t.segments.first().cloned())) {
+            return seg.path;
+        }
+    }
+    path.to_path_buf()
 }
 
 fn read_disc(root: &Path) -> Option<Disc> {
     let bdmv = root.join("BDMV");
     let mut playlists = Vec::new();
+    let mut mpls_paths = HashMap::new();
     for e in std::fs::read_dir(bdmv.join("PLAYLIST")).ok()?.flatten() {
         let p = e.path();
-        let is_mpls = p.extension().is_some_and(|x| x.eq_ignore_ascii_case("mpls"));
         let number = p.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse::<u32>().ok());
-        if let (true, Some(n), Ok(d)) = (is_mpls, number, std::fs::read(&p)) {
+        if let (true, Some(n), Ok(d)) = (is_playlist(&p), number, std::fs::read(&p)) {
             if let Some(pl) = parse_mpls(n, &d) {
                 playlists.push(pl);
+                mpls_paths.insert(n, p);
             }
         }
     }
@@ -376,28 +511,54 @@ fn read_disc(root: &Path) -> Option<Disc> {
     let clip_path = |c: &str| {
         ["m2ts", "M2TS", "mts", "MTS"].iter().map(|x| stream.join(format!("{c}.{x}"))).find(|p| p.is_file())
     };
-    let spans: HashMap<String, (u32, u32)> = playlists
+    // CLPI po fajlu: raspon prikaza + ulazne tačke.
+    let clips: HashMap<String, ClipInfo> = playlists
         .iter()
         .flat_map(|p| p.items.iter().map(|i| i.clip.clone()))
         .collect::<BTreeSet<_>>()
         .into_iter()
         .filter_map(|c| {
             let d = std::fs::read(bdmv.join("CLIPINF").join(format!("{c}.clpi"))).ok()?;
-            Some((c, clip_span(&d)?))
+            let info = (clip_span(&d), ep_map(&d));
+            Some((c, info))
         })
         .collect();
+    let source_of = |p: &Playlist| -> Result<(PathBuf, Vec<Segment>), &'static str> {
+        if p.items.iter().any(|i| i.multi_angle) {
+            return Err("multi-angle titles are not supported yet");
+        }
+        let mut segments = Vec::new();
+        for item in &p.items {
+            let path = clip_path(&item.clip).ok_or("a video file is missing")?;
+            let (span, eps) = clips.get(&item.clip).map_or((None, None), |(s, e)| (*s, e.as_deref()));
+            let tol = 2 * TICKS as u32;
+            // Bez CLPI-a: ceo fajl (kao ranije).
+            let whole = span.is_none_or(|(start, end)| item.in_time <= start + tol && item.out_time + tol >= end);
+            if whole {
+                segments.push(Segment { path, start: 0, end: None });
+            } else {
+                let eps = eps.ok_or("the clip info (CLPI) can't be read")?;
+                segments.push(segment(path, eps, item));
+            }
+        }
+        match segments.as_slice() {
+            [one] if one.whole() => Ok((one.path.clone(), segments)),
+            _ if segments.len() > 1 && segments.iter().any(|s| s.path.to_string_lossy().contains('|')) => {
+                Err("the folder name contains “|” — rename the folder")
+            }
+            _ => Ok((mpls_paths.get(&p.number).cloned().ok_or("the playlist is missing")?, segments)),
+        }
+    };
     let size_of = |c: &str| clip_path(c).and_then(|p| std::fs::metadata(p).ok()).map_or(0, |m| m.len());
     let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    Some(Disc { root: root.to_path_buf(), name, titles: classify(playlists, &spans, &clip_path, &size_of) })
+    Some(Disc { root: root.to_path_buf(), name, titles: classify(playlists, &source_of, &size_of) })
 }
 
-/// Razvrstavanje playlist-i (vidi opis modula). `spans` = početak / kraj fajla iz CLPI.
-pub fn classify(
-    mut playlists: Vec<Playlist>,
-    spans: &HashMap<String, (u32, u32)>,
-    clip_path: &dyn Fn(&str) -> Option<PathBuf>,
-    size_of: &dyn Fn(&str) -> u64,
-) -> Vec<Title> {
+/// Izvor naslova: (putanja koja se dodaje, delovi za ffmpeg) ili razlog zašto ne može.
+pub type SourceOf<'a> = dyn Fn(&Playlist) -> Result<(PathBuf, Vec<Segment>), &'static str> + 'a;
+
+/// Razvrstavanje playlist-i (vidi opis modula).
+pub fn classify(mut playlists: Vec<Playlist>, source_of: &SourceOf, size_of: &dyn Fn(&str) -> u64) -> Vec<Title> {
     playlists.sort_by_key(|p| p.number);
     let n = playlists.len();
     let mut kind: Vec<Option<TitleKind>> = vec![None; n];
@@ -424,20 +585,67 @@ pub fn classify(
             dup_of[i] = Some(playlists[best].number);
         }
     }
-    // 3. Play All: svaki deo pokrivaju bar dve druge playlist-e čiji su delovi podskup ove.
+    // 3. Play All: bar dve druge playlist-e leže unutar ove (isti fajl, vreme unutar
+    // njenog dela), ne preklapaju se i zajedno pokrivaju ≥ 90% nje. Radi i za epizode u
+    // jednom velikom fajlu; izbor scena (svaka od poglavlja N do kraja) se preklapa → nije.
+    let tol = 2 * TICKS as u32;
+    let inside = |j: &Playlist, i: &Playlist| {
+        j.items.iter().all(|a| {
+            i.items.iter().any(|b| a.clip == b.clip && a.in_time + tol >= b.in_time && a.out_time <= b.out_time + tol)
+        })
+    };
     for i in 0..n {
-        let set = playlists[i].clip_set();
-        if kind[i].is_some() || set.len() < 2 {
+        let whole = playlists[i].duration();
+        if kind[i].is_some() || whole <= 0.0 {
             continue;
         }
-        let parts: Vec<BTreeSet<&str>> = (0..n)
+        let parts: Vec<&Playlist> = (0..n)
             .filter(|&j| j != i && kind[j].is_none())
-            .map(|j| playlists[j].clip_set())
-            .filter(|s| s.is_subset(&set) && s.len() < set.len())
+            .map(|j| &playlists[j])
+            .filter(|p| p.duration() < whole * 0.95 && inside(p, &playlists[i]))
             .collect();
-        let covered: BTreeSet<&str> = parts.iter().flatten().copied().collect();
-        if parts.len() >= 2 && covered == set {
+        if parts.len() < 2 {
+            continue;
+        }
+        let mut spans: Vec<(&str, u32, u32)> =
+            parts.iter().flat_map(|p| p.items.iter().map(|t| (t.clip.as_str(), t.in_time, t.out_time))).collect();
+        spans.sort();
+        let mut union = 0u64;
+        let mut cur: Option<(&str, u32, u32)> = None;
+        for (c, a, b) in spans {
+            match cur {
+                Some((cc, ca, cb)) if cc == c && a <= cb => cur = Some((cc, ca, cb.max(b))),
+                _ => {
+                    if let Some((_, ca, cb)) = cur {
+                        union += (cb - ca) as u64;
+                    }
+                    cur = Some((c, a, b));
+                }
+            }
+        }
+        if let Some((_, ca, cb)) = cur {
+            union += (cb - ca) as u64;
+        }
+        let union = union as f64 / TICKS;
+        let sum: f64 = parts.iter().map(|p| p.duration()).sum();
+        if union >= whole * 0.9 && sum <= union * 1.1 {
             kind[i] = Some(TitleKind::PlayAll);
+        }
+    }
+    // 3b. Deo druge playlist-e (izbor scena: od poglavlja N do kraja) — inače bi sa filmom
+    // činio „epizode“ sličnog trajanja.
+    for i in 0..n {
+        if kind[i].is_some() {
+            continue;
+        }
+        let whole = playlists[i].duration();
+        let container = (0..n)
+            .filter(|&j| j != i && kind[j].is_none() && playlists[j].duration() > whole * 1.05)
+            .filter(|&j| inside(&playlists[i], &playlists[j]))
+            .max_by(|&a, &b| playlists[a].duration().total_cmp(&playlists[b].duration()));
+        if let Some(j) = container {
+            kind[i] = Some(TitleKind::Part);
+            dup_of[i] = Some(playlists[j].number);
         }
     }
     // 4. Kratko.
@@ -466,27 +674,24 @@ pub fn classify(
         .map(|(i, p)| {
             let kind = kind[i].unwrap_or(TitleKind::Extra);
             let clips: BTreeSet<&str> = p.clip_set();
-            let size = clips.iter().map(|c| size_of(c)).sum();
-            let (unsupported, clip_path) = match p.items.as_slice() {
-                [item] => {
-                    let path = clip_path(&item.clip);
-                    let partial = spans.get(&item.clip).is_some_and(|&(start, end)| {
-                        let tol = 2 * TICKS as u32;
-                        item.in_time > start.saturating_add(tol) || item.out_time.saturating_add(tol) < end
-                    });
-                    if path.is_none() {
-                        (Some("the video file is missing"), None)
-                    } else if item.multi_angle {
-                        (Some("multi-angle titles are not supported yet"), None)
-                    } else if partial {
-                        (Some("only part of a video file — not supported yet"), None)
-                    } else {
-                        (None, path)
-                    }
-                }
-                _ => (Some("made of several video files — not supported yet"), None),
+            let mut size = clips.iter().map(|c| size_of(c)).sum();
+            // Petlje i Play All se ne enkoduju — ne treba im ni izvor.
+            let (unsupported, source, segments) = match kind {
+                TitleKind::Loop | TitleKind::PlayAll | TitleKind::Duplicate => (None, None, Vec::new()),
+                _ => match source_of(&p) {
+                    Ok((path, segments)) => (None, Some(path), segments),
+                    Err(why) => (Some(why), None, Vec::new()),
+                },
             };
-            Title { playlist: p, kind, duplicate_of: dup_of[i], episode: episode[i], unsupported, clip_path, size }
+            // Deo fajla: veličina tog dela, ne celog fajla.
+            if segments.len() == p.items.len() && segments.iter().any(|s| !s.whole()) {
+                size = segments
+                    .iter()
+                    .zip(&p.items)
+                    .map(|(s, item)| s.end.unwrap_or_else(|| size_of(&item.clip)).saturating_sub(s.start))
+                    .sum();
+            }
+            Title { playlist: p, kind, duplicate_of: dup_of[i], episode: episode[i], unsupported, source, segments, size }
         })
         .collect();
     titles.sort_by(|a, b| {
@@ -500,11 +705,11 @@ pub fn classify(
 
 // ---------------------------------------------------------------- izvor
 
-/// Ime izvora za `.m2ts` sa diska (umesto „00013“): ime foldera diska; epizode dobijaju
-/// „Title 02“, dodaci „Extra 00061“ (ispred godine, da ih `naming::parse_name` zadrži).
+/// Ime izvora za `.m2ts` / `.mpls` sa diska (umesto „00013“): ime foldera diska; epizode
+/// dobijaju „Title 02“, dodaci „Extra 00061“ (ispred godine, da ih `naming::parse_name` zadrži).
 pub fn source_stem(path: &Path) -> Option<String> {
-    let disc = disc_of_clip(path)?;
-    let title = disc.title_for_clip(path);
+    let disc = disc_of_file(path)?;
+    let title = disc.title_for(path);
     let suffix = match title {
         Some(t) if t.kind == TitleKind::Main => None,
         Some(t) if t.episode.is_some() => Some(format!("Title {:02}", t.episode.unwrap_or(0))),
@@ -522,13 +727,13 @@ pub fn source_stem(path: &Path) -> Option<String> {
 
 /// Ime za prikaz (toast, naslov prozora): „Sideways 2004 … .BluRay › 00013.m2ts“.
 pub fn display_name(path: &Path) -> Option<String> {
-    let root = disc_root_of_clip(path)?;
+    let root = disc_root_of_file(path)?;
     Some(format!("{} › {}", root.file_name()?.to_string_lossy(), path.file_name()?.to_string_lossy()))
 }
 
-/// Folder izvora za `.m2ts` sa diska = folder diska (izlaz ide pored `BDMV`, ne u `STREAM`).
+/// Folder izvora za fajl sa diska = folder diska (izlaz ide pored `BDMV`, ne u `STREAM`).
 pub fn source_dir(path: &Path) -> Option<PathBuf> {
-    disc_root_of_clip(path)
+    disc_root_of_file(path)
 }
 
 #[cfg(test)]
@@ -605,8 +810,28 @@ mod tests {
         parse_mpls(number, &mpls(items, &[], &[], &[])).unwrap()
     }
 
+    /// Kao `read_disc`: jedan deo od početka fajla = `.m2ts`, ostalo `.mpls` sa delovima.
+    fn test_source(p: &Playlist) -> Result<(PathBuf, Vec<Segment>), &'static str> {
+        if p.items.iter().any(|i| i.multi_angle) {
+            return Err("multi-angle");
+        }
+        let segments: Vec<Segment> = p
+            .items
+            .iter()
+            .map(|i| Segment {
+                path: PathBuf::from(format!("/d/BDMV/STREAM/{}.m2ts", i.clip)),
+                start: i.in_time as u64,
+                end: None,
+            })
+            .collect();
+        match segments.as_slice() {
+            [one] if one.whole() => Ok((one.path.clone(), segments)),
+            _ => Ok((PathBuf::from(format!("/d/BDMV/PLAYLIST/{:05}.mpls", p.number)), segments)),
+        }
+    }
+
     fn titles(pls: Vec<Playlist>) -> Vec<Title> {
-        classify(pls, &HashMap::new(), &|c| Some(PathBuf::from(format!("/d/BDMV/STREAM/{c}.m2ts"))), &|_| 1)
+        classify(pls, &test_source, &|_| 1)
     }
 
     fn kind_of(t: &[Title], n: u32) -> TitleKind {
@@ -658,7 +883,7 @@ mod tests {
         assert_eq!(kind_of(&t, 51), TitleKind::Short);
         assert_eq!(kind_of(&t, 2), TitleKind::Short);
         assert_eq!(t[0].playlist.number, 13);
-        assert_eq!(t[0].clip_path.as_deref(), Some(Path::new("/d/BDMV/STREAM/00013.m2ts")));
+        assert_eq!(t[0].source.as_deref(), Some(Path::new("/d/BDMV/STREAM/00013.m2ts")));
     }
 
     #[test]
@@ -678,17 +903,67 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_titles() {
-        // Film od više fajlova (seamless branching) i epizoda kao deo jednog fajla.
-        let mut spans = HashMap::new();
-        spans.insert("00009".to_string(), (0, 6000 * T));
-        let t = classify(
-            vec![pl(1, &[("00007", 0, 3000 * T), ("00008", 0, 3000 * T)]), pl(2, &[("00009", 0, 3000 * T)])],
-            &spans,
-            &|c| Some(PathBuf::from(format!("/d/{c}.m2ts"))),
-            &|_| 1,
-        );
-        assert!(t.iter().all(|t| t.unsupported.is_some() && t.clip_path.is_none()));
+    fn several_files_and_parts_of_a_file() {
+        // Film od više fajlova (seamless branching) → `.mpls` sa delovima redom.
+        let t = titles(vec![pl(1, &[("00007", 0, 3000 * T), ("00008", 0, 3000 * T)]), pl(2, &[("00009", 0, 300 * T)])]);
+        let main = &t[0];
+        assert_eq!(main.kind, TitleKind::Main);
+        assert_eq!(main.source.as_deref(), Some(Path::new("/d/BDMV/PLAYLIST/00001.mpls")));
+        assert_eq!(segments_url(&main.segments), "concat:/d/BDMV/STREAM/00007.m2ts|/d/BDMV/STREAM/00008.m2ts");
+
+        // Epizode kao delovi jednog fajla + Play All (ceo fajl) + izbor scena (od N do kraja).
+        let t = titles(vec![
+            pl(1, &[("00001", 0, 9000 * T)]),
+            pl(2, &[("00001", 0, 3000 * T)]),
+            pl(3, &[("00001", 3000 * T, 6000 * T)]),
+            pl(4, &[("00001", 6000 * T, 9000 * T)]),
+        ]);
+        assert_eq!(kind_of(&t, 1), TitleKind::PlayAll);
+        let eps: Vec<u32> = t.iter().filter(|t| t.kind == TitleKind::Episode).map(|t| t.playlist.number).collect();
+        assert_eq!(eps, vec![2, 3, 4]);
+        assert!(t.iter().filter(|t| t.kind == TitleKind::Episode).all(|t| t.source.is_some()));
+
+        // Izbor scena se preklapa → film ostaje film.
+        let t = titles(vec![
+            pl(1, &[("00001", 0, 7000 * T)]),
+            pl(2, &[("00001", 2000 * T, 7000 * T)]),
+            pl(3, &[("00001", 4000 * T, 7000 * T)]),
+        ]);
+        assert_eq!(kind_of(&t, 1), TitleKind::Main);
+        assert_eq!(kind_of(&t, 2), TitleKind::Part);
+        assert_eq!(t.iter().find(|t| t.playlist.number == 3).unwrap().duplicate_of, Some(1));
+
+        let mut multi = pl(5, &[("00005", 0, 3000 * T)]);
+        multi.items[0].multi_angle = true;
+        let t = titles(vec![multi]);
+        assert!(t[0].unsupported.is_some() && t[0].source.is_none());
+    }
+
+    #[test]
+    fn segment_from_entry_points() {
+        // Ulazne tačke na 10 s (90 kHz), SPN 1000 po tački.
+        let eps: Vec<(u64, u64)> = (0..10).map(|k| (k * 900_000, k * 1000)).collect();
+        let item = PlayItem { clip: "00001".into(), in_time: 25 * T, out_time: 61 * T, multi_angle: false };
+        let s = segment(PathBuf::from("/d/a.m2ts"), &eps, &item);
+        assert_eq!(s, Segment { path: PathBuf::from("/d/a.m2ts"), start: 2000 * 192, end: Some(7000 * 192) });
+        assert_eq!(s.url(), format!("subfile,,start,{},end,{},,:/d/a.m2ts", 2000 * 192, 7000 * 192));
+        // Od početka do kraja → ceo fajl.
+        let item = PlayItem { in_time: 0, out_time: 200 * T, ..item };
+        assert!(segment(PathBuf::from("/d/a.m2ts"), &eps, &item).whole());
+    }
+
+    /// EP_map pravog fajla: rastuće ulazne tačke unutar fajla.
+    #[test]
+    #[ignore]
+    fn real_ep_map() {
+        let Some(root) = std::env::var_os("RECAST_BD") else { return };
+        let bdmv = Path::new(&root).join("BDMV");
+        let clip = std::env::var("RECAST_CLIP").unwrap_or("00013".into());
+        let eps = ep_map(&std::fs::read(bdmv.join("CLIPINF").join(format!("{clip}.clpi"))).unwrap()).unwrap();
+        let size = std::fs::metadata(bdmv.join("STREAM").join(format!("{clip}.m2ts"))).unwrap().len();
+        println!("{} entry points, first {:?}, last {:?}, file {size}", eps.len(), &eps[..3], eps.last());
+        assert!(eps.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1));
+        assert!(eps.last().unwrap().1 * 192 < size);
     }
 
     /// Pravi disk (ako postoji): `cargo test bluray -- --ignored --nocapture`.
@@ -699,13 +974,14 @@ mod tests {
         let d = disc(Path::new(&root)).unwrap();
         for t in &d.titles {
             println!(
-                "{:05} {:>9} {:<10} {:?} {:?} {}",
+                "{:05} {:>9} {:<10} {:?} {:?} {} {}",
                 t.playlist.number,
                 crate::util::format_duration(t.duration()),
                 t.kind.label(),
                 t.unsupported,
-                t.clip_path,
-                t.playlist.chapters.len()
+                t.source,
+                t.playlist.chapters.len(),
+                segments_url(&t.segments)
             );
         }
         println!("{}", d.summary());

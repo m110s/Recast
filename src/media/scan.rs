@@ -86,7 +86,7 @@ pub fn collect(paths: Vec<PathBuf>) -> Collected {
 fn add_disc(root: &Path, out: &mut Vec<PathBuf>, discs: &mut Vec<Arc<Disc>>) -> Option<Arc<Disc>> {
     let disc = bluray::disc(root)?;
     if !discs.iter().any(|d| d.root == disc.root) {
-        out.extend(disc.main_titles().filter_map(|t| t.clip_path.clone()));
+        out.extend(disc.main_titles().filter_map(|t| t.source.clone()));
         discs.push(disc.clone());
     }
     Some(disc)

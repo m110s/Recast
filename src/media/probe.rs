@@ -187,8 +187,8 @@ pub fn probe(path: &Path) -> Result<MediaInfo, ProbeError> {
         .collect();
     let mut info = MediaInfo::from_raw(path, raw);
     info.raw_json = String::from_utf8_lossy(&json).into_owned();
-    if let Some(disc) = crate::media::bluray::disc_of_clip(path) {
-        if let Some(title) = disc.title_for_clip(path) {
+    if let Some(disc) = crate::media::bluray::disc_of_file(path) {
+        if let Some(title) = disc.title_for(path) {
             info.apply_disc_title(title, &pids);
         }
     }
@@ -227,7 +227,7 @@ fn run_ffprobe(args: &[&str], path: &Path) -> Result<Vec<u8>, ProbeError> {
     let out = Command::new("ffprobe")
         .args(args)
         .arg("-i")
-        .arg(path)
+        .arg(crate::media::bluray::input(path))
         .output()
         .map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => ProbeError::NotFound,
@@ -342,6 +342,11 @@ impl MediaInfo {
             self.chapters = starts.len();
         }
         self.disc_playlist = Some(title.playlist.number);
+        // Spoj delova: ffprobe računa trajanje iz vremena prvog i poslednjeg paketa — između
+        // fajlova vreme skače, pa važi trajanje iz playlist-e.
+        if !title.segments.is_empty() {
+            self.duration = Some(title.duration());
+        }
     }
 
     fn from_raw(path: &Path, raw: RawOutput) -> Self {

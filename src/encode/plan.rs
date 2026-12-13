@@ -574,7 +574,8 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
             .map(|s| s.to_string())
             .collect()
     };
-    let source = info.path.to_string_lossy().into_owned();
+    // Blu-ray naslov od više delova (`.mpls`) → `concat:` / `subfile` ulaz.
+    let source = crate::media::bluray::input(&info.path).to_string_lossy().into_owned();
 
     // Dolby Vision: dva prolaza (2026-11-29). Ranije je jedan ffmpeg imao dva ulaza —
     // video iz pipe-a i audio / titlove iz izvora. Dok SVT ne izbaci prvi kadar audio je

@@ -630,7 +630,7 @@ impl Window {
 pub(super) fn recent_items(files: &[PathBuf]) -> Vec<recent::RecentItem> {
     files
         .iter()
-        .map(|f| recent::RecentItem { path: f.clone(), size: f.metadata().map(|m| m.len()).unwrap_or(0) })
+        .map(|f| recent::RecentItem { path: f.clone(), size: crate::media::bluray::source_size(f) })
         .collect()
 }
 

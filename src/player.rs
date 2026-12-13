@@ -74,6 +74,8 @@ pub fn system_default_name() -> Option<String> {
 
 /// Otvori fajl u izabranom plejeru, od `time` sekundi kad plejer to ume.
 pub fn open(path: &Path, time: f64) {
+    // Blu-ray naslov od više delova (`.mpls`): plejer dobija prvi `.m2ts`.
+    let path = &crate::media::bluray::playable(path);
     let player = Player::current();
     let mut cmd = match player.program() {
         Some(p) => std::process::Command::new(p),

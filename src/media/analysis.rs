@@ -286,6 +286,11 @@ fn points(info: &MediaInfo, fractions: &[f64]) -> Vec<f64> {
     fractions.iter().map(|f| (d * f).max(0.0)).collect()
 }
 
+/// Izvor za ffmpeg (Blu-ray `.mpls` → `concat:` / `subfile`).
+fn source_input(info: &MediaInfo) -> String {
+    crate::media::bluray::input(&info.path).to_string_lossy().into_owned()
+}
+
 fn stream_spec(info: &MediaInfo) -> String {
     format!("0:{}", info.primary_video().map(|v| v.index).unwrap_or(0))
 }
@@ -306,7 +311,7 @@ pub fn detect_interlace(info: &MediaInfo) -> Result<Interlace, String> {
                         "-ss".into(),
                         format!("{t:.3}"),
                         "-i".into(),
-                        info.path.to_string_lossy().into_owned(),
+                        source_input(info),
                         "-map".into(),
                         spec,
                         "-frames:v".into(),
@@ -384,7 +389,7 @@ pub fn measure_noise(info: &MediaInfo) -> Result<Noise, String> {
                 s.spawn(move || {
                     let out = crate::util::background(&mut Command::new("ffmpeg"))
                         .args(["-v", "error", "-nostdin", "-ss", &format!("{t:.3}"), "-i"])
-                        .arg(&info.path)
+                        .arg(source_input(info))
                         .args(["-map", &spec, "-frames:v", &NOISE_FRAMES.to_string(), "-vf"])
                         .arg(format!("crop={w}:{h},format=gray16le"))
                         .args(["-f", "rawvideo", "-"])
@@ -492,7 +497,7 @@ pub fn estimate(info: &MediaInfo, job: &VideoJob, cancel: &Cancel) -> Result<Est
     for (i, t) in points(info, &[0.25, 0.5, 0.75]).into_iter().enumerate() {
         let out = dir.join(format!("clip{i}.mkv"));
         let mut args: Vec<String> =
-            vec!["-ss".into(), format!("{t:.3}"), "-t".into(), format!("{CLIP}"), "-i".into(), info.path.to_string_lossy().into_owned()];
+            vec!["-ss".into(), format!("{t:.3}"), "-t".into(), format!("{CLIP}"), "-i".into(), source_input(info)];
         args.extend(["-map".into(), stream_spec(info)]);
         if let Some(f) = job.encode_filter() {
             args.extend(["-vf".into(), f]);
@@ -574,7 +579,7 @@ pub fn find_quality(
                 "-ss".into(),
                 format!("{t:.3}"),
                 "-i".into(),
-                info.path.to_string_lossy().into_owned(),
+                source_input(info),
                 "-map".into(),
                 stream_spec(info),
                 "-t".into(),
