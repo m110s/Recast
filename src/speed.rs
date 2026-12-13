@@ -1,6 +1,6 @@
 //! Kalibracija procene vremena enkoda — ~/.local/state/recast/speed.json.
 //!
-//! Probni enkod (od 0.27.3 24 × 4 s; ranije 3 × 5 s) meri brzinu sa pokretanjem SVT-a i punjenjem / pražnjenjem
+//! Probni enkod (od 0.27.4 16 × 4 s, 0.27.3 24 × 4 s; ranije 3 × 5 s) meri brzinu sa pokretanjem SVT-a i punjenjem / pražnjenjem
 //! lookahead-a, pa je na 4K ~3× sporiji od pravog enkoda (RoP E01: 5.2 vs. 16.7 fps), a
 //! na kratkom isečku brži. Posle svakog pravog enkoda pamti se odnos
 //! **prava brzina / brzina probnog enkoda** po grupi (enkoder · preset · rezolucija), a
@@ -57,7 +57,8 @@ fn load() -> Store {
 }
 
 /// Ključ u fajlu: grupa + način probnog enkoda — odnos naučen sa drugim isečcima
-/// (3 × 5 s do 0.27.2) ne važi za nove.
+/// (3 × 5 s do 0.27.2) ne važi za nove. Ključ „24x4s“ ostaje i za 16 × 4 s (0.27.4):
+/// odnos zavisi od dužine isečka (pokretanje SVT-a), ne od njihovog broja.
 const METHOD: &str = "24x4s";
 
 fn key(bucket: &str) -> String {

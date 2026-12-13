@@ -575,9 +575,12 @@ impl VideoJob {
 /// Bitrate po sceni skače 1–20 Mb/s (Sense and Sensibility, 4 s prozori pravog enkoda),
 /// pa malo tačaka promaši: na tom ripu (6.18 GB videa) prosečna greška 3 × 5 s ≈ 50%,
 /// 10 × 4 s 33%, 16 × 4 s 15%, 24 × 4 s 16% (90% pomeraja ispod 29%), 40 × 4 s 9%.
+/// 16 (0.27.4; u 0.27.3 24): SVT na 4K sa zrnom ide ~7 fps (isečak 4 s ≈ 15 s), pa je
+/// 24 isečka trajalo ~6 min, a tačnost je ista. Paralelni isečci odbačeni: 3 odjednom samo
+/// 15% brže (SVT već drži CPU), a 4K SVT proces zauzme ~6.3 GB RAM-a (5 odjednom → earlyoom).
 /// Kratak isečak sam nije problem: 10 × 4 s isečaka = 7.94 Mb/s, isti prozori u pravom
 /// enkodu 8.02 (ključni kadar na 4 s je i u pravom enkodu, `DEFAULT_KEYINT_SECS`).
-const ESTIMATE_CLIPS: usize = 24;
+pub const ESTIMATE_CLIPS: usize = 16;
 const ESTIMATE_CLIP_SECS: f64 = 4.0;
 
 /// Probni enkod (vidi `ESTIMATE_CLIPS`), samo video: bajtova po sekundi i brzina enkoda.

@@ -1118,7 +1118,11 @@ impl Preview {
                     tip(&estimate_tip(e, r));
                 }
             }
-            _ if estimate_busy => add(Status::Busy, "Estimate", "test encode of 24 clips × 4 s…"),
+            _ if estimate_busy => add(
+                Status::Busy,
+                "Estimate",
+                &format!("test encode of {} clips × 4 s…", crate::media::analysis::ESTIMATE_CLIPS),
+            ),
             _ if imp.encoder_busy.get() => {
                 add(Status::Waiting, "Estimate", "waits until the queue finishes or is paused");
                 tip("A test encode now would take CPU from the running encode and measure the wrong speed. It starts by itself when the queue stops or is paused.");
