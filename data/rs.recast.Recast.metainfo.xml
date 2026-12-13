@@ -49,6 +49,17 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.27.5" date="2026-12-13">
+      <description>
+        <ul>
+          <li>Blu-ray folders: the main title or the episodes are found from the disc playlists; Choose Titles… lists all of them. Track languages and chapters come from the disc, and titles made of several files are supported</li>
+          <li>Film grain: grainy sources are detected (also coarse film grain and grain in HDR as it is seen), and get film grain synthesis with source grain removal instead of Variance Boost</li>
+          <li>Video: Remove Source Grain option (SVT-AV1 film-grain-denoise)</li>
+          <li>Size and time estimate from 16 short clips spread over the whole video, more accurate for long films; the test encode can be stopped and the estimate is made from the clips done so far</li>
+          <li>Analysis shows the grain and CRF settings you changed in Video, next to the suggestion</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.26.4" date="2026-12-05">
       <description>
         <ul>
