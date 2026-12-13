@@ -816,7 +816,7 @@ impl Window {
             "Remove Source Grain",
             "Much smaller files for grainy sources",
             &["Off", "On"],
-            u32::from(rules::DEFAULT_GRAIN_DENOISE),
+            u32::from(rules::auto_grain_denoise(&s.detected)),
             s.grain_denoise.map(u32::from),
             move |s, v| {
                 s.grain_denoise = v.map(|v| v == 1);
@@ -847,11 +847,12 @@ impl Window {
             .title("Variance Boost")
             .description("Against banding in dark and flat areas")
             .build();
+        let grainy = rules::grainy(&s.detected) && cfg.variance_boost;
         let enable = self.combo_row(
             "Variance Boost",
-            "About +50–70% size",
+            if grainy { "Off for grainy sources — Film Grain instead" } else { "About +50–70% size" },
             &["Off", "On"],
-            u32::from(cfg.variance_boost),
+            u32::from(rules::auto_variance_boost(&s.detected)),
             s.variance_boost.map(u32::from),
             |s, v| s.variance_boost = v.map(|v| v == 1),
         );

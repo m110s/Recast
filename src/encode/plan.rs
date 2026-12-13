@@ -321,14 +321,13 @@ pub fn resolve(info: &MediaInfo, s: &JobSettings) -> Option<Resolved> {
         crf: s.crf.unwrap_or_else(|| rules::auto_crf(encoder, v, &s.detected, tier_height)).min(encoder.max_crf()),
         preset: s.preset.unwrap_or_else(|| rules::default_preset(encoder)).min(encoder.max_preset()),
         film_grain,
-        grain_denoise: film_grain > 0 && s.grain_denoise.unwrap_or(rules::DEFAULT_GRAIN_DENOISE),
+        grain_denoise: film_grain > 0 && s.grain_denoise.unwrap_or_else(|| rules::auto_grain_denoise(&s.detected)),
         tune: s.tune.unwrap_or_else(|| rules::auto_tune(encoder, &s.detected)),
         ten_bit: s.ten_bit.unwrap_or(rules::DEFAULT_TEN_BIT),
         keyint_secs: s.keyint_secs.unwrap_or(rules::DEFAULT_KEYINT_SECS),
         variance_boost: (encoder == EncoderKind::SvtAv1)
             .then(|| {
-                let auto = rules::default_variance_boost();
-                let on = s.variance_boost.unwrap_or(auto.is_some());
+                let on = s.variance_boost.unwrap_or_else(|| rules::auto_variance_boost(&s.detected));
                 on.then(|| {
                     (
                         s.vb_strength.unwrap_or(cfg.variance_boost_strength).clamp(1, 4),
@@ -1273,7 +1272,9 @@ mod tests {
         // Deinterlace pre crop-a, redosled polja iz analize; CRF iz pune analize; zrno iz šuma.
         assert!(has(&p.args, &["-filter:v:0", "bwdif=mode=send_frame:parity=bff:deint=all,crop=1920:800:0:140"]));
         assert!(has(&p.args, &["-crf", "33"]));
-        assert!(p.args.iter().any(|x| x.contains("film-grain=8")));
+        // Zrnast izvor: sinteza + uklanjanje zrna iz izvora, bez Variance Boost-a.
+        assert!(p.args.iter().any(|x| x.contains("film-grain=16:film-grain-denoise=1")));
+        assert!(!p.args.iter().any(|x| x.contains("variance-boost")));
         // CRF iz pune analize ne važi za drugi enkoder; x265 dobija tune grain.
         s.encoder = Some(EncoderKind::X265);
         let p = build(&info(), &s, "/v/HEVC/Film.mkv".into()).unwrap();

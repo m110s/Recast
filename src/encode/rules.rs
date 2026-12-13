@@ -124,12 +124,6 @@ pub fn is_hdr(v: &VideoStream) -> bool {
     v.hdr.is_hdr()
 }
 
-/// SVT-AV1 Variance Boost (jačina, octile) iz Preferences, ako je uključen.
-pub fn default_variance_boost() -> Option<(u8, u8)> {
-    let cfg = settings::get();
-    cfg.variance_boost.then_some((cfg.variance_boost_strength, cfg.variance_octile))
-}
-
 // ---------------------------------------------------------------- iz analize
 
 /// CRF iz pune analize, ako je tražen za ovaj enkoder i trenutni ciljni VMAF, i izvor
@@ -152,14 +146,28 @@ pub fn auto_film_grain(d: &Detected) -> u8 {
     d.noise.map(NoiseLevel::svt_film_grain).unwrap_or(DEFAULT_FILM_GRAIN)
 }
 
-/// Uklanjanje zrna pre enkoda uz sintezu (`film-grain-denoise`). Isključeno kao u
-/// SVT-AV1 (denoiser ume da omekša detalje); uključuje se po poslu za zrnast / šumovit
-/// izvor, gde enkoder inače troši bitove na šum.
-pub const DEFAULT_GRAIN_DENOISE: bool = false;
+/// Zrnast / šumovit izvor (Moderate i jače): enkoder bi trošio bitove na zrno.
+pub fn grainy(d: &Detected) -> bool {
+    d.noise.is_some_and(|n| n >= NoiseLevel::Moderate)
+}
+
+/// Uklanjanje zrna pre enkoda uz sintezu (`film-grain-denoise`): za zrnast izvor (enkoder
+/// dobija čistu sliku, zrno dodaje plejer), inače isključeno kao u SVT-AV1 (denoiser ume
+/// da omekša detalje). Sideways (BD, 35 mm), CRF 25: bez VB 2.8 GB → sa uklanjanjem 2.1 GB.
+pub fn auto_grain_denoise(d: &Detected) -> bool {
+    grainy(d)
+}
+
+/// Variance Boost iz Preferences, osim za zrnast izvor: VB daje više bitova ravnim
+/// blokovima, a kod zrnastog filma su baš oni puni zrna — Sideways CRF 25: 7.0 GB sa
+/// VB 2/6, 2.8 GB bez (zrno se ionako sintetiše, a ono samo prikriva banding).
+pub fn auto_variance_boost(d: &Detected) -> bool {
+    settings::get().variance_boost && !grainy(d)
+}
 
 /// x265: `tune grain` za izvor sa srednjim ili jačim zrnom; SVT: VQ.
 pub fn auto_tune(e: EncoderKind, d: &Detected) -> u8 {
-    if e == EncoderKind::X265 && d.noise.is_some_and(|n| n >= NoiseLevel::Moderate) { 1 } else { DEFAULT_TUNE }
+    if e == EncoderKind::X265 && grainy(d) { 1 } else { DEFAULT_TUNE }
 }
 
 /// Deinterlace kad je izvor interlaced.

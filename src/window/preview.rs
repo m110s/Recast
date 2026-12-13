@@ -1062,6 +1062,9 @@ impl Preview {
             Some(n) => {
                 let level = n.level();
                 let action = match resolved.as_ref().map(|r| r.video.encoder) {
+                    Some(EncoderKind::SvtAv1) if level >= NoiseLevel::Moderate => {
+                        format!(" → film-grain {} + remove source grain, no Variance Boost", level.svt_film_grain())
+                    }
                     Some(EncoderKind::SvtAv1) if level.svt_film_grain() > 0 => format!(" → film-grain {}", level.svt_film_grain()),
                     Some(EncoderKind::SvtAv1) => " → no film grain".into(),
                     Some(EncoderKind::X265) if level >= NoiseLevel::Moderate => " → tune grain".into(),
