@@ -366,3 +366,9 @@ button.frame-thumb:checked {
 .clip-card:hover {
   background-color: alpha(currentColor, 0.06);
 }
+
+/* Dugme Test Clips u zaglavlju kartice Analysis — tanak accent okvir, da se posle probnog
+ * enkoda istakne (0.27.8). Inset senka ne menja veličinu dugmeta. */
+button.clips-button {
+  box-shadow: inset 0 0 0 1px @accent_color;
+}
