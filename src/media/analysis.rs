@@ -182,6 +182,21 @@ pub struct Estimate {
     /// Brzina enkoda (kadrova u sekundi).
     pub fps: f64,
     pub seconds: f64,
+    /// Isečci probnog enkoda ostaju na disku (`estimate_clip`) za pregled u plejeru
+    /// (Overview › Analysis › Test Clips, 0.27.6). Stari keš: prazno.
+    #[serde(default)]
+    pub clips: Vec<EstimateClip>,
+    /// Kratak opis video podešavanja probnog enkoda („AV1 CRF 20 · p5 · grain 14“) za
+    /// prozor Test Clips; popunjava ga prozor posle merenja.
+    #[serde(default)]
+    pub summary: String,
+}
+
+/// Jedan isečak probnog enkoda: početak u izvoru i veličina (samo video).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EstimateClip {
+    pub start: f64,
+    pub bytes: u64,
 }
 
 /// Rezultat CRF pretrage.
@@ -581,7 +596,50 @@ impl VideoJob {
 /// Kratak isečak sam nije problem: 10 × 4 s isečaka = 7.94 Mb/s, isti prozori u pravom
 /// enkodu 8.02 (ključni kadar na 4 s je i u pravom enkodu, `DEFAULT_KEYINT_SECS`).
 pub const ESTIMATE_CLIPS: usize = 16;
-const ESTIMATE_CLIP_SECS: f64 = 4.0;
+pub const ESTIMATE_CLIP_SECS: f64 = 4.0;
+
+/// Folder sa isečcima probnog enkoda (i isečcima izvora za poređenje) u kešu izvora.
+pub fn estimate_dir(path: &Path) -> PathBuf {
+    frames::cache_dir_for(path).join("estimate")
+}
+
+/// Isečak probnog enkoda broj `i` (ostaje posle procene, za Test Clips).
+pub fn estimate_clip(path: &Path, i: usize) -> PathBuf {
+    estimate_dir(path).join(format!("clip{i}.mkv"))
+}
+
+/// Isti deo izvora kao isečak `i` (kopija bez enkoda, pravi se tek na zahtev). Počinje od
+/// ključnog kadra pre `start`, pa je ponekad delić sekunde duži.
+pub fn source_clip(info: &MediaInfo, i: usize, start: f64) -> Result<PathBuf, String> {
+    let out = estimate_dir(&info.path).join(format!("source{i}.mkv"));
+    if out.exists() {
+        return Ok(out);
+    }
+    let tmp = out.with_extension("part.mkv");
+    let args: Vec<String> = vec![
+        "-ss".into(),
+        format!("{start:.3}"),
+        "-i".into(),
+        source_input(info),
+        "-t".into(),
+        format!("{ESTIMATE_CLIP_SECS}"),
+        "-map".into(),
+        stream_spec(info),
+        "-c".into(),
+        "copy".into(),
+        "-an".into(),
+        "-sn".into(),
+        "-dn".into(),
+        "-avoid_negative_ts".into(),
+        "make_zero".into(),
+        "-f".into(),
+        "matroska".into(),
+        tmp.to_string_lossy().into_owned(),
+    ];
+    ffmpeg(&args, &Cancel::default())?;
+    fs::rename(&tmp, &out).map_err(|e| format!("Could not save {}: {e}", out.display()))?;
+    Ok(out)
+}
 
 /// Probni enkod (vidi `ESTIMATE_CLIPS`), samo video: bajtova po sekundi i brzina enkoda.
 /// `stop` je blagi prekid: posle isečka koji je u toku procena se računa iz urađenih
@@ -594,7 +652,10 @@ pub fn estimate(
     progress: &dyn Fn(usize, usize),
 ) -> Result<Estimate, String> {
     const CLIP: f64 = ESTIMATE_CLIP_SECS;
+    // Isečci prethodne procene (i isečci izvora) se brišu — ostaju samo za ova podešavanja.
+    let _ = fs::remove_dir_all(estimate_dir(&info.path));
     let dir = work_dir(&info.path, "estimate")?;
+    let mut clips = Vec::new();
     let (mut bytes, mut seconds, mut frames, mut elapsed) = (0u64, 0.0, 0.0, 0.0);
     let fps = info.primary_video().and_then(|v| v.fps).unwrap_or(24.0);
     let fractions: Vec<f64> =
@@ -625,12 +686,13 @@ pub fn estimate(
         let start = Instant::now();
         ffmpeg(&args, cancel)?;
         elapsed += start.elapsed().as_secs_f64();
-        bytes += fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+        let size = fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+        bytes += size;
         seconds += CLIP;
         frames += CLIP * fps;
-        let _ = fs::remove_file(&out);
+        // Isečak ostaje za pregled (Test Clips).
+        clips.push(EstimateClip { start: t, bytes: size });
     }
-    let _ = fs::remove_dir(&dir);
     if seconds <= 0.0 || elapsed <= 0.0 {
         return Err("Test encode produced nothing".into());
     }
@@ -640,6 +702,8 @@ pub fn estimate(
         bytes_per_sec: bytes as f64 / seconds,
         fps: frames / elapsed,
         seconds,
+        clips,
+        summary: String::new(),
     })
 }
 

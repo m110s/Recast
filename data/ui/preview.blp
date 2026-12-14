@@ -324,9 +324,20 @@ template $RecastPreview: Box {
 
           // Dugmad analize u zaglavlju, desno (korisnik 2026-11-28) — tekst redova
           // ispod ide do kraja kartice. Akciju i tekst postavlja `fill_info`.
+          // Isečci probnog enkoda za gledanje u plejeru (0.27.6).
+          Button analysis_clips {
+            visible: false;
+            valign: center;
+            width-request: 130;
+            label: _("Test Clips");
+            action-name: "win.test-clips";
+            tooltip-text: _("Watch the clips of the test encode in the player, next to the same seconds of the source");
+          }
+
           Button analysis_reestimate {
             visible: false;
             valign: center;
+            width-request: 130;
             label: _("Re-estimate");
             action-name: "win.re-estimate";
             tooltip-text: _("Run the test encode again with the current settings");

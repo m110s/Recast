@@ -270,6 +270,8 @@ mod imp {
         #[template_child]
         pub analysis_reestimate: TemplateChild<gtk::Button>,
         #[template_child]
+        pub analysis_clips: TemplateChild<gtk::Button>,
+        #[template_child]
         pub analysis_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub info_grid: TemplateChild<gtk::Grid>,
@@ -982,6 +984,8 @@ impl Preview {
         // Dugmad su u zaglavlju kartice (Re-estimate / Full Analysis · Run Again · Cancel),
         // pa tekst redova ide do kraja kartice.
         imp.analysis_reestimate.set_visible(false);
+        // Test Clips: isečci poslednjeg probnog enkoda (i zastarelog — prozor to kaže).
+        imp.analysis_clips.set_visible(!estimate_busy && analysis.estimate.as_ref().is_some_and(|e| !e.clips.is_empty()));
         // Redovi čiji se tekst menja dok analiza radi (Crop, Interlace, Noise, Estimate,
         // Quality) su UVEK u jednom redu (elipsa, ceo tekst u tooltip-u) — prelamanje u
         // drugi red je menjalo visinu kartice i pomeralo kadar iznad (korisnik

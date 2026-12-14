@@ -11,6 +11,7 @@ mod preview;
 mod queue_tab;
 mod recent_popover;
 mod system_rows;
+mod test_clips;
 mod tracks_page;
 mod videos_tab;
 mod work;

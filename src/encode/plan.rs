@@ -441,9 +441,9 @@ pub fn dovi_keep(v: &VideoStream, encoder: EncoderKind, on: bool) -> Option<Dovi
 }
 
 /// Kratak opis za red u Queue tabu i traku posla.
-pub fn describe(info: &MediaInfo, s: &JobSettings) -> String {
-    let Some(r) = resolve(info, s) else { return "No video stream".into() };
-    let v = &r.video;
+/// Enkoder i kvalitet videa: „AV1 CRF 20 · p5“, „grain 14“, „VB 2/6“, dodatni parametri,
+/// deinterlace (početak opisa posla; i opis isečaka probnog enkoda).
+fn video_parts(v: &ResolvedVideo) -> Vec<String> {
     let mut parts = vec![format!("{} {} {} · {}", v.encoder.short(), v.encoder.quality_name(), v.crf, v.encoder.preset_label(v.preset))];
     if !v.ten_bit {
         parts.push("8-bit".into());
@@ -460,6 +460,25 @@ pub fn describe(info: &MediaInfo, s: &JobSettings) -> String {
     if v.deinterlace.is_some() {
         parts.push("deinterlace".into());
     }
+    parts
+}
+
+/// Kratak opis video podešavanja („AV1 CRF 20 · p5 · grain 14 · crop 3600×2160“).
+pub fn video_summary(v: &ResolvedVideo) -> String {
+    let mut parts = video_parts(v);
+    if let Some(c) = v.crop {
+        parts.push(format!("crop {}×{}", c.w, c.h));
+    }
+    if let Some((w, h)) = v.scale {
+        parts.push(format!("scale {w}×{h}"));
+    }
+    parts.join(" · ")
+}
+
+pub fn describe(info: &MediaInfo, s: &JobSettings) -> String {
+    let Some(r) = resolve(info, s) else { return "No video stream".into() };
+    let v = &r.video;
+    let mut parts = video_parts(v);
     if v.dolby_vision.is_some() {
         parts.push("DV".into());
     }

@@ -107,6 +107,7 @@ impl Window {
         let (Some(info), Some(group)) = (item.info(), item.group()) else { return };
         let Some(r) = plan::resolve(&info, &group.current_settings()) else { return };
         let job = plan::video_job(&r.video);
+        let summary = plan::video_summary(&r.video);
         item.set_analysis_stage("Test encode for size and speed…");
         self.item_updated(item);
         // Napredak (isečak N od M) iz radne niti; Stop u kartici Analysis je blagi prekid.
@@ -147,7 +148,7 @@ impl Window {
             self.toast("Test encode stopped — the estimate is from the clips encoded so far");
         }
         self.update_analysis(item, |a| match result {
-            Ok(Ok(e)) => a.estimate = Some(e),
+            Ok(Ok(e)) => a.estimate = Some(analysis::Estimate { summary, ..e }),
             Ok(Err(e)) => a.errors.push(format!("Test encode: {e}")),
             Err(_) => a.errors.push("Test encode: thread was interrupted".into()),
         });
@@ -169,7 +170,7 @@ impl Window {
     }
 
     /// Stavka posla u radu koja se analizira (šablon).
-    fn analysed_item(&self) -> Option<QueueItem> {
+    pub(super) fn analysed_item(&self) -> Option<QueueItem> {
         self.work().and_then(|g| g.template())
     }
 
@@ -293,5 +294,7 @@ impl Window {
         let stop = self.imp().estimate_stop.borrow().as_ref().map(|(_, s)| s.is_cancelled());
         self.action_set_enabled("win.stop-estimate", stop == Some(false));
         self.action_set_enabled("win.re-estimate", ready && idle && !running && free);
+        let clips = item.as_ref().and_then(|i| i.analysis()).and_then(|a| a.estimate).is_some_and(|e| !e.clips.is_empty());
+        self.action_set_enabled("win.test-clips", clips && stop.is_none());
     }
 }
