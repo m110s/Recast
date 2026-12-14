@@ -49,6 +49,14 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.30.0" date="2026-12-14">
+      <description>
+        <ul>
+          <li>Test Clips: the clips of the test encode are kept, and Analysis › Test Clips shows them as a grid of thumbnails with their bitrate and size; on hover, Source and Encoded open the same seconds of the source or the encode in the player, to compare them side by side</li>
+          <li>The Test Clips button has a thin accent outline, so it is easy to see once the test encode is done</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.27.5" date="2026-12-13">
       <description>
         <ul>
