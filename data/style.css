@@ -350,3 +350,19 @@ button.frame-thumb:checked {
 .note-tag image {
   opacity: 0.6;
 }
+
+/* Test Clips (0.27.6): mreža sličica isečaka probnog enkoda, kao mreža kadrova u
+ * Overview-u — crna podloga sličice, zaobljena, hover blago istaknut. */
+.clip-thumb {
+  background-color: black;
+  border-radius: 8px;
+}
+
+.clip-card {
+  padding: 6px;
+  border-radius: 10px;
+}
+
+.clip-card:hover {
+  background-color: alpha(currentColor, 0.06);
+}

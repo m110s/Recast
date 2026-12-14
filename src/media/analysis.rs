@@ -608,6 +608,46 @@ pub fn estimate_clip(path: &Path, i: usize) -> PathBuf {
     estimate_dir(path).join(format!("clip{i}.mkv"))
 }
 
+/// Sličica isečka probnog enkoda `i` (kadar na 1 s, sa zrnom koje dodaje plejer; HDR kao
+/// pregled u Overview-u — zscale + hable). Pravi se jednom, posle iz keša (`thumbN.png`).
+pub fn clip_thumb(info: &MediaInfo, i: usize, zscale: bool) -> Result<PathBuf, String> {
+    let out = estimate_dir(&info.path).join(format!("thumb{i}.png"));
+    if out.exists() {
+        return Ok(out);
+    }
+    let v = info.primary_video().ok_or("No video stream")?;
+    let tone = match (v.hdr.transfer, zscale) {
+        (Some(tr), true) => {
+            let tin = if tr == crate::media::probe::Transfer::Hlg { "arib-std-b67" } else { "smpte2084" };
+            let pin = v.color.primaries.as_deref().unwrap_or("bt2020");
+            let min = v.color.matrix.as_deref().unwrap_or("bt2020nc");
+            format!(
+                "zscale=tin={tin}:pin={pin}:min={min}:rin=tv:t=linear:npl=100,format=gbrpf32le,\
+                 zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:r=pc,format=gbrp"
+            )
+        }
+        _ => "scale=in_color_matrix=auto:in_range=auto:out_range=pc,format=rgb24".into(),
+    };
+    let tmp = out.with_extension("part.png");
+    let args: Vec<String> = vec![
+        "-ss".into(),
+        "1".into(),
+        "-i".into(),
+        estimate_clip(&info.path, i).to_string_lossy().into_owned(),
+        "-frames:v".into(),
+        "1".into(),
+        "-vf".into(),
+        // Anamorfni izvor: kvadratni pikseli pre smanjenja.
+        format!("scale=trunc(iw*sar/2)*2:ih,setsar=1,{tone},scale=480:-2:flags=bicubic"),
+        "-f".into(),
+        "image2".into(),
+        tmp.to_string_lossy().into_owned(),
+    ];
+    ffmpeg(&args, &Cancel::default())?;
+    fs::rename(&tmp, &out).map_err(|e| format!("Could not save {}: {e}", out.display()))?;
+    Ok(out)
+}
+
 /// Isti deo izvora kao isečak `i` (kopija bez enkoda, pravi se tek na zahtev). Počinje od
 /// ključnog kadra pre `start`, pa je ponekad delić sekunde duži.
 pub fn source_clip(info: &MediaInfo, i: usize, start: f64) -> Result<PathBuf, String> {
