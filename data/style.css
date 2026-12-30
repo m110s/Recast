@@ -68,11 +68,6 @@ button.clear-button:active {
   background-color: alpha(@error_color, 0.2);
 }
 
-/* Preferences > Appearance: Light/Auto/Dark, ista mera kao u Flacsmith-u (34 px toggle). */
-toggle-group.theme-toggle-group > toggle {
-  min-height: 34px;
-}
-
 /* Tabovi sidebara (Files / Videos / Queue): AdwToggleGroup pune širine,
  * toggle 34 px, ikonice u accent boji — isto kao mkv-processor i Flacsmith. */
 toggle-group.sidebar-switcher > toggle {

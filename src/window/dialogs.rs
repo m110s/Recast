@@ -307,21 +307,12 @@ fn general_page(mark: Rc<dyn Fn()>) -> adw::PreferencesPage {
     let page = adw::PreferencesPage::builder().title("General").icon_name("preferences-system-symbolic").build();
     let cfg = settings::get();
 
-    // Appearance: AdwToggleGroup (Light / Auto / Dark) direktno u grupi — 40 px grupa
-    // sa 34 px toggle-ovima (.theme-toggle-group), isto kao mkv-processor i Flacsmith.
     let appearance = group("Appearance", None);
-    let theme = adw::ToggleGroup::builder().homogeneous(true).hexpand(true).build();
-    theme.add_css_class("theme-toggle-group");
-    for (name, label) in [("light", "Light"), ("auto", "Auto"), ("dark", "Dark")] {
-        theme.add(adw::Toggle::builder().name(name).label(label).build());
-    }
-    theme.set_active_name(Some(cfg.color_scheme.name()));
-    theme.connect_active_name_notify(|g| {
-        let scheme = ColorScheme::from_name(g.active_name().as_deref().unwrap_or("auto"));
+    appearance.add(&crate::theme_picker::theme_picker(cfg.color_scheme.name(), |theme| {
+        let scheme = ColorScheme::from_name(theme);
         scheme.apply();
         settings::update(|s| s.color_scheme = scheme);
-    });
-    appearance.add(&theme);
+    }));
     page.add(&appearance);
 
     // Files: od kog foldera Files tab kreće (kao Flacsmith: poslednji ili izabran) —

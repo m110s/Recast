@@ -12,6 +12,7 @@ mod settings;
 mod sidebar;
 mod speed;
 mod system;
+mod theme_picker;
 mod util;
 mod window;
 mod window_state;
