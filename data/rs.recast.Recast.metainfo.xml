@@ -49,6 +49,18 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.31.0" date="2026-12-30">
+      <description>
+        <ul>
+          <li>Grainy sources: SVT-AV1 now uses a higher CRF (+ 3, HDR + 5) and stronger film grain synthesis instead of removing the grain from the source, which keeps more detail at about the same size</li>
+          <li>Remove Source Grain is off unless you turn it on</li>
+          <li>Noise is measured in 16 places instead of 5, so episodes of one series get the same suggestion more often</li>
+          <li>Full Analysis searches for the CRF on 16 short scenes instead of 4 longer ones, for a steadier result</li>
+          <li>The Video page stays where it was when a change updates the suggestions</li>
+          <li>Preferences: the style is chosen from small pictures of the window: System, Light and Dark</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.30.0" date="2026-12-14">
       <description>
         <ul>
