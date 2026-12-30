@@ -314,14 +314,16 @@ pub fn resolve(info: &MediaInfo, s: &JobSettings) -> Option<Resolved> {
     let (cw, ch) = crop.map(|c| (c.w, c.h)).unwrap_or((v.width, v.height));
     let scale = s.scale.and_then(|class| scaled_size(cw, ch, class));
     let tier_height = scale.map(|(_, h)| h).unwrap_or(v.height);
-    let film_grain = if encoder.has_film_grain() { s.film_grain.unwrap_or_else(|| rules::auto_film_grain(&s.detected)) } else { 0 };
+    let denoise = rules::grain_denoise(s);
+    let film_grain = if encoder.has_film_grain() { s.film_grain.unwrap_or_else(|| rules::auto_film_grain(&s.detected, denoise)) } else { 0 };
     let video = ResolvedVideo {
         stream: v.clone(),
         encoder,
-        crf: s.crf.unwrap_or_else(|| rules::auto_crf(encoder, v, &s.detected, tier_height)).min(encoder.max_crf()),
+        crf: s.crf.unwrap_or_else(|| rules::auto_crf(encoder, v, &s.detected, denoise, tier_height)).min(encoder.max_crf()),
         preset: s.preset.unwrap_or_else(|| rules::default_preset(encoder)).min(encoder.max_preset()),
         film_grain,
-        grain_denoise: film_grain > 0 && s.grain_denoise.unwrap_or_else(|| rules::auto_grain_denoise(&s.detected)),
+        // Bez sinteze se zrno ni ne uklanja.
+        grain_denoise: film_grain > 0 && denoise,
         tune: s.tune.unwrap_or_else(|| rules::auto_tune(encoder, &s.detected)),
         ten_bit: s.ten_bit.unwrap_or(rules::DEFAULT_TEN_BIT),
         keyint_secs: s.keyint_secs.unwrap_or(rules::DEFAULT_KEYINT_SECS),
@@ -1292,9 +1294,17 @@ mod tests {
         // Deinterlace pre crop-a, redosled polja iz analize; CRF iz pune analize; zrno iz šuma.
         assert!(has(&p.args, &["-filter:v:0", "bwdif=mode=send_frame:parity=bff:deint=all,crop=1920:800:0:140"]));
         assert!(has(&p.args, &["-crf", "33"]));
-        // Zrnast izvor: sinteza + uklanjanje zrna iz izvora, bez Variance Boost-a.
+        // Zrnast izvor: sinteza bez uklanjanja zrna iz izvora, bez Variance Boost-a.
+        assert!(p.args.iter().any(|x| x.contains("film-grain=16")));
+        assert!(!p.args.iter().any(|x| x.contains("film-grain-denoise=1") || x.contains("variance-boost")));
+        // Bez pune analize: CRF iz Preferences + 3; ručno uklanjanje zrna vraća 25 i blažu skalu.
+        let mut s2 = s.clone();
+        s2.detected.quality = None;
+        assert!(has(&build(&info(), &s2, "/v/AV1/Film.mkv".into()).unwrap().args, &["-crf", "28"]));
+        s2.grain_denoise = Some(true);
+        let p = build(&info(), &s2, "/v/AV1/Film.mkv".into()).unwrap();
+        assert!(has(&p.args, &["-crf", "25"]));
         assert!(p.args.iter().any(|x| x.contains("film-grain=10:film-grain-denoise=1")));
-        assert!(!p.args.iter().any(|x| x.contains("variance-boost")));
         // CRF iz pune analize ne važi za drugi enkoder; x265 dobija tune grain.
         s.encoder = Some(EncoderKind::X265);
         let p = build(&info(), &s, "/v/HEVC/Film.mkv".into()).unwrap();

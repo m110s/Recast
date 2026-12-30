@@ -137,29 +137,35 @@ pub fn found_crf(e: EncoderKind, v: &VideoStream, d: &Detected) -> Option<u8> {
     d.quality.filter(|q| q.applies(e, target)).map(|q| q.crf)
 }
 
-/// CRF: iz pune analize (vidi `found_crf`), inače po rezoluciji / HDR.
-pub fn auto_crf(e: EncoderKind, v: &VideoStream, d: &Detected, height: u32) -> u8 {
-    found_crf(e, v, d).unwrap_or_else(|| default_crf(e, v, height))
+/// CRF: iz pune analize (vidi `found_crf`), inače po rezoluciji / HDR, viši za zrnast
+/// izvor (`grain_crf_raise`). `denoise` = zrno se uklanja iz izvora pre enkoda.
+pub fn auto_crf(e: EncoderKind, v: &VideoStream, d: &Detected, denoise: bool, height: u32) -> u8 {
+    found_crf(e, v, d).unwrap_or_else(|| default_crf(e, v, height) + grain_crf_raise(e, is_hdr(v), d, denoise))
 }
 
-/// Najmanja jačina sinteze kad se zrno uklanja iz izvora (`auto_grain_denoise`): nivo je i
-/// jačina uklanjanja, a 8 ostavlja polu-očišćeno zrno koje se raspada u blokove (Sense
-/// and Sensibility, prozor 4:46: 35% zrna originala, blokovi; 10 → 45%, bez blokova), dok
-/// 12+ već skida pore u tamnom krupnom planu. Važi i za HDR izvor koji je šumovit za
-/// enkoder (PQ), a za oko čist ili sa blagim zrnom.
-pub const DENOISE_MIN_GRAIN: u8 = 10;
-
-/// SVT-AV1 film-grain po vidljivom zrnu (0 dok merenje ne stigne); uz uklanjanje zrna
-/// najmanje `DENOISE_MIN_GRAIN`.
-pub fn auto_film_grain(d: &Detected) -> u8 {
-    film_grain_for(d.noise, d.grain)
+/// Koliko je CRF zrnastog izvora viši od vrednosti iz Preferences (SVT-AV1; x265 i GPU
+/// nisu mereni). Zrno na niskom CRF-u nosi većinu bitova, a pravi detalj se skoro ne menja
+/// (2026-12-28, p5, detalj prema kasnijim kadrovima izvora): 35 mm film (BD) CRF 25 5.65 GB
+/// 1.00 · CRF 28 3.44 GB 0.99 · CRF 31 2.13 GB (mrlje na licu) · CRF 25 sa uklanjanjem
+/// zrna 3.66 GB 0.93; zrnast film 4K HDR CRF 24 ≈ 24 GB · CRF 28 11.3 GB.
+/// Uz ručno uključeno uklanjanje zrna enkoder dobija čistu sliku — bez povećanja.
+pub fn grain_crf_raise(e: EncoderKind, hdr: bool, d: &Detected, denoise: bool) -> u8 {
+    match (e, hdr) {
+        (EncoderKind::SvtAv1, _) if denoise || !grainy(d) => 0,
+        (EncoderKind::SvtAv1, true) => 5,
+        (EncoderKind::SvtAv1, false) => 3,
+        _ => 0,
+    }
 }
 
-/// Kao `auto_film_grain`, iz dva nivoa (`noise` za enkoder, `grain` za oko).
-pub fn film_grain_for(noise: Option<NoiseLevel>, grain: Option<NoiseLevel>) -> u8 {
-    match grain.or(noise) {
+/// SVT-AV1 film-grain po vidljivom zrnu (0 dok merenje ne stigne); uz uklanjanje zrna iz
+/// izvora blaža skala (`NoiseLevel::svt_film_grain_denoised`).
+pub fn auto_film_grain(d: &Detected, denoise: bool) -> u8 {
+    match d.grain.or(d.noise) {
         None => DEFAULT_FILM_GRAIN,
-        Some(seen) if grainy_for(noise, grain) => seen.svt_film_grain().max(DENOISE_MIN_GRAIN),
+        // HDR taman za oko čist, a šumovit za enkoder: uz uklanjanje ipak treba sinteza.
+        Some(seen) if denoise && grainy(d) => seen.max(NoiseLevel::Light).svt_film_grain_denoised(),
+        Some(seen) if denoise => seen.svt_film_grain_denoised(),
         Some(seen) => seen.svt_film_grain(),
     }
 }
@@ -167,25 +173,29 @@ pub fn film_grain_for(noise: Option<NoiseLevel>, grain: Option<NoiseLevel>) -> u
 /// Zrnast / šumovit izvor (Moderate i jače, za enkoder ili za oko): enkoder bi trošio
 /// bitove na zrno.
 pub fn grainy(d: &Detected) -> bool {
-    grainy_for(d.noise, d.grain)
+    d.noise.max(d.grain).is_some_and(|n| n >= NoiseLevel::Moderate)
 }
 
-pub fn grainy_for(noise: Option<NoiseLevel>, grain: Option<NoiseLevel>) -> bool {
-    noise.max(grain).is_some_and(|n| n >= NoiseLevel::Moderate)
+/// Izvor sa bar blagim zrnom (Light i jače) — bez Variance Boost-a.
+pub fn has_grain(d: &Detected) -> bool {
+    d.noise.max(d.grain).is_some_and(|n| n >= NoiseLevel::Light)
 }
 
-/// Uklanjanje zrna pre enkoda uz sintezu (`film-grain-denoise`): za zrnast izvor (enkoder
-/// dobija čistu sliku, zrno dodaje plejer), inače isključeno kao u SVT-AV1 (denoiser ume
-/// da omekša detalje). Sideways (BD, 35 mm), CRF 25: bez VB 2.8 GB → sa uklanjanjem 2.1 GB.
-pub fn auto_grain_denoise(d: &Detected) -> bool {
-    grainy(d)
+/// Uklanjanje zrna pre enkoda (`film-grain-denoise`) samo ručno: skida i detalj (film
+/// 0.93, serija sa 16 mm 0.88–0.91 prema 0.98 bez njega), a isti ili manji fajl daje
+/// viši CRF bez uklanjanja (`grain_crf_raise`). U 0.27.2–0.30.0 je bilo Auto za Moderate+.
+pub const DEFAULT_GRAIN_DENOISE: bool = false;
+
+/// Da li je uklanjanje zrna uključeno u poslu (bez obzira da li sinteze ima).
+pub fn grain_denoise(s: &JobSettings) -> bool {
+    s.grain_denoise.unwrap_or(DEFAULT_GRAIN_DENOISE)
 }
 
-/// Variance Boost iz Preferences, osim za zrnast izvor: VB daje više bitova ravnim
-/// blokovima, a kod zrnastog filma su baš oni puni zrna — Sideways CRF 25: 7.0 GB sa
-/// VB 2/6, 2.8 GB bez (zrno se ionako sintetiše, a ono samo prikriva banding).
+/// Variance Boost iz Preferences, osim za izvor sa zrnom: VB daje više bitova ravnim
+/// blokovima, a kod filma su baš oni puni zrna — Sideways CRF 25: 7.0 GB sa VB 2/6,
+/// 2.8 GB bez; serija sa 16 mm CRF 24 ≈ 2.4 prema 0.8 GB. Banding prikriva sintetisano zrno.
 pub fn auto_variance_boost(d: &Detected) -> bool {
-    settings::get().variance_boost && !grainy(d)
+    settings::get().variance_boost && !has_grain(d)
 }
 
 /// x265: `tune grain` za izvor sa srednjim ili jačim zrnom; SVT: VQ.
@@ -361,21 +371,40 @@ mod tests {
     #[test]
     fn grain_from_two_levels() {
         use NoiseLevel::*;
-        // Sideways (SDR, 35 mm): isti nivo za enkoder i oko.
-        assert_eq!(film_grain_for(Some(Moderate), Some(Moderate)), 10);
-        // Sense and Sensibility (HDR): PQ 0.83 Strong, na slici 0.78 Moderate.
-        assert_eq!(film_grain_for(Some(Strong), Some(Moderate)), 10);
-        // HDR šumovit u PQ, a za oko čist → uklanjanje + najmanje 10.
-        let dark = Detected { noise: Some(Strong), grain: Some(Clean), ..Default::default() };
-        assert!(grainy(&dark) && auto_grain_denoise(&dark));
-        assert_eq!(auto_film_grain(&dark), DENOISE_MIN_GRAIN);
-        // Blago zrno: sinteza bez uklanjanja.
-        assert_eq!(film_grain_for(Some(Light), Some(Light)), 6);
-        assert!(!grainy_for(Some(Light), Some(Light)));
+        let d = |noise, grain| Detected { noise: Some(noise), grain, ..Default::default() };
+        // Zrnasta serija i film: zrno po nivou, viši CRF, bez Variance Boost-a.
+        assert_eq!(auto_film_grain(&d(Moderate, Some(Moderate)), false), 16);
+        assert_eq!(auto_film_grain(&d(Strong, Some(Strong)), false), 20);
+        assert_eq!(auto_film_grain(&d(Heavy, Some(Heavy)), false), 24);
+        assert!(!auto_variance_boost(&d(Moderate, Some(Moderate))));
+        // Ručno uklanjanje zrna: blaža skala (nivo je i jačina uklanjanja).
+        assert_eq!(auto_film_grain(&d(Moderate, Some(Moderate)), true), 10);
+        assert_eq!(auto_film_grain(&d(Strong, Some(Strong)), true), 14);
+        // HDR šumovit u PQ, a za oko čist: bez sinteze, viši CRF; uz uklanjanje 10.
+        let dark = d(Strong, Some(Clean));
+        assert!(grainy(&dark));
+        assert_eq!((auto_film_grain(&dark, false), auto_film_grain(&dark, true)), (0, 10));
+        // Blago zrno: sinteza, bez Variance Boost-a, CRF iz Preferences.
+        let light = d(Light, Some(Light));
+        assert_eq!(auto_film_grain(&light, false), 10);
+        assert!(!grainy(&light) && !auto_variance_boost(&light));
+        assert_eq!(grain_crf_raise(EncoderKind::SvtAv1, false, &light, false), 0);
         // Čist izvor, i stari keš bez `grain` (samo `noise`).
-        assert_eq!(film_grain_for(Some(Clean), None), 0);
-        assert_eq!(film_grain_for(None, None), DEFAULT_FILM_GRAIN);
-        assert_eq!(film_grain_for(Some(Heavy), Some(Heavy)), 18);
+        assert_eq!(auto_film_grain(&d(Clean, None), false), 0);
+        assert!(auto_variance_boost(&d(Clean, None)));
+        assert_eq!(auto_film_grain(&Detected::default(), false), DEFAULT_FILM_GRAIN);
+    }
+
+    #[test]
+    fn grainy_raises_crf() {
+        let d = Detected { noise: Some(NoiseLevel::Strong), grain: Some(NoiseLevel::Strong), ..Default::default() };
+        assert_eq!(grain_crf_raise(EncoderKind::SvtAv1, false, &d, false), 3);
+        assert_eq!(grain_crf_raise(EncoderKind::SvtAv1, true, &d, false), 5);
+        // Uklonjeno zrno i ostali enkoderi: vrednost iz Preferences.
+        assert_eq!(grain_crf_raise(EncoderKind::SvtAv1, false, &d, true), 0);
+        assert_eq!(grain_crf_raise(EncoderKind::X265, false, &d, false), 0);
+        assert_eq!(grain_crf_raise(EncoderKind::VaapiAv1, true, &d, false), 0);
+        assert_eq!(grain_crf_raise(EncoderKind::SvtAv1, false, &Detected::default(), false), 0);
     }
 
     #[test]

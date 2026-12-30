@@ -21,7 +21,7 @@ use crate::{
         analysis::{Estimate, NoiseLevel},
         frames::{CropRect, FrameAnalysis},
     },
-    queue::{ItemState, QueueItem, settings::FoundCrf},
+    queue::{ItemState, QueueItem, settings::{Detected, FoundCrf}},
     util::{format_duration, format_size, vmaf_label},
 };
 
@@ -1078,18 +1078,18 @@ impl Preview {
         // ---- Šum
         match &analysis.noise {
             Some(n) => {
-                let (noise, grain) = (Some(n.level()), Some(n.seen_level()));
-                let grainy = rules::grainy_for(noise, grain);
+                let measured = Detected { noise: Some(n.level()), grain: Some(n.seen_level()), ..Default::default() };
+                let grainy = rules::grainy(&measured);
                 // Šta će enkod stvarno uraditi (podešavanja posla), a ne samo predlog —
                 // ručna izmena u kartici Video se vidi i ovde (korisnik 2026-12-13).
                 let mut changed: Option<String> = None;
                 let action = match (resolved.as_ref(), settings.as_ref()) {
                     (Some(r), Some(s)) if r.video.encoder == EncoderKind::SvtAv1 => {
                         let d = &s.detected;
-                        let sugg_fg = rules::auto_film_grain(d);
-                        let sugg = (sugg_fg, sugg_fg > 0 && rules::auto_grain_denoise(d), rules::auto_variance_boost(d));
+                        let sugg_fg = rules::auto_film_grain(d, rules::DEFAULT_GRAIN_DENOISE);
+                        let sugg = (sugg_fg, sugg_fg > 0 && rules::DEFAULT_GRAIN_DENOISE, rules::auto_variance_boost(d));
                         let now = (r.video.film_grain, r.video.grain_denoise, r.video.variance_boost.is_some());
-                        let vb_part = grainy || now.2 != sugg.2;
+                        let vb_part = rules::has_grain(&measured) || now.2 != sugg.2;
                         if now == sugg {
                             format!(" → {}", grain_desc(now, vb_part))
                         } else {
@@ -1116,7 +1116,7 @@ impl Preview {
                 };
                 add(Status::Done, "Noise", &format!("{what}{action}"));
                 let hdr_tip = n.seen.map(|seen| format!(
-                    "HDR noise is measured twice:\n\n• on the picture as it looks (tone-mapped to SDR): σ {seen:.2} — sets the film grain strength;\n• on the HDR signal itself (PQ code values): σ {:.2} — dark noise is much stronger there and costs the encoder a lot, so it decides Remove Source Grain and Variance Boost.",
+                    "HDR noise is measured twice:\n\n• on the picture as it looks (tone-mapped to SDR): σ {seen:.2} — sets the film grain strength;\n• on the HDR signal itself (PQ code values): σ {:.2} — dark noise is much stronger there and costs the encoder a lot, so it also counts for the CRF and Variance Boost.",
                     n.sigma
                 ));
                 match (changed, hdr_tip) {
@@ -1187,13 +1187,24 @@ impl Preview {
             let hdr = resolved.as_ref().is_some_and(|r| rules::is_hdr(&r.video.stream));
             // Ručni CRF / QP (kartica Video): red kaže šta se stvarno koristi.
             let crf_changed = settings.as_ref().is_some_and(|s| s.crf.is_some());
+            // Predlog bez pune analize i odakle je: „28 (23 from Preferences + 5 for a grainy source)“, „25 for 1080p“.
+            let suggested = |r: &plan::Resolved, from: &str| {
+                let base = rules::default_crf(r.video.encoder, &r.video.stream, r.video.tier_height());
+                let raise = settings.as_ref().map_or(0, |s| {
+                    rules::grain_crf_raise(r.video.encoder, hdr, &s.detected, rules::grain_denoise(s))
+                });
+                match raise {
+                    0 => format!("{base} {from}"),
+                    n => format!("{} ({base} {from} + {n} for a grainy source)", base + n),
+                }
+            };
             let (status, text, label) = match (&analysis.quality, &resolved) {
                 (_, Some(r)) if hdr && crf_changed => (
                     Status::Done,
                     format!(
-                        "HDR — CRF {} (changed in Video; Preferences suggest {}). Full Analysis is not used for HDR: VMAF does not detect banding in HDR video.",
+                        "HDR — CRF {} (changed in Video; suggested {}). Full Analysis is not used for HDR: VMAF does not detect banding in HDR video.",
                         r.video.crf,
-                        rules::default_crf(r.video.encoder, &r.video.stream, r.video.tier_height())
+                        suggested(r, "from Preferences")
                     ),
                     "Full Analysis",
                 ),
@@ -1208,8 +1219,9 @@ impl Preview {
                 (_, Some(r)) if hdr => (
                     Status::Done,
                     format!(
-                        "HDR — CRF {} from Preferences, recommended for HDR together with Variance Boost. Full Analysis is not used for HDR: VMAF does not detect banding in HDR video.",
-                        rules::default_crf(r.video.encoder, &r.video.stream, r.video.tier_height())
+                        "HDR — CRF {}{}. Full Analysis is not used for HDR: VMAF does not detect banding in HDR video.",
+                        suggested(r, "from Preferences"),
+                        if r.video.variance_boost.is_some() { ", recommended for HDR together with Variance Boost" } else { "" }
                     ),
                     "Full Analysis",
                 ),
@@ -1222,6 +1234,7 @@ impl Preview {
                             r.video.encoder,
                             &r.video.stream,
                             &settings.as_ref().map(|s| s.detected.clone()).unwrap_or_default(),
+                            settings.as_ref().is_some_and(rules::grain_denoise),
                             r.video.tier_height()
                         ),
                         vmaf_label(target)
@@ -1281,9 +1294,11 @@ impl Preview {
                 (None, Some(r)) => (
                     Status::Waiting,
                     format!(
-                        "not searched — CRF {} (default for {}p) · Full Analysis finds the CRF for VMAF {} (2–10 min)",
-                        rules::default_crf(r.video.encoder, &r.video.stream, r.video.tier_height()),
-                        { let (w, h) = r.video.out_size(); plan::res_class(w, h) },
+                        "not searched — CRF {} · Full Analysis finds the CRF for VMAF {} (2–10 min)",
+                        suggested(r, &{
+                            let (w, h) = r.video.out_size();
+                            format!("for {}p", plan::res_class(w, h))
+                        }),
                         vmaf_label(target)
                     ),
                     "Full Analysis",

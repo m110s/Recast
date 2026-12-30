@@ -715,7 +715,8 @@ fn parameters_group(cfg: &settings::Settings, mark: Rc<dyn Fn()>) -> adw::Prefer
 fn quality_group(cfg: &settings::Settings, mark: Rc<dyn Fn()>) -> adw::PreferencesGroup {
     let quality = group(
         "Quality",
-        Some("Full Analysis finds the highest CRF that reaches the target VMAF; without it, the default CRF is used."),
+        Some("Full Analysis finds the highest CRF that reaches the target VMAF; without it, the default CRF is used \
+              (SVT-AV1: + 3 for grainy sources, + 5 in HDR)."),
     );
     let mut resets: Vec<Box<dyn Fn()>> = Vec::new();
 

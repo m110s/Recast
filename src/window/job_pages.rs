@@ -110,7 +110,16 @@ impl Window {
             lock_editors(&child);
         }
         match page {
-            "video" => imp.video_bin.set_child(Some(&child)),
+            "video" => {
+                // Ista kartica iznova (Resolution, Remove Source Grain…): skrol ostaje gde je bio.
+                // Postavlja se pre prvog rasporeda, pa nema kadra sa vrhom stranice.
+                let same = imp.video_page_of.replace(group.as_ptr() as usize) == group.as_ptr() as usize;
+                let old = imp.video_bin.child().filter(|_| same).and_then(|c| scrolled_window(&c)).map(|s| s.vadjustment());
+                if let (Some(old), Some(new)) = (old, scrolled_window(&child).map(|s| s.vadjustment())) {
+                    new.configure(old.value(), old.lower(), old.upper(), old.step_increment(), old.page_increment(), old.page_size());
+                }
+                imp.video_bin.set_child(Some(&child));
+            }
             "tracks" => imp.tracks_bin.set_child(Some(&child)),
             _ => imp.output_bin.set_child(Some(&child)),
         }
@@ -212,7 +221,13 @@ impl Window {
             }
         };
         let found = rules::found_crf(enc, v, &s.detected).is_some();
-        let crf_why = if found {
+        let denoise = rules::grain_denoise(&s);
+        // Zrnast izvor: vrednost iz Preferences + povećanje (`rules::grain_crf_raise`).
+        let raise = if found { 0 } else { rules::grain_crf_raise(enc, rules::is_hdr(v), &s.detected, denoise) };
+        let base = rules::default_crf(enc, v, r.video.tier_height());
+        let crf_why = if raise > 0 {
+            format!("Lower = better, bigger file · {base} + {raise} for a grainy source")
+        } else if found {
             format!("Lower = better, bigger file · VMAF {} from analysis", crate::util::vmaf_label(rules::target_vmaf()))
         } else if rules::is_hdr(v) {
             "Lower = better, bigger file · HDR default".to_string()
@@ -231,11 +246,14 @@ impl Window {
         } else {
             "\n\nDefault for this resolution from Preferences › Processing › Quality. Full Analysis in Overview finds the value by quality (VMAF)."
         });
+        if raise > 0 {
+            crf_tip.push_str(&format!("\n\nRaised by {raise} for this source: at a low CRF most of the bits go into encoding the grain itself, while the detail under it stays almost the same."));
+        }
         let crf_row = self.spin_row(
             if hw { "QP" } else { "CRF" },
             &crf_why,
             (0.0, enc.max_crf() as f64, 1.0),
-            rules::auto_crf(enc, v, &s.detected, r.video.tier_height()) as f64,
+            rules::auto_crf(enc, v, &s.detected, denoise, r.video.tier_height()) as f64,
             s.crf.map(f64::from),
             move |s, v| {
                 s.crf = v.map(|v| v as u8);
@@ -805,7 +823,7 @@ impl Window {
             "Film Grain",
             &grain_why,
             (0.0, 50.0, 1.0),
-            rules::auto_film_grain(&s.detected) as f64,
+            rules::auto_film_grain(&s.detected, rules::grain_denoise(s)) as f64,
             s.film_grain.map(f64::from),
             move |s, v| {
                 s.film_grain = v.map(|v| v as u8);
@@ -814,23 +832,35 @@ impl Window {
         );
         let denoise = self.combo_row(
             "Remove Source Grain",
-            "Much smaller files for grainy sources",
+            "Smaller files, but softer detail",
             &["Off", "On"],
-            u32::from(rules::auto_grain_denoise(&s.detected)),
+            u32::from(rules::DEFAULT_GRAIN_DENOISE),
             s.grain_denoise.map(u32::from),
             move |s, v| {
                 s.grain_denoise = v.map(|v| v == 1);
                 pin(s, v.is_some());
             },
         );
-        tip(&level, "Strength of film grain synthesis. SVT-AV1 measures the grain of the source and stores a small description of it; the player adds grain back while playing.\n\nSuggested from the noise measurement (Overview › Analysis).");
+        // Predlozi za CRF i jačinu zavise od uklanjanja zrna → kartica iznova.
+        denoise.connect_selected_notify(clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |_| {
+                glib::idle_add_local_once(clone!(
+                    #[weak]
+                    win,
+                    move || win.refresh_job_pages(true)
+                ));
+            }
+        ));
+        tip(&level, "Strength of film grain synthesis. SVT-AV1 measures the grain of the source and stores a small description of it; the player adds grain back while playing. The encoder smooths part of the original grain, so this restores the look of the source.\n\nThe strength does not change the file size (unless Remove Source Grain is on).\n\nSuggested from the noise measurement (Overview › Analysis).");
         let sync = clone!(
             #[weak]
             denoise,
             move |level: &adw::SpinRow| {
                 let on = level.value() > 0.0;
                 denoise.set_sensitive(on);
-                tip(&denoise, if on { "Before encoding, grain and noise are filtered out of the source (as strong as Film Grain), so the encoder does not spend bits on them; the player synthesizes the grain back.\n\nMuch smaller files for grainy or noisy sources (dark films often several times smaller). Fine detail can get a little softer.\n\nOff: the source is encoded with its own grain and synthesized grain is added on top — almost no saving." } else { "Works only together with Film Grain above 0" });
+                tip(&denoise, if on { "Before encoding, grain and noise are filtered out of the source (as strong as Film Grain), so the encoder does not spend bits on them; the player synthesizes the grain back.\n\nSmaller files, but fine detail (skin, fabric) is filtered out together with the grain; the stronger the Film Grain, the more. A higher CRF usually gives the same size with more detail.\n\nOff: the source is encoded with its own grain and synthesized grain is added on top." } else { "Works only together with Film Grain above 0" });
             }
         );
         sync(&level);
@@ -847,7 +877,7 @@ impl Window {
             .title("Variance Boost")
             .description("Against banding in dark and flat areas")
             .build();
-        let grainy = rules::grainy(&s.detected) && cfg.variance_boost;
+        let grainy = rules::has_grain(&s.detected) && cfg.variance_boost;
         let enable = self.combo_row(
             "Variance Boost",
             if grainy { "Off for grainy sources — Film Grain instead" } else { "About +50–70% size" },
@@ -885,7 +915,7 @@ impl Window {
                 }
             }
         );
-        tip(&enable, "Gives more bits to low-contrast areas (gradients, fog, dark scenes) and removes banding there. About +50–70% size.\n\nOn dark, noisy HDR sources it can make the file several times bigger, because the noise gets encoded too — there use Film Grain with Remove Source Grain instead.");
+        tip(&enable, "Gives more bits to low-contrast areas (gradients, fog, dark scenes) and removes banding there. About +50–70% size.\n\nOn dark, noisy HDR sources it can make the file several times bigger, because the noise gets encoded too — there use Film Grain instead (it also hides banding).");
         sync(&enable);
         enable.connect_selected_notify(sync);
         group.add(&enable);
@@ -1257,6 +1287,21 @@ fn subtitle_group(info: &MediaInfo, r: &plan::Resolved) -> adw::PreferencesGroup
         g.add(&value_row(&title, &value));
     }
     g
+}
+
+/// Prvi `ScrolledWindow` u stablu (skrol `AdwPreferencesPage`-a nije dostupan spolja).
+fn scrolled_window(w: &gtk::Widget) -> Option<gtk::ScrolledWindow> {
+    if let Some(s) = w.downcast_ref::<gtk::ScrolledWindow>() {
+        return Some(s.clone());
+    }
+    let mut child = w.first_child();
+    while let Some(c) = child {
+        if let Some(s) = scrolled_window(&c) {
+            return Some(s);
+        }
+        child = c.next_sibling();
+    }
+    None
 }
 
 /// ↶ — vraća vrednost na predlog (vidljivo samo kad je vrednost promenjena).
