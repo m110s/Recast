@@ -11,6 +11,7 @@ pub mod os;
 pub mod player;
 pub mod queue;
 pub mod recent;
+pub mod report;
 pub mod settings;
 pub mod speed;
 pub mod system;

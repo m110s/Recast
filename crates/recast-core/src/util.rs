@@ -117,6 +117,14 @@ fn take_number(it: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
     s
 }
 
+/// Tekst skraćen na `max` znakova.
+pub fn shorten(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((i, _)) => format!("{}…", &text[..i]),
+        None => text.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -603,7 +603,7 @@ impl Window {
         if let (Some(info), Some(t)) = (&info, &template) {
             if let (Some(e), Some(r)) = (t.analysis().and_then(|a| a.estimate), crate::encode::plan::resolve(info, &settings)) {
                 if e.key == crate::encode::plan::video_key(&r.video) {
-                    if let Some((video, audio)) = super::preview::estimate_bytes(&e, info, &r) {
+                    if let Some((video, audio)) = crate::report::analysis::estimate_bytes(&e, info, &r) {
                         summary.push_str(&format!("  →  ≈ {}", format_size((video + audio) as u64)));
                     }
                 }

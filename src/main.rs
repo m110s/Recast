@@ -9,7 +9,7 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 
 // Logika bez UI-ja, zajednička sa Windows verzijom (`windows/`).
-use recast_core::{catalog, encode, media, player, recent, settings, speed, system, util};
+use recast_core::{catalog, encode, media, player, recent, report, settings, speed, system, util};
 
 use window::Window;
 

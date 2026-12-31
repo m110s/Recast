@@ -14,10 +14,9 @@ use gtk::{gio, glib, glib::clone, pango};
 
 use super::{Window, placeholder_row};
 use crate::{
-    catalog,
-    media::{MediaInfo, probe::codec_display},
+    report::source,
+    media::MediaInfo,
     queue::{EncodeState, ItemState, JobGroup, QueueItem},
-    util::{format_duration, format_size},
 };
 
 /// Izgrađen red taba Videos (stanje se menja na mestu — `refresh_video_rows`).
@@ -212,7 +211,7 @@ impl Window {
         header.append(&note);
         header.append(&spinner);
         header.append(&state);
-        let season = item.as_ref().and_then(|i| season_of(&i.path_buf()));
+        let season = item.as_ref().and_then(|i| source::season_of(&i.path_buf()));
 
         let facts = gtk::Label::builder()
             .xalign(0.0)
@@ -299,8 +298,8 @@ impl Window {
         let imp = self.imp();
         let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).margin_top(6).build();
         let (audio_open, subs_open) = imp.videos_tracks_open.get();
-        let audio: Vec<String> = info.audio.iter().map(audio_line).collect();
-        let subs: Vec<String> = info.subtitles.iter().map(subtitle_line).collect();
+        let audio: Vec<String> = info.audio.iter().map(source::audio_line).collect();
+        let subs: Vec<String> = info.subtitles.iter().map(source::subtitle_line).collect();
         body.append(&self.track_line("Audio", audio, audio_open, true));
         body.append(&self.track_line("Subs", subs, subs_open, false));
         body
@@ -576,19 +575,6 @@ impl Window {
 
 // ------------------------------------------------------------ sezone
 
-/// Epizoda (SxxEyy u imenu) → (folder, sezona, „The Test Show · Season 1“).
-fn season_of(path: &std::path::Path) -> Option<(std::path::PathBuf, u32, String)> {
-    let name = path.file_name()?.to_string_lossy().into_owned();
-    let (season, _) = crate::media::scan::episode_tag(&name)?;
-    let (title, year, _) = crate::encode::naming::parse_name(&crate::encode::plan::clean_stem(path));
-    let mut show = title.join(" ");
-    if let Some(y) = year {
-        show.push_str(&format!(" ({y})"));
-    }
-    let header = if show.is_empty() { format!("Season {season}") } else { format!("{show} · Season {season}") };
-    Some((path.parent()?.to_path_buf(), season, header))
-}
-
 /// Zaglavlje grupe u listi: „The Test Show · Season 1     8 episodes · 3 queued“.
 fn season_header(title: &str, n: usize, queued: usize) -> gtk::Box {
     let b = gtk::Box::builder().spacing(8).margin_top(10).margin_bottom(4).margin_start(10).margin_end(10).build();
@@ -629,7 +615,7 @@ impl Window {
         };
         let src_settings = source.settings();
         let src_title = source.template().map(|t| video_title(&t)).unwrap_or_else(|| source.title());
-        let src_season = source.template().and_then(|t| season_of(&t.path_buf())).map(|(f, s, _)| (f, s));
+        let src_season = source.template().and_then(|t| source::season_of(&t.path_buf())).map(|(f, s, _)| (f, s));
         let targets: Vec<JobGroup> = self.video_groups().into_iter().filter(|g| *g != source).collect();
         if targets.is_empty() {
             self.toast("There are no other videos in the list");
@@ -667,7 +653,7 @@ impl Window {
             let skipped = g.is_encoding() || g.is_done();
             let queued = self.queue_position(g).is_some();
             let same_season = src_season.is_some()
-                && item.as_ref().and_then(|t| season_of(&t.path_buf())).map(|(f, s, _)| (f, s)) == src_season;
+                && item.as_ref().and_then(|t| source::season_of(&t.path_buf())).map(|(f, s, _)| (f, s)) == src_season;
             let check = gtk::CheckButton::builder()
                 .valign(gtk::Align::Center)
                 .active(same_season && !skipped)
@@ -883,36 +869,12 @@ pub(super) fn video_title(item: &QueueItem) -> String {
     crate::encode::naming::container_title(&item.path_buf()).unwrap_or_else(|| item.title())
 }
 
-/// „2160p · HDR10 · DV · 1:11:02 · 48.2 GB“.
+/// Činjenice u redu, a pre ffprobe-a stanje.
 fn facts_line(item: &QueueItem) -> String {
     match (item.state(), item.info()) {
         (ItemState::Error, _) => item.error(),
         (_, None) => "Reading the file…".into(),
-        (_, Some(info)) => {
-            let mut parts = Vec::new();
-            if let Some(v) = info.primary_video() {
-                parts.push(crate::encode::plan::res_label(v.width, v.height));
-                let hdr = &v.hdr;
-                if let Some(dv) = &hdr.dolby_vision {
-                    parts.push(format!("DV P{}", dv.profile));
-                }
-                if hdr.hdr10_plus {
-                    parts.push("HDR10+".into());
-                } else if hdr.transfer == Some(crate::media::probe::Transfer::Pq) {
-                    parts.push("HDR10".into());
-                } else if hdr.transfer == Some(crate::media::probe::Transfer::Hlg) {
-                    parts.push("HLG".into());
-                }
-                parts.push(codec_display(&v.codec));
-            }
-            if let Some(d) = info.duration {
-                parts.push(format_duration(d));
-            }
-            if let Some(s) = info.size {
-                parts.push(format_size(s));
-            }
-            parts.join(" · ")
-        }
+        (_, Some(info)) => source::facts_line(&info),
     }
 }
 
@@ -941,30 +903,3 @@ fn row_state(group: &JobGroup, item: &QueueItem, in_queue: bool) -> (bool, Strin
     (analyzing, text.into(), class)
 }
 
-fn language(l: &Option<String>) -> String {
-    match l.as_deref() {
-        None | Some("und") | Some("") => "Undetermined".into(),
-        Some(code) => catalog::language_name(code),
-    }
-}
-
-/// „English · TrueHD Atmos 7.1“.
-fn audio_line(a: &crate::media::probe::AudioStream) -> String {
-    let mut s = format!("{} · {} {}", language(&a.language), a.codec_label(), a.channels_label());
-    if a.default {
-        s.push_str(" · default");
-    }
-    s
-}
-
-/// „Serbian · PGS · forced“.
-fn subtitle_line(t: &crate::media::probe::SubtitleStream) -> String {
-    let mut s = format!("{} · {}", language(&t.language), codec_display(&t.codec));
-    if t.forced {
-        s.push_str(" · forced");
-    }
-    if t.default {
-        s.push_str(" · default");
-    }
-    s
-}

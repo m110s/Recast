@@ -9,14 +9,11 @@
 use adw::{prelude::*, subclass::prelude::*};
 use gtk::{glib, glib::clone, pango};
 
-use super::{Window, details, videos_tab::video_title};
+use super::{Window, videos_tab::video_title};
 use crate::{
-    media::{
-        MediaInfo,
-        probe::{AudioStream, SubtitleStream, codec_display},
-    },
+    media::MediaInfo,
     queue::{ItemState, QueueItem},
-    util::{format_bitrate, format_duration, format_fps, format_size},
+    report::source,
 };
 
 impl Window {
@@ -82,7 +79,7 @@ impl Window {
                 if imp.job_title.label() != title {
                     imp.job_title.set_label(&title);
                 }
-                let facts = header_facts(item);
+                let facts = header_line(item);
                 if imp.job_facts.label() != facts {
                     imp.job_facts.set_label(&facts);
                 }
@@ -114,14 +111,14 @@ impl Window {
                     content.append(&tracks_card(
                         "audio-x-generic-symbolic",
                         "Audio",
-                        info.audio.iter().map(audio_row).collect(),
+                        info.audio.iter().map(source::audio_track).map(|(t, s)| track_row(&t, &s)).collect(),
                     ));
                 }
                 if !info.subtitles.is_empty() {
                     content.append(&tracks_card(
                         "media-view-subtitles-symbolic",
                         "Subtitles",
-                        info.subtitles.iter().map(subtitle_row).collect(),
+                        info.subtitles.iter().map(source::subtitle_track).map(|(t, s)| track_row(&t, &s)).collect(),
                     ));
                 }
                 content.append(&self.details_card(&info));
@@ -211,7 +208,7 @@ impl Window {
             .margin_start(12)
             .margin_end(12)
             .build();
-        for section in details::sections(info) {
+        for section in source::sections(info) {
             let title = gtk::Label::builder()
                 .label(&section.title)
                 .xalign(0.0)
@@ -263,27 +260,12 @@ const SOURCE_KEYS: [&str; 12] = [
     "Chapters",
 ];
 
-/// Drugi red zaglavlja: „3840×2160 · HEVC Main 10 · Dolby Vision P7.6 + HDR10 · 23.976 fps ·
-/// 1:11:02 · 48.2 GB · TrueHD Atmos 7.1 + 2 audio · 9 subtitles“.
-fn header_facts(item: &QueueItem) -> String {
+/// Drugi red zaglavlja: činjenice o izvoru, a pre ffprobe-a stanje.
+fn header_line(item: &QueueItem) -> String {
     match (item.state(), item.info()) {
         (ItemState::Error, _) => item.error(),
         (_, None) => "Reading the file…".into(),
-        (_, Some(info)) => {
-            let mut s = info.summary();
-            if let Some(a) = info.audio.first() {
-                s.push_str(&format!(" · {} {}", a.codec_label(), a.channels_label()));
-                if info.audio.len() > 1 {
-                    s.push_str(&format!(" + {} audio", info.audio.len() - 1));
-                }
-            }
-            match info.subtitles.len() {
-                0 => {}
-                1 => s.push_str(" · 1 subtitle"),
-                n => s.push_str(&format!(" · {n} subtitles")),
-            }
-            s
-        }
+        (_, Some(info)) => source::header_facts(&info),
     }
 }
 
@@ -323,39 +305,7 @@ fn counts_row(info: &MediaInfo) -> gtk::Box {
 
 /// Ključne činjenice o izvoru (ključ prigušen levo, vrednost desno).
 fn source_card(item: &QueueItem, info: &MediaInfo) -> gtk::Frame {
-    let mut rows: Vec<(&str, String)> = vec![("Container", info.container.clone())];
-    if let Some(d) = info.duration {
-        rows.push(("Duration", format_duration(d)));
-    }
-    if let Some(s) = info.size {
-        let br = info.bit_rate.map(|b| format!(" · {}", format_bitrate(b))).unwrap_or_default();
-        rows.push(("Size", format!("{}{br}", format_size(s))));
-    }
-    if let Some(v) = info.primary_video() {
-        rows.push(("Video", format!("{} · {}×{}", v.codec_label(), v.width, v.height)));
-        if let Some(f) = v.fps {
-            rows.push(("Frame rate", format!("{} fps", format_fps(f))));
-        }
-        let depth = v.bit_depth.map(|d| format!("{d}-bit · ")).unwrap_or_default();
-        rows.push(("Picture", format!("{depth}{}", v.hdr.label())));
-        if let Some(cl) = v.hdr.content_light {
-            rows.push(("MaxCLL / FALL", format!("{} / {} cd/m²", cl.max_cll, cl.max_fall)));
-        }
-        if let Some(md) = &v.hdr.mastering {
-            rows.push(("Mastering", format!("{:.0} / {} cd/m²", md.max_lum, md.min_lum)));
-        }
-        if let Some(fo) = v.field_order.as_deref().filter(|f| *f != "progressive" && *f != "unknown") {
-            rows.push(("Fields", fo.to_string()));
-        }
-        if let Some(b) = v.bit_rate {
-            rows.push(("Video bitrate", format_bitrate(b)));
-        }
-    }
-    rows.push(("Crop", crop_text(item)));
-    if info.chapters > 0 {
-        rows.push(("Chapters", info.chapters.to_string()));
-    }
-
+    let rows = source::source_rows(info, crop_text(item));
     let (frame, body) = card("document-properties-symbolic", "Source", None);
     let grid = gtk::Grid::builder().column_spacing(12).row_spacing(4).build();
     for (i, (key, value)) in rows.into_iter().enumerate() {
@@ -395,41 +345,6 @@ fn tracks_card(icon: &str, title: &str, rows: Vec<adw::ActionRow>) -> gtk::Frame
     outer.append(&list);
     frame.set_child(Some(&outer));
     frame
-}
-
-/// „TrueHD Atmos · 7.1“ / „eng · default · 4.2 Mb/s · naslov“.
-fn audio_row(a: &AudioStream) -> adw::ActionRow {
-    let mut sub = vec![a.language.clone().unwrap_or_else(|| "und".into())];
-    if a.default {
-        sub.push("default".into());
-    }
-    if let Some(b) = a.bit_rate {
-        sub.push(format_bitrate(b));
-    }
-    if let Some(t) = &a.title {
-        sub.push(t.clone());
-    }
-    track_row(&format!("{} · {}", a.codec_label(), a.channels_label()), &sub.join(" · "))
-}
-
-/// „PGS · image“ / „eng · forced · default · naslov“.
-fn subtitle_row(s: &SubtitleStream) -> adw::ActionRow {
-    let kind = if is_image_subtitle(&s.codec) { "image" } else { "text" };
-    let mut sub = vec![s.language.clone().unwrap_or_else(|| "und".into())];
-    if s.forced {
-        sub.push("forced".into());
-    }
-    if s.default {
-        sub.push("default".into());
-    }
-    if let Some(t) = &s.title {
-        sub.push(t.clone());
-    }
-    track_row(&format!("{} · {kind}", codec_display(&s.codec)), &sub.join(" · "))
-}
-
-fn is_image_subtitle(codec: &str) -> bool {
-    matches!(codec, "hdmv_pgs_subtitle" | "dvd_subtitle" | "dvb_subtitle" | "xsub")
 }
 
 fn track_row(title: &str, subtitle: &str) -> adw::ActionRow {

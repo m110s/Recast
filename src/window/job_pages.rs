@@ -11,12 +11,12 @@ use gtk::{glib, glib::clone};
 use super::Window;
 use crate::{
     encode::{plan, rules},
-    media::{MediaInfo, analysis::Estimate, frames::CropRect, probe::Transfer},
+    media::{MediaInfo, analysis::Estimate, frames::CropRect},
     queue::{
         ItemState, JobGroup,
-        settings::{AudioCodec, Chapters, Container, Crop, CropChoice, JobSettings},
+        settings::{Container, Crop, CropChoice, JobSettings},
     },
-    util::{format_bitrate, format_duration, format_fps, format_size},
+    report::output::{self, plural},
 };
 
 /// Kartice posla koje se grade u kodu (imena strana u `view_stack`).
@@ -721,9 +721,10 @@ impl Window {
         // … stvari koje će biti nakon konvertovanja“): slika, bitrate, veličina, trake.
         if let Some(r) = plan::resolve(info, &s) {
             let estimate = group.template().and_then(|t| t.analysis()).and_then(|a| a.estimate);
-            page.add(&result_group(info, &r, estimate.as_ref(), self.encoder_busy()));
-            page.add(&audio_group(info, &r));
-            page.add(&subtitle_group(info, &r));
+            page.add(&value_group("After Encoding", output::RESULT_NOTE, output::result_rows(info, &r, estimate.as_ref(), self.encoder_busy())));
+            let kept = |n: usize| plural(n, "track");
+            page.add(&value_group("Audio", &kept(r.audio.iter().filter(|a| a.keep).count()), output::audio_rows(info, &r)));
+            page.add(&value_group("Subtitles", &kept(r.subtitles.iter().filter(|t| t.keep).count()), output::subtitle_rows(info, &r)));
         }
 
         let container = adw::PreferencesGroup::builder().title("Container").build();
@@ -760,15 +761,7 @@ impl Window {
         // Naslov: predlog je očišćeno ime („The Rings Of Power - S01E01“), ne naziv izdanja.
         let auto_title = crate::encode::naming::container_title(&input).or_else(|| info.title.clone()).unwrap_or_default();
         container.add(&self.entry_row("Title", &auto_title, s.container_title.clone(), None, |s, v| s.container_title = v));
-        let chapters = match plan::resolve(info, &s).map(|r| r.chapters) {
-            Some(Chapters::Copy) => format!("{} copied from the source", plural(info.chapters, "chapter")),
-            Some(Chapters::Every(n)) => match info.duration.map(|d| plan::generated_chapters(d, n).len()).unwrap_or(0) {
-                0 => "none — the video is too short for the interval".into(),
-                k => format!("{} created, every {n} minutes", plural(k, "chapter")),
-            },
-            _ => "none".to_string(),
-        };
-        container.add(&value_row("Chapters", &format!("{chapters} · change in Tracks › Chapters")));
+        container.add(&value_row("Chapters", &format!("{} · change in Tracks › Chapters", output::chapters_text(info, &s))));
         container.add(&value_row(
             "Attachments and Tags",
             if s.container == Some(Container::Mp4) {
@@ -1085,11 +1078,6 @@ fn output_page_key(info: &MediaInfo, s: &JobSettings, estimate: Option<&Estimate
     )
 }
 
-/// „3 chapters“ / „1 chapter“.
-fn plural(n: usize, word: &str) -> String {
-    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
-}
-
 /// Red sa vrednošću (kartica Output): naslov sitno, vrednost krupno (`property`),
 /// tekst se prelama.
 fn value_row(title: &str, value: &str) -> adw::ActionRow {
@@ -1099,192 +1087,11 @@ fn value_row(title: &str, value: &str) -> adw::ActionRow {
     row
 }
 
-/// Jezik trake za prikaz („English“, „Undetermined“).
-fn language(code: &Option<String>) -> String {
-    match code.as_deref() {
-        None | Some("") | Some("und") => "Undetermined".into(),
-        Some(c) => crate::catalog::language_name(c),
-    }
-}
-
-/// „After Encoding“: slika izlaza, enkoder, procena bitrate-a / veličine / vremena.
-fn result_group(info: &MediaInfo, r: &plan::Resolved, e: Option<&Estimate>, busy: bool) -> adw::PreferencesGroup {
-    let g = adw::PreferencesGroup::builder()
-        .title("After Encoding")
-        .description("Estimated from the test encode in Overview › Analysis — the exact size is known when the encode is done.")
-        .build();
-    let v = &r.video;
-    let src = &v.stream;
-    let (w, h) = v.out_size();
-
-    // ---- slika
-    let hdr = match (&v.dolby_vision, src.hdr.transfer) {
-        (Some(dk), _) if dk.mode == 0 => "Dolby Vision P5",
-        (Some(_), _) => "Dolby Vision + HDR10",
-        (None, Some(Transfer::Pq)) => "HDR10",
-        (None, Some(Transfer::Hlg)) => "HLG",
-        (None, None) => "SDR",
-    };
-    let mut picture = vec![format!("{} {w}×{h}", v.encoder.codec()), (if v.ten_bit { "10-bit" } else { "8-bit" }).into(), hdr.into()];
-    if let Some(fps) = src.fps {
-        picture.push(format!("{} fps", format_fps(fps)));
-    }
-    g.add(&value_row("Video", &picture.join(" · ")));
-    g.add(&value_row("Profile and Level", &crate::encode::level::describe(v.encoder, v.ten_bit, w, h, src.fps)));
-    let mut how = vec![format!("{} · {} {} · {}", v.encoder.display_name(), v.encoder.quality_name(), v.crf, v.encoder.preset_label(v.preset))];
-    if v.film_grain > 0 {
-        how.push(format!("film grain {}{}", v.film_grain, if v.grain_denoise { " (source grain removed)" } else { "" }));
-    }
-    if let Some((strength, octile)) = v.variance_boost {
-        how.push(format!("variance boost {strength}/{octile}"));
-    }
-    g.add(&value_row("Encoder", &how.join(" · ")));
-    let (cw, ch) = v.cropped_size();
-    let mut changes = Vec::new();
-    if v.deinterlace.is_some() {
-        changes.push("deinterlaced (bwdif)".to_string());
-    }
-    if v.crop.is_some() {
-        changes.push(format!("black bars cropped: {}×{} → {cw}×{ch}", src.width, src.height));
-    }
-    if let Some((sw, sh)) = v.scale {
-        changes.push(format!("scaled down: {cw}×{ch} → {sw}×{sh}"));
-    }
-    if src.hdr.dolby_vision.is_some() && v.dolby_vision.is_none() {
-        changes.push("Dolby Vision layer dropped (HDR10 base kept)".into());
-    }
-    g.add(&value_row(
-        "Picture Changes",
-        &if changes.is_empty() { format!("none — same picture as the source ({}×{})", src.width, src.height) } else { changes.join(" · ") },
-    ));
-
-    // ---- procena
-    let d = info.duration.unwrap_or(0.0);
-    let tracks: f64 = r.audio.iter().filter(|a| a.keep).filter_map(|a| super::preview::audio_bytes(a, d)).sum::<f64>()
-        + r.subtitles.iter().filter(|t| t.keep).filter_map(|t| super::preview::subtitle_bytes(t, d)).sum::<f64>();
-    let audio: f64 = r.audio.iter().filter(|a| a.keep).filter_map(|a| super::preview::audio_bytes(a, d)).sum();
-    let subs = tracks - audio;
-    let source_rate = src.bit_rate.map(|b| format!(" · source {}", format_bitrate(b))).unwrap_or_default();
-    match e.filter(|_| d > 0.0) {
-        Some(e) => {
-            let old = if e.key == plan::video_key(v) { "" } else { "for the old settings (Re-estimate in Overview): " };
-            let video = e.bytes_per_sec * d;
-            g.add(&value_row(
-                "Video Bitrate",
-                &format!("{old}≈ {} average{source_rate}", format_bitrate((e.bytes_per_sec * 8.0) as u64)),
-            ));
-            let total = video + tracks;
-            let mut size = format!("{old}≈ {} — video {}", format_size(total as u64), format_size(video as u64));
-            if audio > 0.0 {
-                size.push_str(&format!(" + audio {}", format_size(audio as u64)));
-            }
-            if subs > 0.0 {
-                size.push_str(&format!(" + subtitles {}", format_size(subs as u64)));
-            }
-            if let Some(src_size) = info.size.filter(|s| *s > 0) {
-                let pct = (total / src_size as f64 - 1.0) * 100.0;
-                size.push_str(&format!(
-                    " · {}{:.0}% vs. the source ({})",
-                    if pct < 0.0 { "−" } else { "+" },
-                    pct.abs(),
-                    format_size(src_size)
-                ));
-            }
-            g.add(&value_row("Size", &size));
-            if let Some((fps, calibrated)) = super::preview::estimate_fps(e, r) {
-                let frames = d * src.fps.unwrap_or(24.0);
-                g.add(&value_row(
-                    "Encode Time",
-                    &format!(
-                        "{old}≈ {} at {fps:.0} fps{}",
-                        format_duration(frames / fps),
-                        if calibrated { " (calibrated from earlier encodes)" } else { " (test encode speed — not calibrated yet)" }
-                    ),
-                ));
-            }
-        }
-        None => {
-            let wait = if busy { "after the test encode — it waits until the queue finishes" } else { "after the test encode (Overview › Analysis)" };
-            g.add(&value_row("Video Bitrate", &format!("{wait}{source_rate}")));
-            g.add(&value_row(
-                "Size",
-                &format!("audio and subtitles ≈ {} · video {wait}", format_size(tracks as u64)),
-            ));
-        }
-    }
-    g
-}
-
-/// Audio trake izlaza: šta postaju, bitrate, veličina i od čega.
-fn audio_group(info: &MediaInfo, r: &plan::Resolved) -> adw::PreferencesGroup {
-    let d = info.duration.unwrap_or(0.0);
-    let kept: Vec<&plan::ResolvedAudio> = r.audio.iter().filter(|a| a.keep).collect();
-    let g = adw::PreferencesGroup::builder().title("Audio").description(plural(kept.len(), "track")).build();
-    if kept.is_empty() {
-        g.add(&value_row("No Audio", "Every audio track is dropped (Tracks)"));
-    }
-    let channels = |n: u32| match n {
-        1 => "Mono".to_string(),
-        2 => "2.0".into(),
-        6 => "5.1".into(),
-        8 => "7.1".into(),
-        n => format!("{n} ch"),
-    };
-    for a in kept {
-        let source = format!("{} {}", a.stream.codec_label(), a.stream.channels_label());
-        let size = super::preview::audio_bytes(a, d).map(|b| format!(" · ≈ {}", format_size(b as u64))).unwrap_or_default();
-        let mut value = match a.codec {
-            AudioCodec::Opus => format!("Opus {} · {} kb/s{size} — converted from {source}", channels(a.out_channels()), a.bitrate),
-            AudioCodec::Flac => format!("FLAC {} · lossless{size} — converted from {source}", channels(a.out_channels())),
-            AudioCodec::Copy => {
-                let rate = a.stream.bit_rate.map(|b| format!(" · {}", format_bitrate(b))).unwrap_or_default();
-                format!("{source}{rate}{size} — copied")
-            }
-        };
-        if a.codec != AudioCodec::Copy && crate::encode::rules::is_atmos(&a.stream) {
-            value.push_str(" · Atmos objects lost (7.1 bed)");
-        }
-        let mut title = language(&a.language);
-        if a.default {
-            title.push_str(" · default");
-        }
-        g.add(&value_row(&title, &value));
-    }
-    g
-}
-
-/// Titlovi izlaza.
-fn subtitle_group(info: &MediaInfo, r: &plan::Resolved) -> adw::PreferencesGroup {
-    let d = info.duration.unwrap_or(0.0);
-    let kept: Vec<&plan::ResolvedSubtitle> = r.subtitles.iter().filter(|t| t.keep).collect();
-    let g = adw::PreferencesGroup::builder().title("Subtitles").description(plural(kept.len(), "track")).build();
-    if kept.is_empty() {
-        let why = if r.container == Container::Mp4 && !r.subtitles.is_empty() {
-            "MP4 can't hold the subtitles — MKV in Container › Format keeps them"
-        } else {
-            "Every subtitle track is dropped (Tracks)"
-        };
-        g.add(&value_row("No Subtitles", why));
-    }
-    for t in kept {
-        let size = super::preview::subtitle_bytes(t, d).map(|b| format!(" · ≈ {}", format_size(b as u64))).unwrap_or_default();
-        let value = if t.stream.codec == "mov_text" {
-            format!("SRT{size} — converted from TX3G")
-        } else {
-            let kind = if matches!(t.stream.codec.as_str(), "hdmv_pgs_subtitle" | "dvd_subtitle" | "dvb_subtitle") { " (image)" } else { "" };
-            format!("{}{kind}{size} — copied", crate::media::probe::codec_display(&t.stream.codec))
-        };
-        let mut title = language(&t.language);
-        if t.default {
-            title.push_str(" · default");
-        }
-        if t.forced {
-            title.push_str(" · forced");
-        }
-        if let Some(name) = t.title.as_deref().filter(|n| !n.is_empty()) {
-            title.push_str(&format!(" · {name}"));
-        }
-        g.add(&value_row(&title, &value));
+/// Grupa redova sa vrednostima (kartica Output).
+fn value_group(title: &str, description: &str, rows: Vec<(String, String)>) -> adw::PreferencesGroup {
+    let g = adw::PreferencesGroup::builder().title(title).description(description).build();
+    for (key, value) in rows {
+        g.add(&value_row(&key, &value));
     }
     g
 }

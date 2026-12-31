@@ -1,5 +1,4 @@
 mod analysis;
-mod details;
 mod disc_titles;
 mod dialogs;
 mod prefs_lists;
@@ -278,7 +277,7 @@ impl Window {
     /// Dugme stanja u headeru sadržaja: ✓ „System“ / i „1 note“ (neutralno) / ✗ „2 missing“.
     fn fill_system(&self, info: &SystemInfo) {
         let imp = self.imp();
-        let (text, class) = system_rows::summary(info);
+        let (text, class) = crate::report::system::summary(info);
         let (icon, label) = match class {
             "success" => ("emblem-ok-symbolic", "System".to_string()),
             "note" => ("dialog-information-symbolic", text),
@@ -290,7 +289,7 @@ impl Window {
             imp.system_button.remove_css_class(c);
         }
         imp.system_button.add_css_class(class);
-        imp.system_button.set_tooltip_text(Some(&format!("{} — System Check (Ctrl+I)", system_rows::tooltip(info))));
+        imp.system_button.set_tooltip_text(Some(&format!("{} — System Check (Ctrl+I)", crate::report::system::tooltip(info))));
     }
 
     fn show_system_dialog(&self) {
