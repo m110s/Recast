@@ -1,7 +1,7 @@
 ; Inno Setup 6 — Recast za Windows.
 ; Pravi ga CI (.github/workflows/windows.yml); ručno:
 ;   iscc /DAppVersion=0.1.0 /DStageDir=<folder sa recast.exe i bin\> /DOutputDir=<izlaz> recast.iss
-; StageDir: recast.exe, bin\ (ffmpeg, ffprobe, dovi_tool i
+; StageDir: recast.exe, bin\ (ffmpeg, ffprobe i
 ; DLL-ovi FFmpeg-a — app ih prvo traži tu) i licenses\.
 
 #ifndef AppVersion

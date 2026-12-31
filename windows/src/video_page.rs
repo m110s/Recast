@@ -490,8 +490,6 @@ fn dolby_vision_row(e: &Editor, s: &JobSettings, r: &plan::ResolvedVideo, engine
         Some(("HDR10 only — source is not HEVC", "Dolby Vision can be kept only from an HEVC source."))
     } else if v.fps_rational.is_none() {
         Some(("HDR10 only — frame rate unknown", "Keeping Dolby Vision needs the exact frame rate of the source."))
-    } else if system.is_some_and(|s| !s.dovi_tool) {
-        Some(("HDR10 only — dovi_tool missing", "Keeping Dolby Vision needs dovi_tool, which comes with Recast (System Check)."))
     } else if s.container == Some(Container::Mp4) {
         Some(("HDR10 only in MP4", "Dolby Vision is kept only in MKV (Output › Format)."))
     } else {

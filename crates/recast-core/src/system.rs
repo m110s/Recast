@@ -57,11 +57,12 @@ impl SystemInfo {
     pub fn detect() -> Self {
         let mut s = SystemInfo {
             threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
-            dovi_tool: find("dovi_tool").is_some(),
+            // Windows: ugrađeno (`encode::dovi`)
+            dovi_tool: cfg!(windows) || find("dovi_tool").is_some(),
             ..Default::default()
         };
         // „dovi_tool 2.3.4“ → „2.3.4“.
-        if s.dovi_tool {
+        if s.dovi_tool && !cfg!(windows) {
             s.dovi_version = run("dovi_tool", &["--version"]).and_then(|o| o.split_whitespace().nth(1).map(str::to_string));
         }
 
@@ -189,18 +190,18 @@ impl SystemInfo {
         });
 
         // Za Dolby Vision (Keep Dolby Vision u kartici Video) — bez njega izlaz je HDR10.
-        let dovi_ver = self.dovi_version.as_deref().map(|v| format!("available · {v}")).unwrap_or_else(|| "available".into());
+        let dovi_ver = match self.dovi_version.as_deref() {
+            _ if cfg!(windows) => "built in".into(),
+            Some(v) => format!("available · {v}"),
+            None => "available".into(),
+        };
         let (value, severity) = flag(
             self.dovi_tool,
             Warn,
             &dovi_ver,
-            if cfg!(windows) {
-                "missing — Dolby Vision can't be kept, the output is HDR10"
-            } else {
-                "missing — Dolby Vision can't be kept, the output is HDR10 (sudo pacman -S dovi-tool)"
-            },
+            "missing — Dolby Vision can't be kept, the output is HDR10 (sudo pacman -S dovi-tool)",
         );
-        v.push(Check { name: "dovi_tool", value, severity });
+        v.push(Check { name: if cfg!(windows) { "Dolby Vision" } else { "dovi_tool" }, value, severity });
 
         let cores = self.cores.map(|c| format!("{c} cores / ")).unwrap_or_default();
         let model = if self.cpu_model.is_empty() { String::new() } else { format!(" · {}", self.cpu_model) };

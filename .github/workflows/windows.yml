@@ -1,6 +1,6 @@
 name: Windows build
 
-# Windows verzija (windows/, GPUI): .exe + instalacija sa FFmpeg-om i dovi_tool-om.
+# Windows verzija (windows/, GPUI): .exe + instalacija sa FFmpeg-om.
 # Rezultat je u Actions › run › Artifacts (setup .exe i portable folder).
 on:
   push:
@@ -18,8 +18,6 @@ env:
   # Iste verzije kao u Flatpak-u
   FFMPEG_VERSION: "9.1"
   FFMPEG_SHA256: d010a19b78d5eae62dca8d4c7f195acd56dae8ed6fb85f72821edd9437da2898
-  DOVI_TOOL_VERSION: "2.3.4"
-  DOVI_TOOL_SHA256: 0d9733d311dfe49f9dca0c350f7e6d978182673d333c6f07f7365daf9e6c81eb
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -27,7 +25,7 @@ jobs:
     # bin\ i licenses\ jednom, za instalaciju i za testove
     runs-on: windows-latest
     steps:
-      - name: Download FFmpeg and dovi_tool
+      - name: Download FFmpeg
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -40,31 +38,24 @@ jobs:
             if ($got -ne $sha) { throw "Checksum mismatch for ${url}: $got" }
           }
           Get-Checked "https://github.com/GyanD/codexffmpeg/releases/download/$env:FFMPEG_VERSION/ffmpeg-$env:FFMPEG_VERSION-full_build-shared.zip" "$dl\ffmpeg.zip" $env:FFMPEG_SHA256
-          Get-Checked "https://github.com/quietvoid/dovi_tool/releases/download/$env:DOVI_TOOL_VERSION/dovi_tool-$env:DOVI_TOOL_VERSION-x86_64-pc-windows-msvc.zip" "$dl\dovi_tool.zip" $env:DOVI_TOOL_SHA256
-          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/quietvoid/dovi_tool/$env:DOVI_TOOL_VERSION/LICENSE" -OutFile "$dl\dovi_tool-LICENSE.txt"
           7z x -y "-o$dl\ffmpeg" "$dl\ffmpeg.zip" | Out-Null
-          7z x -y "-o$dl\dovi_tool" "$dl\dovi_tool.zip" | Out-Null
 
           $out = "$env:RUNNER_TEMP\tools"
-          New-Item -ItemType Directory -Force "$out\bin", "$out\licenses\FFmpeg", "$out\licenses\dovi_tool" | Out-Null
+          New-Item -ItemType Directory -Force "$out\bin", "$out\licenses\FFmpeg" | Out-Null
           $ff = Get-ChildItem "$dl\ffmpeg" -Directory | Select-Object -First 1
           # „shared“: ffmpeg i ffprobe dele DLL-ove (upola manje nego dva statička .exe-a)
           Copy-Item "$($ff.FullName)\bin\ffmpeg.exe", "$($ff.FullName)\bin\ffprobe.exe", "$($ff.FullName)\bin\*.dll" "$out\bin"
           Copy-Item "$($ff.FullName)\LICENSE*" "$out\licenses\FFmpeg\LICENSE.txt"
           Copy-Item "$($ff.FullName)\README*" "$out\licenses\FFmpeg\README.txt"
-          Copy-Item (Get-ChildItem -Recurse "$dl\dovi_tool" -Filter dovi_tool.exe | Select-Object -First 1).FullName "$out\bin"
-          Copy-Item "$dl\dovi_tool-LICENSE.txt" "$out\licenses\dovi_tool\LICENSE.txt"
 
           @"
-          Recast bundles these tools in the bin folder, unchanged:
+          Recast bundles FFmpeg in the bin folder, unchanged:
 
           FFmpeg $env:FFMPEG_VERSION (ffmpeg.exe, ffprobe.exe and their DLLs), GPL v3 build by gyan.dev,
           with SVT-AV1, x265, Opus, libvmaf, zimg and other libraries
             https://www.gyan.dev/ffmpeg/builds/  -  source: https://ffmpeg.org/download.html
-          dovi_tool $env:DOVI_TOOL_VERSION (dovi_tool.exe), MIT
-            https://github.com/quietvoid/dovi_tool
 
-          Their licenses are in the FFmpeg and dovi_tool folders.
+          Its license is in the FFmpeg folder.
           "@ | Set-Content -Encoding utf8 "$out\licenses\README.txt"
           Get-ChildItem -Recurse $out -File | Select-Object FullName, Length | Format-Table -AutoSize
 
@@ -73,7 +64,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $bin = "$env:RUNNER_TEMP\tools\bin"
-          foreach ($t in @('ffmpeg', '-version'), @('ffprobe', '-version'), @('dovi_tool', '--version')) {
+          foreach ($t in @('ffmpeg', '-version'), @('ffprobe', '-version')) {
             $out = & "$bin\$($t[0]).exe" $t[1]
             if ($LASTEXITCODE -ne 0) { throw "$($t[0]).exe does not run (exit $LASTEXITCODE)" }
             $out | Select-Object -First 1

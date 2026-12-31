@@ -178,6 +178,12 @@ fn save_error_log(main: &str, pre: &[(&str, String)]) {
 /// Ime procesa ispred glavnog + nit koja skuplja njegov stderr.
 type PreErr = Vec<(&'static str, std::thread::JoinHandle<String>)>;
 
+/// Windows: dovi_tool ne ume da piše u pipe, pa RPU obrađuje aplikacija istom bibliotekom.
+/// `RECAST_BUILTIN_DOVI` uključuje isto na Linux-u (testovi).
+fn built_in_dovi() -> bool {
+    cfg!(windows) || std::env::var_os("RECAST_BUILTIN_DOVI").is_some()
+}
+
 /// ffmpeg (HEVC tok) | dovi_tool → stdout dovi_tool-a ide glavnom ffmpeg-u.
 fn start_dovi(d: &DoviPipe, r: &Running) -> Result<(Input, PreErr), String> {
     let mut extract = crate::util::encode_priority(&mut crate::tools::command("ffmpeg"))
@@ -198,19 +204,12 @@ fn start_dovi(d: &DoviPipe, r: &Running) -> Result<(Input, PreErr), String> {
         }
         Err(format!("Could not start dovi_tool (needed to keep Dolby Vision): {e}"))
     };
-    // Windows nema `/dev/stdout`: dovi_tool piše u imenovani pipe, a nit ga prenosi glavnom
-    // ffmpeg-u (`Input::Pump`).
-    #[cfg(windows)]
-    let pipe = match crate::os::OutputPipe::create() {
-        Ok(p) => p,
-        Err(e) => return fail(r, e.to_string()),
-    };
-    #[cfg(windows)]
-    let args: Vec<&str> = d.convert.iter().map(|a| if a == "/dev/stdout" { pipe.path.as_str() } else { a }).collect();
-    #[cfg(not(windows))]
-    let args = &d.convert;
+    if built_in_dovi() {
+        let input = Input::Convert { hevc: ex_out, mode: d.mode, crop: d.crop };
+        return Ok((input, vec![("ffmpeg (HEVC extract)", ex_err)]));
+    }
     let mut convert = match crate::util::encode_priority(&mut crate::tools::command("dovi_tool"))
-        .args(args)
+        .args(&d.convert)
         .stdin(Stdio::from(ex_out))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -222,28 +221,15 @@ fn start_dovi(d: &DoviPipe, r: &Running) -> Result<(Input, PreErr), String> {
     let out = convert.stdout.take().ok_or("no stdout")?;
     let dt_err = collect(convert.stderr.take().ok_or("no stderr")?);
     crate::os::adopt(&convert);
-    #[cfg(windows)]
-    let input = {
-        // Ispis dovi_tool-a (nije video) se samo prazni; kraj ispisa = alat se završio.
-        let path = pipe.path.clone();
-        std::thread::spawn(move || {
-            let _ = std::io::copy(&mut { out }, &mut std::io::sink());
-            crate::os::OutputPipe::poke(&path);
-        });
-        Input::Pump(pipe)
-    };
-    #[cfg(not(windows))]
-    let input = Input::Direct(Stdio::from(out));
     r.pre.lock().unwrap().push(convert);
-    Ok((input, vec![("ffmpeg (HEVC extract)", ex_err), ("dovi_tool", dt_err)]))
+    Ok((Input::Direct(Stdio::from(out)), vec![("ffmpeg (HEVC extract)", ex_err), ("dovi_tool", dt_err)]))
 }
 
 /// Odakle glavni ffmpeg čita video.
 enum Input {
     Direct(Stdio),
-    /// Windows: izlaz dovi_tool-a iz imenovanog pipe-a, prenosi se u stdin ffmpeg-a.
-    #[cfg(windows)]
-    Pump(crate::os::OutputPipe),
+    /// Tok iz ffmpeg-a; RPU obrađuje nit u aplikaciji (`dovi::convert`) i piše u stdin.
+    Convert { hevc: std::process::ChildStdout, mode: u8, crop: bool },
 }
 
 /// Deo ukupnog napretka koji pripada jednom ffmpeg-u (DV: enkod pa spajanje).
@@ -278,13 +264,10 @@ fn run(
         Some(d) => start_dovi(d, r)?,
         None => (Input::Direct(Stdio::null()), Vec::new()),
     };
-    #[cfg(windows)]
-    let (stdin, pump) = match stdin {
+    let (stdin, hevc) = match stdin {
         Input::Direct(s) => (s, None),
-        Input::Pump(p) => (Stdio::piped(), Some(p)),
+        Input::Convert { hevc, mode, crop } => (Stdio::piped(), Some((hevc, mode, crop))),
     };
-    #[cfg(not(windows))]
-    let Input::Direct(stdin) = stdin;
     let mut child = crate::util::encode_priority(&mut crate::tools::command("ffmpeg"))
         .args(args)
         .stdin(stdin)
@@ -299,14 +282,9 @@ fn run(
             format!("Could not start ffmpeg: {e}")
         })?;
     crate::os::adopt(&child);
-    #[cfg(windows)]
-    if let (Some(pipe), Some(mut stdin)) = (pump, child.stdin.take()) {
-        std::thread::spawn(move || {
-            if let Ok(mut video) = pipe.connect() {
-                let _ = std::io::copy(&mut video, &mut stdin);
-            }
-        });
-    }
+    let converter = hevc.zip(child.stdin.take()).map(|((hevc, mode, crop), stdin)| {
+        std::thread::spawn(move || super::dovi::convert(hevc, stdin, mode, crop))
+    });
     let stdout = child.stdout.take().ok_or("no stdout")?;
     let stderr = child.stderr.take().ok_or("no stderr")?;
     *r.child.lock().unwrap() = Some(child);
@@ -366,6 +344,7 @@ fn run(
     }
     let pre_status: Vec<_> = r.pre.lock().unwrap().iter_mut().map(|c| c.wait()).collect();
     let pre_err: Vec<(&str, String)> = pre_err.into_iter().map(|(n, h)| (n, h.join().unwrap_or_default())).collect();
+    let convert_err = converter.and_then(|c| c.join().unwrap_or(Err("The Dolby Vision conversion crashed".into())).err());
     if r.is_cancelled() {
         return Err("Cancelled".into());
     }
@@ -377,6 +356,9 @@ fn run(
     match status {
         Some(Ok(s)) if s.success() => {
             // Glavni ffmpeg je uspeo, ali tok videa je možda prekinut ranije.
+            if let Some(e) = convert_err {
+                return Err(if e.is_empty() { "The video would be incomplete".into() } else { e });
+            }
             for ((name, err), st) in pre_err.iter().zip(&pre_status) {
                 if !st.as_ref().is_ok_and(|s| s.success()) {
                     let t = tail(err);
@@ -427,8 +409,8 @@ mod tests {
         (p, out)
     }
 
-    /// `cargo test -p recast-core real_encode -- --ignored` (treba ffmpeg i dovi_tool; radi i u
-    /// CI-ju na Windows-u, gde lanac za Dolby Vision ide preko imenovanog pipe-a).
+    /// `cargo test -p recast-core real_encode -- --ignored` (treba ffmpeg, na Linux-u i dovi_tool;
+    /// radi i u CI-ju na Windows-u, sa ugrađenom obradom Dolby Vision-a).
     #[test]
     #[ignore]
     fn real_encode_dolby_vision() {

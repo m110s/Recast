@@ -295,7 +295,7 @@ pub fn analysis_report(input: &Input) -> Report {
         tip(if dv.profile == 5 {
             "The RPU is copied as is. Profile 5 has no HDR10 base layer — without Dolby Vision support players show wrong colors."
         } else {
-            "dovi_tool converts the RPU like profile 8.1 (the enhancement layer and its residual data are dropped — ffmpeg alone would keep them) and sets the active area (L5) to the cropped picture. The base layer is HDR10 with mastering display and MaxCLL, so players without AV1 Dolby Vision play HDR10."
+            "The RPU is converted like profile 8.1 (the enhancement layer and its residual data are dropped — ffmpeg alone would keep them) and sets the active area (L5) to the cropped picture. The base layer is HDR10 with mastering display and MaxCLL, so players without AV1 Dolby Vision play HDR10."
         });
     } else if let Some(dv) = info.and_then(|i| i.primary_video()).and_then(|v| v.hdr.dolby_vision.clone()) {
         let hdr10 = dv.profile != 5;

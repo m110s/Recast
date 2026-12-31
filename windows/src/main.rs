@@ -113,6 +113,9 @@ impl AppView {
         let subscriptions = vec![
             // Prati Windows light/dark podešavanje dok aplikacija radi
             cx.observe_window_appearance(window, |this: &mut Self, window, cx| this.apply_theme(window, cx)),
+            // Fokusiran element više nije na ekranu (npr. tabela Tracks posle Ctrl+4):
+            // bez ovoga prečice prozora ne rade do sledećeg klika
+            cx.on_focus_lost(window, |this: &mut Self, window, cx| this.focus.focus(window, cx)),
             cx.observe(&session, |this: &mut Self, session, cx| {
                 // ✓ u Files tabu za otvorene videe
                 let known = session.read(cx).known_paths();

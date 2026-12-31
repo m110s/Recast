@@ -10,8 +10,8 @@ Releases have an installer (`Recast-<version>-setup.exe`, for the current user w
 administrator rights or for all users) and a portable folder (`Recast-<version>-portable.zip`).
 GitHub Actions also builds both on every push (Actions › Windows build › Artifacts).
 
-FFmpeg (ffmpeg, ffprobe) and dovi_tool are in `bin\`, their licenses in `licenses\`. Nothing
-else needs to be installed. Settings are kept in `%APPDATA%\recast`, the frame cache and the
+FFmpeg (ffmpeg, ffprobe) is in `bin\`, its license in `licenses\`. Nothing else needs to be
+installed; Dolby Vision metadata is converted by the app itself (the `dolby_vision` library). Settings are kept in `%APPDATA%\recast`, the frame cache and the
 window state in `%LOCALAPPDATA%\recast`; they stay after uninstalling.
 
 ## GPU encoder

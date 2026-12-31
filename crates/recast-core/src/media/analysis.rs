@@ -1221,7 +1221,8 @@ mod tests {
         let gop = ["-g", "7", "-keyint_min", "7", "-sc_threshold", "0"];
         run(&[&["-f", "lavfi", "-i", "testsrc2=s=640x360:r=24000/1001:d=40", "-c:v", "libx264", "-crf", "18"][..], &gop, &[f]].concat());
         run(&["-ss", "11", "-i", f, "-t", "8", "-c", "copy", c]);
-        run(&["-i", c, "-t", "6", "-c:v", "libx264", "-qp", "0", e]);
+        // Isto trajanje kao u `find_quality` (inače bi se poslednji kadar reference ponavljao).
+        run(&["-i", c, "-t", &format!("{SAMPLE_SECS}"), "-c:v", "libx264", "-qp", "0", e]);
         let v = vmaf(&enc, &cut, None, 640, 4, &Cancel::default()).unwrap();
         let _ = fs::remove_dir_all(&dir);
         assert!(v > 99.0, "VMAF {v}");

@@ -51,7 +51,7 @@ Windows 10 or 11, 64-bit. From the [latest release](https://github.com/m110s/Rec
 - `Recast-<version>-setup.exe` — installer, for the current user without administrator rights or for all users
 - `Recast-<version>-portable.zip` — unpack and run `recast.exe`
 
-Both include FFmpeg and dovi_tool. The installer is not signed, so SmartScreen may warn the first time:
+Both include FFmpeg. The installer is not signed, so SmartScreen may warn the first time:
 *More info › Run anyway*. The GPU encoder is offered when a test encode on your graphics card works
 (*System check* in Settings). Details: [windows/README.md](windows/README.md).
 
@@ -109,7 +109,8 @@ See [windows/README.md](windows/README.md). The logic shared by both versions is
 
 Recast runs [FFmpeg](https://ffmpeg.org) (with [SVT-AV1](https://gitlab.com/AOMediaCodec/SVT-AV1),
 [x265](https://www.x265.org), [Opus](https://opus-codec.org), [libvmaf](https://github.com/Netflix/vmaf) and
-[zimg](https://github.com/sekrit-twc/zimg)) and [dovi_tool](https://github.com/quietvoid/dovi_tool).
+[zimg](https://github.com/sekrit-twc/zimg)) and [dovi_tool](https://github.com/quietvoid/dovi_tool)
+(on Windows its library is built into the app).
 The Flatpak and the Windows packages bundle them; their licenses are in `/app/share/licenses` (Flatpak)
 and in the `licenses` folder (Windows).
 

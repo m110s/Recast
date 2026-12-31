@@ -79,6 +79,9 @@ pub struct EncodePlan {
 pub struct DoviPipe {
     pub extract: Vec<String>,
     pub convert: Vec<String>,
+    /// Isto za ugrađenu obradu (`dovi::convert`, Windows).
+    pub mode: u8,
+    pub crop: bool,
 }
 
 /// Kako se Dolby Vision zadržava (razrešeno u `resolve`).
@@ -633,6 +636,8 @@ pub fn build(info: &MediaInfo, s: &JobSettings, output: PathBuf) -> Result<Encod
                 "-".into(),
             ],
             convert,
+            mode: dk.mode,
+            crop: v.crop.is_some(),
         }
     });
     let video_tmp = dovi.as_ref().map(|_| PathBuf::from(format!("{}.video.part", output.display())));

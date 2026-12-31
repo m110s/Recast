@@ -1,5 +1,5 @@
 //! Settings › About: ikonica, ime, verzija, autori, licenca. Windows instalacija nosi i
-//! FFmpeg i dovi_tool (bin\), pa su navedeni sa svojim licencama (licenses\).
+//! FFmpeg (bin\), pa su navedeni sa svojim licencama (licenses\).
 
 use crate::fluent::{Fluent, glyph, icon};
 use crate::settings_ui::{Card, Section, about_card, links};
@@ -44,8 +44,8 @@ pub fn sections(f: &Fluent) -> Vec<Section> {
                 Card::new(glyph(icon::VIDEO), "FFmpeg, SVT-AV1, x265, Opus and VMAF")
                     .about("Read, measure and encode the video; come with Recast")
                     .control(links("ffmpeg", FFMPEG)),
-                Card::new(glyph(icon::VIDEO), "dovi_tool")
-                    .about("Converts the Dolby Vision metadata; comes with Recast")
+                Card::new(glyph(icon::VIDEO), "dolby_vision")
+                    .about("Library from dovi_tool that converts the Dolby Vision metadata")
                     .control(links("dovi-tool", DOVI_TOOL)),
             ],
         ),
