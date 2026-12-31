@@ -49,6 +49,14 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.32.0" date="2026-12-31">
+      <description>
+        <ul>
+          <li>Recast is now also available for Windows, with the same analysis, suggestions and queue</li>
+          <li>The analysis, encoding and output code moved to a library shared by both versions; the Linux app works as before</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.31.0" date="2026-12-30">
       <description>
         <ul>

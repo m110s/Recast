@@ -5,7 +5,7 @@ exclude = ["windows"]
 
 [package]
 name = "recast"
-version = "0.31.0"
+version = "0.32.0"
 edition = "2024"
 rust-version = "1.85"
 description = "AV1 / HEVC video converter for movies and TV series (GTK4 / libadwaita)"

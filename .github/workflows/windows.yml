@@ -1,0 +1,176 @@
+name: Windows build
+
+# Windows verzija (windows/, GPUI): .exe + instalacija sa FFmpeg-om i dovi_tool-om.
+# Rezultat je u Actions › run › Artifacts (setup .exe i portable folder).
+on:
+  push:
+    branches: [master]
+    paths:
+      - "windows/**"
+      - "crates/**"
+      - ".github/workflows/windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Iste verzije kao u Flatpak-u
+  FFMPEG_VERSION: "9.1"
+  FFMPEG_SHA256: d010a19b78d5eae62dca8d4c7f195acd56dae8ed6fb85f72821edd9437da2898
+  DOVI_TOOL_VERSION: "2.3.4"
+  DOVI_TOOL_SHA256: 0d9733d311dfe49f9dca0c350f7e6d978182673d333c6f07f7365daf9e6c81eb
+  CARGO_TERM_COLOR: always
+
+jobs:
+  tools:
+    # bin\ i licenses\ jednom, za instalaciju i za testove
+    runs-on: windows-latest
+    steps:
+      - name: Download FFmpeg and dovi_tool
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $dl = "$env:RUNNER_TEMP\dl"
+          New-Item -ItemType Directory -Force $dl | Out-Null
+          function Get-Checked([string]$url, [string]$file, [string]$sha) {
+            Invoke-WebRequest -Uri $url -OutFile $file
+            $got = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
+            if ($got -ne $sha) { throw "Checksum mismatch for ${url}: $got" }
+          }
+          Get-Checked "https://github.com/GyanD/codexffmpeg/releases/download/$env:FFMPEG_VERSION/ffmpeg-$env:FFMPEG_VERSION-full_build-shared.zip" "$dl\ffmpeg.zip" $env:FFMPEG_SHA256
+          Get-Checked "https://github.com/quietvoid/dovi_tool/releases/download/$env:DOVI_TOOL_VERSION/dovi_tool-$env:DOVI_TOOL_VERSION-x86_64-pc-windows-msvc.zip" "$dl\dovi_tool.zip" $env:DOVI_TOOL_SHA256
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/quietvoid/dovi_tool/$env:DOVI_TOOL_VERSION/LICENSE" -OutFile "$dl\dovi_tool-LICENSE.txt"
+          7z x -y "-o$dl\ffmpeg" "$dl\ffmpeg.zip" | Out-Null
+          7z x -y "-o$dl\dovi_tool" "$dl\dovi_tool.zip" | Out-Null
+
+          $out = "$env:RUNNER_TEMP\tools"
+          New-Item -ItemType Directory -Force "$out\bin", "$out\licenses\FFmpeg", "$out\licenses\dovi_tool" | Out-Null
+          $ff = Get-ChildItem "$dl\ffmpeg" -Directory | Select-Object -First 1
+          # „shared“: ffmpeg i ffprobe dele DLL-ove (upola manje nego dva statička .exe-a)
+          Copy-Item "$($ff.FullName)\bin\ffmpeg.exe", "$($ff.FullName)\bin\ffprobe.exe", "$($ff.FullName)\bin\*.dll" "$out\bin"
+          Copy-Item "$($ff.FullName)\LICENSE*" "$out\licenses\FFmpeg\LICENSE.txt"
+          Copy-Item "$($ff.FullName)\README*" "$out\licenses\FFmpeg\README.txt"
+          Copy-Item (Get-ChildItem -Recurse "$dl\dovi_tool" -Filter dovi_tool.exe | Select-Object -First 1).FullName "$out\bin"
+          Copy-Item "$dl\dovi_tool-LICENSE.txt" "$out\licenses\dovi_tool\LICENSE.txt"
+
+          @"
+          Recast bundles these tools in the bin folder, unchanged:
+
+          FFmpeg $env:FFMPEG_VERSION (ffmpeg.exe, ffprobe.exe and their DLLs), GPL v3 build by gyan.dev,
+          with SVT-AV1, x265, Opus, libvmaf, zimg and other libraries
+            https://www.gyan.dev/ffmpeg/builds/  -  source: https://ffmpeg.org/download.html
+          dovi_tool $env:DOVI_TOOL_VERSION (dovi_tool.exe), MIT
+            https://github.com/quietvoid/dovi_tool
+
+          Their licenses are in the FFmpeg and dovi_tool folders.
+          "@ | Set-Content -Encoding utf8 "$out\licenses\README.txt"
+          Get-ChildItem -Recurse $out -File | Select-Object FullName, Length | Format-Table -AutoSize
+
+      - name: Check the tools
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = "$env:RUNNER_TEMP\tools\bin"
+          foreach ($t in @('ffmpeg', '-version'), @('ffprobe', '-version'), @('dovi_tool', '--version')) {
+            $out = & "$bin\$($t[0]).exe" $t[1]
+            if ($LASTEXITCODE -ne 0) { throw "$($t[0]).exe does not run (exit $LASTEXITCODE)" }
+            $out | Select-Object -First 1
+          }
+          $enc = (& "$bin\ffmpeg.exe" -v error -encoders) -join "`n"
+          foreach ($e in 'libsvtav1', 'libx265', 'libopus', 'flac', 'av1_amf', 'av1_nvenc', 'av1_qsv') {
+            if ($enc -notmatch "\b$e\b") { throw "FFmpeg has no encoder $e" }
+          }
+          $fil = (& "$bin\ffmpeg.exe" -v error -filters) -join "`n"
+          foreach ($f in 'libvmaf', 'xpsnr', 'zscale', 'tonemap', 'cropdetect', 'idet', 'bwdif') {
+            if ($fil -notmatch "\b$f\b") { throw "FFmpeg has no filter $f" }
+          }
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: tools
+          path: ${{ runner.temp }}/tools
+          retention-days: 3
+
+  installer:
+    needs: tools
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows -> target
+          cache-on-failure: true
+
+      - name: Build recast.exe
+        working-directory: windows
+        run: cargo build --release --locked
+
+      - uses: actions/download-artifact@v5
+        with:
+          name: tools
+          path: ${{ runner.temp }}/stage
+
+      - name: Stage files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = "$env:RUNNER_TEMP\stage"
+          Copy-Item windows\target\release\recast.exe $stage
+          Copy-Item LICENSE "$stage\licenses\Recast-LICENSE.txt"
+          Get-ChildItem -Recurse $stage -File | Select-Object FullName, Length | Format-Table -AutoSize
+
+      - name: Build installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress | Out-Null
+          }
+          $version = (Select-String -Path windows\Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $tag = "$version-$($env:GITHUB_SHA.Substring(0, 7))"
+          "BUILD_TAG=$tag" >> $env:GITHUB_ENV
+          & $iscc "/DAppVersion=$version" "/DBuildTag=$tag" "/DStageDir=$env:RUNNER_TEMP\stage" "/DOutputDir=$env:RUNNER_TEMP\dist" windows\installer\recast.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          Get-ChildItem "$env:RUNNER_TEMP\dist"
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: Recast-${{ env.BUILD_TAG }}-setup
+          path: ${{ runner.temp }}/dist/*.exe
+          compression-level: 0
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: Recast-${{ env.BUILD_TAG }}-portable
+          path: ${{ runner.temp }}/stage
+
+  core-tests:
+    # recast-core je zajednički sa Linux verzijom — da li testovi prolaze i na Windows-u, i pravi
+    # enkodi sa upakovanim alatima (Dolby Vision lanac, pauza, prekid, analiza sa VMAF-om)
+    needs: tools
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v5
+        with:
+          name: tools
+          path: ${{ runner.temp }}/tools
+      - name: recast-core tests
+        run: cargo test --locked -p recast-core
+      - name: Real encodes and analysis
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          $env:PATH = "$env:RUNNER_TEMP\tools\bin;$env:PATH"
+          $env:RECAST_TEST_FILE = "$PWD\crates\recast-core\tests\data\dolby-vision.mkv"
+          $env:RECAST_TEST_FULL = "1"
+          cargo test --locked -p recast-core -- --ignored --nocapture --test-threads 1 real_encode vmaf_aligned real_file
+          if ($LASTEXITCODE -ne 0) { throw "tests failed" }

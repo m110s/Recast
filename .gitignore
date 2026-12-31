@@ -1,4 +1,5 @@
 /target
+/windows/target
 /flatpak/.flatpak-builder
 /flatpak/builddir
 /flatpak/repo

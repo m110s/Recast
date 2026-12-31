@@ -175,6 +175,7 @@
                     "path": "..",
                     "skip": [
                         "target",
+                        "windows",
                         ".git",
                         "flatpak/.flatpak-builder",
                         "flatpak/builddir",

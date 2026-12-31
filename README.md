@@ -4,7 +4,7 @@
 
 <h1 align="center">Recast</h1>
 
-<p align="center">AV1 / HEVC video converter for movies and TV series on the GNOME desktop — Rust, GTK4 and libadwaita.</p>
+<p align="center">AV1 / HEVC video converter for movies and TV series — GTK4 / libadwaita on Linux, a native Windows app with GPUI, one Rust core.</p>
 
 An alternative to HandBrake with the focus on **automatic analysis of the source** and **suggested settings**:
 every value is a suggestion you can see and change.
@@ -16,7 +16,7 @@ every value is a suggestion you can see and change.
 - **Source analysis** — black bar (crop) detection with variable aspect ratio warnings, interlace detection,
   noise measurement (→ film grain synthesis), a short test encode for the size and time estimate,
   and an optional VMAF-based quality search (SDR).
-- **Encoders** — SVT-AV1 (with Variance Boost), x265 (HEVC) and AV1 on the GPU through VAAPI;
+- **Encoders** — SVT-AV1 (with Variance Boost), x265 (HEVC) and AV1 on the GPU (VAAPI on Linux; AMD AMF, NVIDIA NVENC or Intel Quick Sync on Windows);
   *Auto* picks the GPU for clean sources and SVT-AV1 for grainy ones.
 - **HDR** — HDR10 metadata is carried over; Dolby Vision can be kept as AV1 profile 10.1 (needs `dovi_tool`).
 - **Tracks** — per-track Copy / Opus / FLAC, downmix, language, title, default and forced flags;
@@ -44,7 +44,18 @@ every value is a suggestion you can see and change.
   </tr>
 </table>
 
-## Install (Flatpak)
+## Install on Windows
+
+Windows 10 or 11, 64-bit. From the [latest release](https://github.com/m110s/Recast/releases/latest):
+
+- `Recast-<version>-setup.exe` — installer, for the current user without administrator rights or for all users
+- `Recast-<version>-portable.zip` — unpack and run `recast.exe`
+
+Both include FFmpeg and dovi_tool. The installer is not signed, so SmartScreen may warn the first time:
+*More info › Run anyway*. The GPU encoder is offered when a test encode on your graphics card works
+(*System check* in Settings). Details: [windows/README.md](windows/README.md).
+
+## Install on Linux (Flatpak)
 
 The easiest way: a Flatpak bundle from the [Releases](https://github.com/m110s/Recast/releases) page.
 It includes everything the app needs (ffmpeg with SVT-AV1, x265, Opus, libvmaf and zimg, plus dovi_tool);
@@ -63,7 +74,7 @@ A newer version is installed the same way, over the old one. Remove: `flatpak un
 Notes: the GPU encoder (VAAPI) uses the graphics drivers from Flathub (tested with AMD / Mesa); settings are kept in
 `~/.var/app/rs.recast.Recast/`; *Open in Player* uses the system default player.
 
-## Requirements (building from source)
+## Requirements (building the Linux version from source)
 
 - GTK 4.22+ and libadwaita 1.9+
 - `ffmpeg` with libsvtav1, libx265, libopus, libvmaf and zimg (`zscale`)
@@ -90,11 +101,23 @@ Install system-wide into `/usr/local`: `./install.sh` (asks for sudo itself) · 
 `./flatpak/build.sh --install` builds a Flatpak with its own ffmpeg, SVT-AV1, x265, libvmaf and dovi_tool
 (needs `flatpak-builder`, the GNOME 51 SDK and the rust-stable SDK extension).
 
+### Windows
+
+See [windows/README.md](windows/README.md). The logic shared by both versions is in `crates/recast-core`.
+
+## Third-party software
+
+Recast runs [FFmpeg](https://ffmpeg.org) (with [SVT-AV1](https://gitlab.com/AOMediaCodec/SVT-AV1),
+[x265](https://www.x265.org), [Opus](https://opus-codec.org), [libvmaf](https://github.com/Netflix/vmaf) and
+[zimg](https://github.com/sekrit-twc/zimg)) and [dovi_tool](https://github.com/quietvoid/dovi_tool).
+The Flatpak and the Windows packages bundle them; their licenses are in `/app/share/licenses` (Flatpak)
+and in the `licenses` folder (Windows).
+
 ## Status
 
 A personal project, **vibe-coded with [Claude](https://claude.ai)**.
 
-Developed and tested on Arch Linux (AMD Ryzen, AMD Radeon RX 9060 XT).
+Developed and tested on Arch Linux (AMD Ryzen, AMD Radeon RX 9060 XT); the Windows version is new.
 It works for the author's everyday use; expect rough edges elsewhere.
 
 ## Credits

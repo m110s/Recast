@@ -397,7 +397,69 @@ fn run(
 
 #[cfg(test)]
 mod tests {
-    use super::tail;
+    use super::{Event, Running, start, tail};
+    use crate::{
+        encode::plan::{self, EncodePlan},
+        media::probe::{MediaInfo, probe},
+        queue::settings::JobSettings,
+    };
+    use std::path::Path;
+
+    /// Mali sintetički HEVC sa Dolby Vision-om (P8.1, 5 s, AC-3) — nije deo nijednog filma.
+    const DV: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/dolby-vision.mkv");
+
+    /// Pravi enkod do kraja; `during` dobija proces i napredak.
+    fn encode(name: &str, s: &JobSettings, mut during: impl FnMut(&Running, f64)) -> (EncodePlan, Result<MediaInfo, String>) {
+        let info = probe(Path::new(DV)).expect("ffprobe");
+        let dir = std::env::temp_dir().join(format!("recast-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = plan::build(&info, s, dir.join(name)).unwrap();
+        let (running, rx) = start(p.args.clone(), p.duration, p.fps, p.dovi.clone(), p.mux.clone().zip(p.video_tmp.clone()));
+        let result = loop {
+            match rx.recv_blocking().expect("kraj enkoda") {
+                Event::Progress(pr) => during(&running, pr.fraction),
+                Event::Finished(r) => break r,
+            }
+        };
+        assert!(p.video_tmp.as_ref().is_none_or(|f| !f.exists()), "privremeni video je obrisan");
+        let out = result.map(|()| probe(&p.part).expect("ffprobe izlaza"));
+        let _ = std::fs::remove_file(&p.part);
+        (p, out)
+    }
+
+    /// `cargo test -p recast-core real_encode -- --ignored` (treba ffmpeg i dovi_tool; radi i u
+    /// CI-ju na Windows-u, gde lanac za Dolby Vision ide preko imenovanog pipe-a).
+    #[test]
+    #[ignore]
+    fn real_encode_dolby_vision() {
+        let s = JobSettings { dolby_vision: Some(true), preset: Some(10), ..Default::default() };
+        let (p, out) = encode("dv.mkv", &s, |_, _| ());
+        assert!(p.dovi.is_some() && p.mux.is_some());
+        let out = out.unwrap();
+        let v = out.primary_video().unwrap();
+        assert_eq!(v.codec, "av1");
+        assert!(v.hdr.dolby_vision.is_some(), "{:?}", v.hdr);
+        assert!(out.duration.is_some_and(|d| (d - 5.0).abs() < 0.2), "{:?}", out.duration);
+        assert_eq!(out.audio.len(), 1);
+    }
+
+    #[test]
+    #[ignore]
+    fn real_encode_pause_and_cancel() {
+        let s = JobSettings { preset: Some(4), ..Default::default() };
+        let mut paused = false;
+        let (_, out) = encode("pause.mkv", &s, |r, _| {
+            if !std::mem::replace(&mut paused, true) {
+                assert!(r.pause() && r.is_paused());
+                std::thread::sleep(std::time::Duration::from_millis(700));
+                assert!(r.resume() && !r.is_paused());
+            }
+        });
+        let out = out.unwrap();
+        assert!(paused && out.primary_video().unwrap().hdr.dolby_vision.is_none());
+        let (_, out) = encode("cancel.mkv", &s, |r, _| r.cancel());
+        assert!(out.is_err());
+    }
 
     #[test]
     fn tail_skips_svt_memory_report() {

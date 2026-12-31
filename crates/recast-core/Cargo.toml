@@ -1,6 +1,6 @@
 [package]
 name = "recast-core"
-version = "0.31.0"
+version = "0.32.0"
 edition = "2024"
 rust-version = "1.85"
 description = "Recast core: source analysis, Auto rules, FFmpeg command building and runner (no UI)"

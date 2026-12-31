@@ -7,7 +7,7 @@ use super::bluray::{self, Disc};
 
 use crate::util::natural_cmp;
 
-const VIDEO_EXT: &[&str] = &[
+pub const VIDEO_EXT: &[&str] = &[
     "mkv", "mp4", "m4v", "m2ts", "mts", "ts", "avi", "webm", "mov", "mpg", "mpeg", "vob", "wmv",
     "flv",
 ];

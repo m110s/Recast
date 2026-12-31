@@ -724,7 +724,7 @@ dependencies = [
 
 [[package]]
 name = "recast"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "async-channel",
  "dirs",
@@ -738,7 +738,7 @@ dependencies = [
 
 [[package]]
 name = "recast-core"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "async-channel",
  "chrono",

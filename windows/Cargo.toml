@@ -1,0 +1,49 @@
+[package]
+name = "recast-windows"
+version = "0.32.0"
+edition = "2021"
+description = "Recast for Windows (GPUI Kit UI over recast-core)"
+license = "GPL-3.0-or-later"
+
+# Svoj workspace i svoj Cargo.lock: GPUI stek ne ulazi u Linux/Flatpak build
+[workspace]
+
+[[bin]]
+name = "recast"
+path = "src/main.rs"
+
+[dependencies]
+recast-core = { path = "../crates/recast-core" }
+# Pinned exactly: GPUI APIs move between releases (same as the other apps)
+gpui-kit = "=1.0.0"
+rfd = "0.15"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+notify = "6"
+dirs = "5"
+async-channel = "2"
+image = { version = "0.25", default-features = false, features = ["png"] }
+smallvec = "1"
+
+[build-dependencies]
+# Ikonica i VERSIONINFO u .exe (build.rs; na Linuxu ne radi ništa)
+embed-resource = "3"
+
+[target.'cfg(windows)'.dependencies]
+winapi = { version = "0.3", features = ["winuser", "winreg", "shellapi", "fileapi", "dwmapi", "windef", "minwindef", "winbase", "winnt"] }
+raw-window-handle = "0.6"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+
+[profile.dev]
+opt-level = 1
+# Small test builds: file and line in a backtrace, no debug info for the ~870 GPUI
+# dependencies
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
