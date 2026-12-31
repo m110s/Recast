@@ -310,7 +310,7 @@ fn general_page(mark: Rc<dyn Fn()>) -> adw::PreferencesPage {
     let appearance = group("Appearance", None);
     appearance.add(&crate::theme_picker::theme_picker(cfg.color_scheme.name(), |theme| {
         let scheme = ColorScheme::from_name(theme);
-        scheme.apply();
+        crate::apply_color_scheme(scheme);
         settings::update(|s| s.color_scheme = scheme);
     }));
     page.add(&appearance);

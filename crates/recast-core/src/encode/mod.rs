@@ -21,9 +21,106 @@ pub enum EncoderKind {
     /// HEVC (H.265), libx265.
     #[serde(rename = "x265")]
     X265,
-    /// AV1 na GPU-u (VAAPI, `av1_vaapi`) — brzo, bez film grain-a / tune / VB.
+    /// AV1 na GPU-u — brzo, bez film grain-a / tune / VB. Linux: VAAPI (`av1_vaapi`);
+    /// Windows: AMF / NVENC / Quick Sync, prema tome koji prođe probni enkod (`GpuApi`).
+    /// Ime u podešavanjima i kalibraciji ostaje `vaapi-av1` na oba sistema.
     #[serde(rename = "vaapi-av1")]
     VaapiAv1,
+}
+
+/// Kojim putem GPU enkoduje AV1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GpuApi {
+    Vaapi,
+    /// AMD (Windows).
+    Amf,
+    /// NVIDIA (Windows).
+    Nvenc,
+    /// Intel (Windows).
+    Qsv,
+}
+
+impl GpuApi {
+    /// Kandidati na ovom sistemu, redom kojim se probaju.
+    pub const CANDIDATES: &[GpuApi] =
+        if cfg!(windows) { &[GpuApi::Nvenc, GpuApi::Amf, GpuApi::Qsv] } else { &[GpuApi::Vaapi] };
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Vaapi => "VAAPI",
+            Self::Amf => "AMF",
+            Self::Nvenc => "NVENC",
+            Self::Qsv => "Quick Sync",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Vaapi => "VAAPI (GPU) — AV1",
+            Self::Amf => "AMD AMF (GPU) — AV1",
+            Self::Nvenc => "NVIDIA NVENC (GPU) — AV1",
+            Self::Qsv => "Intel Quick Sync (GPU) — AV1",
+        }
+    }
+
+    pub fn ffmpeg_name(self) -> &'static str {
+        match self {
+            Self::Vaapi => "av1_vaapi",
+            Self::Amf => "av1_amf",
+            Self::Nvenc => "av1_nvenc",
+            Self::Qsv => "av1_qsv",
+        }
+    }
+
+    /// ffmpeg argumenti za konstantan kvalitet. `qp` je svuda AV1 qindex 0–255, pa ista
+    /// podrazumevana vrednost važi za sva četiri. Sve sa `:v` — opcije bez specifikatora
+    /// važe za SVE enkodere (`-global_quality` obara libopus).
+    pub fn video_args(self, qp: u8, slow: bool, keyint: u32) -> Vec<String> {
+        let qp = qp.to_string();
+        let mut a: Vec<String> = Vec::new();
+        let mut add = |k: &str, v: &str| a.extend([k.to_string(), v.to_string()]);
+        match self {
+            Self::Vaapi => {
+                add("-init_hw_device", &format!("vaapi=va:{}", crate::system::vaapi_render_device()));
+                add("-filter_hw_device", "va");
+                add("-c:v", "av1_vaapi");
+                add("-rc_mode:v", "CQP");
+                add("-global_quality:v", &qp);
+                // Bez `:v` bi `-compression_level` menjao i libopus / FLAC.
+                add("-compression_level:v", if slow { "7" } else { "1" });
+            }
+            Self::Amf => {
+                add("-c:v", "av1_amf");
+                add("-usage:v", "transcoding");
+                add("-quality:v", if slow { "quality" } else { "speed" });
+                add("-rc:v", "cqp");
+                add("-qp_i:v", &qp);
+                add("-qp_p:v", &qp);
+                add("-qp_b:v", &qp);
+            }
+            Self::Nvenc => {
+                add("-c:v", "av1_nvenc");
+                add("-preset:v", if slow { "p6" } else { "p4" });
+                add("-tune:v", "hq");
+                add("-rc:v", "constqp");
+                add("-qp:v", &qp);
+            }
+            Self::Qsv => {
+                add("-c:v", "av1_qsv");
+                add("-preset:v", if slow { "slow" } else { "medium" });
+                // `-q` = AV_CODEC_FLAG_QSCALE → CQP, 0–255 za AV1.
+                add("-q:v", &qp);
+            }
+        }
+        add("-g:v", &keyint.to_string());
+        a
+    }
+
+    /// Kraj filtera pred enkoder: format, a za VAAPI i slanje na GPU.
+    pub fn upload(self, ten_bit: bool) -> String {
+        let format = if ten_bit { "format=p010" } else { "format=nv12" };
+        if self == Self::Vaapi { format!("{format},hwupload") } else { format.into() }
+    }
 }
 
 /// VAAPI preseti: `compression_level` 1 (brzo) / 7 (sporije, ~3% manje). Merenje na
@@ -42,7 +139,7 @@ impl EncoderKind {
         match self {
             Self::SvtAv1 => "SVT-AV1",
             Self::X265 => "x265",
-            Self::VaapiAv1 => "VAAPI",
+            Self::VaapiAv1 => crate::system::gpu_api().label(),
         }
     }
 
@@ -59,7 +156,7 @@ impl EncoderKind {
         match self {
             Self::SvtAv1 => "libsvtav1",
             Self::X265 => "libx265",
-            Self::VaapiAv1 => "av1_vaapi",
+            Self::VaapiAv1 => crate::system::gpu_api().ffmpeg_name(),
         }
     }
 
@@ -72,7 +169,7 @@ impl EncoderKind {
         match self {
             Self::SvtAv1 => 63,
             Self::X265 => 51,
-            // VAAPI CQP: `-global_quality` = AV1 qindex 0–255.
+            // CQP: AV1 qindex 0–255.
             Self::VaapiAv1 => 255,
         }
     }
@@ -133,7 +230,7 @@ impl EncoderKind {
         }
     }
 
-    /// Ime parametra kvaliteta: „CRF“ (SVT / x265) ili „QP“ (VAAPI CQP, 0–255).
+    /// Ime parametra kvaliteta: „CRF“ (SVT / x265) ili „QP“ (GPU CQP, 0–255).
     pub fn quality_name(self) -> &'static str {
         if self.is_hw() { "QP" } else { "CRF" }
     }
@@ -153,7 +250,7 @@ impl EncoderKind {
         match self {
             Self::SvtAv1 => "SVT-AV1 — AV1",
             Self::X265 => "x265 — HEVC (H.265)",
-            Self::VaapiAv1 => "VAAPI (GPU) — AV1",
+            Self::VaapiAv1 => crate::system::gpu_api().display_name(),
         }
     }
 }
@@ -237,7 +334,7 @@ impl Encoder for SvtAv1 {
     }
 }
 
-/// AV1 na GPU-u kroz VAAPI (AMD VCN / Intel). Konstantan kvalitet = `-rc_mode CQP
+/// AV1 na GPU-u (argumenti: `GpuApi::video_args`). VAAPI: konstantan kvalitet = `-rc_mode CQP
 /// -global_quality <qindex>` (av1_vaapi nema `-qp`; drajver na RX 9060 XT nema ICQ).
 /// `-init_hw_device` je globalna opcija i radi i posle `-i`, pa komandu dele pravi enkod i
 /// probni enkodi; slika ide na GPU preko `hwupload` na kraju filtera (`VideoJob::encode_filter`).
@@ -248,31 +345,13 @@ pub struct VaapiAv1;
 
 impl Encoder for VaapiAv1 {
     fn video_args(&self, p: &VideoParams) -> Vec<String> {
-        vec![
-            "-init_hw_device".into(),
-            format!("vaapi=va:{}", crate::system::vaapi_render_device()),
-            "-filter_hw_device".into(),
-            "va".into(),
-            "-c:v".into(),
-            "av1_vaapi".into(),
-            // Sve sa `:v` — opcije bez specifikatora važe za SVE enkodere: `-global_quality`
-            // obara libopus („Quality-based encoding not supported“), a `-compression_level`
-            // bi menjao i libopus / FLAC.
-            "-rc_mode:v".into(),
-            "CQP".into(),
-            "-global_quality:v".into(),
-            p.crf.to_string(),
-            "-compression_level:v".into(),
-            if p.preset >= 1 { "7" } else { "1" }.into(),
-            "-g:v".into(),
-            p.keyint.to_string(),
-        ]
+        crate::system::gpu_api().video_args(p.crf, p.preset >= 1, p.keyint)
     }
 }
 
 /// Filter koji sliku sa CPU-a šalje GPU enkoderu (10-bit → p010, 8-bit → nv12).
 pub fn hw_upload(ten_bit: bool) -> String {
-    format!("format={},hwupload", if ten_bit { "p010" } else { "nv12" })
+    crate::system::gpu_api().upload(ten_bit)
 }
 
 /// libx265 kroz ffmpeg. HDR10: boje + mastering display + MaxCLL u `-x265-params`.

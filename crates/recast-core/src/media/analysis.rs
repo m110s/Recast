@@ -13,7 +13,7 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -313,7 +313,7 @@ const CANCELLED: &str = "Cancelled";
 
 /// ffmpeg do kraja; vraća stderr. Proces se ubija čim se zatraži prekid.
 fn ffmpeg(args: &[String], cancel: &Cancel) -> Result<String, String> {
-    let mut child = crate::util::background(&mut Command::new("ffmpeg"))
+    let mut child = crate::util::background(&mut crate::tools::command("ffmpeg"))
         .args(["-hide_banner", "-nostdin", "-y"])
         .args(args)
         .stdin(Stdio::null())
@@ -505,7 +505,7 @@ pub fn measure_noise(info: &MediaInfo) -> Result<Noise, String> {
     // Tačka: (fina, krupna) na izvoru, pa veća od te dve na prikazanoj slici (HDR).
     type Point = (Option<f64>, Option<f64>, Option<f64>);
     let measure = |t: f64| -> Point {
-        let out = crate::util::background(&mut Command::new("ffmpeg"))
+        let out = crate::util::background(&mut crate::tools::command("ffmpeg"))
             .args(["-v", "error", "-nostdin", "-ss", &format!("{t:.3}"), "-i"])
             .arg(source_input(info))
             .args(["-filter_complex", &graph, "-map", "[out]", "-fps_mode", "passthrough"])
@@ -1020,8 +1020,9 @@ fn next_crf(known: &[(u8, f64)], target: f64, lo: Option<u8>, hi: Option<u8>, mi
 fn with_crf_no_grain(args: &[String], crf: u8) -> Vec<String> {
     let mut out = args.to_vec();
     for i in 0..out.len() {
-        // CRF (SVT / x265) ili QP (VAAPI: `-global_quality:v`).
-        if (out[i] == "-crf" || out[i] == "-global_quality:v") && i + 1 < out.len() {
+        // CRF (SVT / x265) ili QP (GPU: VAAPI / NVENC / Quick Sync / AMF).
+        const QUALITY: [&str; 7] = ["-crf", "-global_quality:v", "-qp:v", "-q:v", "-qp_i:v", "-qp_p:v", "-qp_b:v"];
+        if QUALITY.contains(&out[i].as_str()) && i + 1 < out.len() {
             out[i + 1] = crf.to_string();
         }
         if out[i] == "-svtav1-params" && i + 1 < out.len() {
@@ -1212,7 +1213,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("recast-vmaf-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let (film, cut, enc) = (dir.join("film.mkv"), dir.join("cut.mkv"), dir.join("enc.mkv"));
-        let run = |args: &[&str]| assert!(Command::new("ffmpeg").args(["-v", "error", "-y"]).args(args).status().unwrap().success());
+        let run = |args: &[&str]| assert!(crate::tools::command("ffmpeg").args(["-v", "error", "-y"]).args(args).status().unwrap().success());
         // Kao `find_quality`: isečak kopiran iz „filma“ (originalna vremena), pa test enkod.
         let (f, c, e) = (film.to_str().unwrap(), cut.to_str().unwrap(), enc.to_str().unwrap());
         // Ključni kadar na 7 kadrova → isečak od 5 s počinje na „necelom“ ms, pa su njegova

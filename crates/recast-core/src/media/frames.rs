@@ -5,7 +5,6 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    process::Command,
     time::UNIX_EPOCH,
 };
 
@@ -252,7 +251,7 @@ impl FramePlan {
             s = self.stream,
             disp = self.display_filter
         );
-        let out = crate::util::background(&mut Command::new("ffmpeg"))
+        let out = crate::util::background(&mut crate::tools::command("ffmpeg"))
             .args(["-hide_banner", "-nostdin", "-nostats", "-loglevel", "info"])
             .args(["-ss", &format!("{time:.3}"), "-i"])
             .arg(crate::media::bluray::input(&self.path))
@@ -299,8 +298,14 @@ fn even(v: u32) -> u32 {
     v + (v & 1)
 }
 
+/// ~/.cache/recast, na Windows-u %LOCALAPPDATA%\recast\cache.
+fn cache_root() -> PathBuf {
+    let dir = dirs::cache_dir().unwrap_or_default().join("recast");
+    if cfg!(windows) { dir.join("cache") } else { dir }
+}
+
 /// Ključ keša: putanja + veličina + mtime + verzija (FNV-1a, stabilan između verzija Rust-a).
-pub(crate) fn cache_dir_for(path: &Path) -> PathBuf {
+pub fn cache_dir_for(path: &Path) -> PathBuf {
     let meta = fs::metadata(path).ok();
     let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
     let mtime = meta
@@ -314,7 +319,7 @@ pub(crate) fn cache_dir_for(path: &Path) -> PathBuf {
         h ^= b as u64;
         h = h.wrapping_mul(0x100000001b3);
     }
-    gtk::glib::user_cache_dir().join("recast").join("frames").join(format!("{h:016x}"))
+    cache_root().join("frames").join(format!("{h:016x}"))
 }
 
 #[cfg(test)]

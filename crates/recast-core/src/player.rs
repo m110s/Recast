@@ -6,7 +6,6 @@
 
 use std::path::Path;
 
-use gtk::{gio, glib, prelude::*};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,7 +46,7 @@ impl Player {
     }
 
     pub fn installed(self) -> bool {
-        self.program().is_none_or(|p| glib::find_program_in_path(p).is_some())
+        self.program().is_none_or(|p| find(p).is_some())
     }
 
     /// Plejer kreće od prikazanog kadra.
@@ -67,9 +66,40 @@ impl Player {
     }
 }
 
+/// Podrazumevani plejer sistema: ime i otvaranje daje aplikacija (GTK preko GIO-a,
+/// Windows preko ljuske) — logika ne zna za UI biblioteke.
+pub struct SystemPlayer {
+    pub name: fn() -> Option<String>,
+    pub open: fn(&Path),
+}
+
+static SYSTEM: std::sync::OnceLock<SystemPlayer> = std::sync::OnceLock::new();
+
+/// Poziva se jednom, pri startu aplikacije.
+pub fn set_system_player(p: SystemPlayer) {
+    let _ = SYSTEM.set(p);
+}
+
 /// Ime podrazumevanog plejera za MKV („MPVg“), za oznaku u Preferences.
 pub fn system_default_name() -> Option<String> {
-    gio::AppInfo::default_for_type("video/x-matroska", false).map(|a| a.display_name().to_string())
+    SYSTEM.get().and_then(|s| (s.name)())
+}
+
+/// Program plejera. Windows: instalacioni folderi (VLC i MPVg ne ulaze u PATH), pa PATH.
+fn find(bin: &str) -> Option<std::path::PathBuf> {
+    if cfg!(windows) {
+        let at = |var: &str, rest: &str| std::env::var_os(var).map(|v| std::path::PathBuf::from(v).join(rest));
+        let known = match bin {
+            "vlc" => vec![at("ProgramFiles", r"VideoLAN\VLC\vlc.exe"), at("ProgramFiles(x86)", r"VideoLAN\VLC\vlc.exe")],
+            "mpvg" => vec![at("LOCALAPPDATA", r"Programs\MPVg\mpvg.exe"), at("ProgramFiles", r"MPVg\mpvg.exe")],
+            "mpv" => vec![at("ProgramFiles", r"mpv\mpv.exe"), at("LOCALAPPDATA", r"Programs\mpv\mpv.exe")],
+            _ => vec![],
+        };
+        if let Some(p) = known.into_iter().flatten().find(|p| p.is_file()) {
+            return Some(p);
+        }
+    }
+    crate::tools::find(bin)
 }
 
 /// Otvori fajl u izabranom plejeru, od `time` sekundi kad plejer to ume.
@@ -78,10 +108,11 @@ pub fn open(path: &Path, time: f64) {
     let path = &crate::media::bluray::playable(path);
     let player = Player::current();
     let mut cmd = match player.program() {
-        Some(p) => std::process::Command::new(p),
+        Some(p) => std::process::Command::new(find(p).unwrap_or_else(|| p.into())),
         None => {
-            let uri = gio::File::for_path(path).uri();
-            let _ = gio::AppInfo::launch_default_for_uri(&uri, None::<&gio::AppLaunchContext>);
+            if let Some(s) = SYSTEM.get() {
+                (s.open)(path);
+            }
             return;
         }
     };

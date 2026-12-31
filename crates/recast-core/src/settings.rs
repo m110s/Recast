@@ -11,7 +11,6 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-use gtk::glib;
 use serde::{Deserialize, Serialize};
 
 use crate::{catalog, encode::EncoderKind};
@@ -40,14 +39,6 @@ impl ColorScheme {
             "dark" => Self::Dark,
             _ => Self::Auto,
         }
-    }
-
-    pub fn apply(self) {
-        adw::StyleManager::default().set_color_scheme(match self {
-            Self::Light => adw::ColorScheme::ForceLight,
-            Self::Auto => adw::ColorScheme::Default,
-            Self::Dark => adw::ColorScheme::ForceDark,
-        });
     }
 }
 
@@ -424,9 +415,9 @@ pub fn update(f: impl FnOnce(&mut Settings)) {
     }
 }
 
-/// ~/.config/recast (settings.toml, bookmarks.json).
+/// ~/.config/recast, na Windows-u %APPDATA%\recast (settings.toml, bookmarks.json).
 pub fn config_dir() -> PathBuf {
-    glib::user_config_dir().join("recast")
+    dirs::config_dir().unwrap_or_default().join("recast")
 }
 
 fn file() -> PathBuf {

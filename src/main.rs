@@ -1,29 +1,22 @@
-// Katalog jezika iz mkv-processor-a (doslovna kopija; encoding deo se ne koristi).
-#[allow(dead_code)]
-mod catalog;
-mod catalog_iso639_3;
 mod config;
-mod encode;
-mod media;
-mod player;
 mod queue;
-mod recent;
-mod settings;
 mod sidebar;
-mod speed;
-mod system;
 mod theme_picker;
-mod util;
 mod window;
 mod window_state;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
 
+// Logika bez UI-ja, zajednička sa Windows verzijom (`windows/`).
+use recast_core::{catalog, encode, media, player, recent, settings, speed, system, util};
+
 use window::Window;
 
 fn main() -> glib::ExitCode {
     gio::resources_register_include!("recast.gresource").expect("GResource nije registrovan");
+
+    player::set_system_player(player::SystemPlayer { name: system_player_name, open: open_system_player });
 
     let app = adw::Application::builder()
         .application_id(config::APP_ID)
@@ -53,7 +46,7 @@ fn main() -> glib::ExitCode {
         app.set_accels_for_action("win.next-video", &["<Alt>Page_Down"]);
         app.set_accels_for_action("win.sidebar-tab::queue", &["<Alt>3"]);
         // Spisak u Keyboard Shortcuts: src/window/dialogs.rs.
-        settings::get().color_scheme.apply();
+        apply_color_scheme(settings::get().color_scheme);
     });
 
     app.connect_activate(|app| main_window(app).present());
@@ -72,4 +65,23 @@ fn main_window(app: &adw::Application) -> Window {
     app.active_window()
         .and_downcast::<Window>()
         .unwrap_or_else(|| Window::new(app))
+}
+
+/// Ime podrazumevanog plejera za MKV („MPVg“), za „System Default (…)“.
+fn system_player_name() -> Option<String> {
+    gio::AppInfo::default_for_type("video/x-matroska", false).map(|a| a.display_name().to_string())
+}
+
+fn open_system_player(path: &std::path::Path) {
+    let uri = gio::File::for_path(path).uri();
+    let _ = gio::AppInfo::launch_default_for_uri(&uri, None::<&gio::AppLaunchContext>);
+}
+
+pub fn apply_color_scheme(scheme: settings::ColorScheme) {
+    use settings::ColorScheme::*;
+    adw::StyleManager::default().set_color_scheme(match scheme {
+        Light => adw::ColorScheme::ForceLight,
+        Auto => adw::ColorScheme::Default,
+        Dark => adw::ColorScheme::ForceDark,
+    });
 }

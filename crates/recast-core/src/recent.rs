@@ -6,7 +6,6 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use gtk::glib;
 use serde::{Deserialize, Serialize};
 
 /// Recent ▾ ima pretragu, pa lista može da bude duža.
@@ -62,14 +61,10 @@ impl RecentEntry {
     }
 }
 
-/// ~/.local/state/recast (zajedničko za recent.json i window.json).
+/// ~/.local/state/recast, na Windows-u %LOCALAPPDATA%\recast (recent.json, window.json…).
 pub fn state_dir() -> PathBuf {
-    // XDG_STATE_HOME ili ~/.local/state (glib::user_state_dir traži noviji glib feature).
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| glib::home_dir().join(".local/state"));
-    base.join("recast")
+    let base = if cfg!(windows) { dirs::data_local_dir() } else { dirs::state_dir() };
+    base.unwrap_or_default().join("recast")
 }
 
 fn file() -> PathBuf {
@@ -157,15 +152,15 @@ pub fn exists(path: &Path) -> bool {
 }
 
 fn relative_day(unix: i64) -> String {
-    let (Ok(then), Ok(now)) = (glib::DateTime::from_unix_local(unix), glib::DateTime::now_local()) else {
+    use chrono::{DateTime, Local};
+    let Some(then) = DateTime::from_timestamp(unix, 0).map(|t| t.with_timezone(&Local)) else {
         return String::new();
     };
-    let day = |d: &glib::DateTime| d.year() as i64 * 400 + d.day_of_year() as i64;
-    match day(&now) - day(&then) {
-        0 => "today".into(),
+    match (Local::now().date_naive() - then.date_naive()).num_days() {
+        ..=0 => "today".into(),
         1 => "yesterday".into(),
         n @ 2..=6 => format!("{n} days ago"),
-        _ => then.format("%b %e").map(|s| s.to_string()).unwrap_or_default(),
+        _ => then.format("%b %-d").to_string(),
     }
 }
 

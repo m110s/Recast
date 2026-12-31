@@ -4,7 +4,6 @@ use std::{
     collections::HashMap,
     fmt,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use serde::Deserialize;
@@ -224,7 +223,7 @@ pub fn probe(path: &Path) -> Result<MediaInfo, ProbeError> {
 }
 
 fn run_ffprobe(args: &[&str], path: &Path) -> Result<Vec<u8>, ProbeError> {
-    let out = Command::new("ffprobe")
+    let out = crate::tools::command("ffprobe")
         .args(args)
         .arg("-i")
         .arg(crate::media::bluray::input(path))

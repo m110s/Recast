@@ -1,8 +1,9 @@
 //! Provera sistema pri startu: šta ffmpeg na ovoj mašini ume, GPU, CPU, RAM.
 
-use std::process::Command;
-
-use gtk::glib;
+use crate::{
+    encode::GpuApi,
+    tools::{command, find},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
@@ -32,9 +33,12 @@ pub struct SystemInfo {
     pub xpsnr: bool,
     pub zscale: bool,
     pub opus: bool,
+    /// ffmpeg ima bar jedan GPU AV1 enkoder za ovaj sistem.
     pub vaapi_encoder: bool,
     /// Probni AV1 enkod na GPU-u: `None` = nema render uređaja (`/dev/dri/renderD*`).
     pub vaapi_gpu: Option<bool>,
+    /// Windows: enkoder na kom je probni enkod uspeo.
+    pub gpu_api: Option<GpuApi>,
     /// Uređaj na kom je probni enkod uspeo („/dev/dri/renderD128“).
     pub vaapi_device: Option<String>,
     /// I 10-bit (p010) prolazi.
@@ -53,7 +57,7 @@ impl SystemInfo {
     pub fn detect() -> Self {
         let mut s = SystemInfo {
             threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
-            dovi_tool: glib::find_program_in_path("dovi_tool").is_some(),
+            dovi_tool: find("dovi_tool").is_some(),
             ..Default::default()
         };
         // „dovi_tool 2.3.4“ → „2.3.4“.
@@ -82,7 +86,17 @@ impl SystemInfo {
 
         // Pravi probni enkod (5 kadrova 640×360, ~70 ms) umesto vainfo-a (libva-utils
         // često nije instaliran): prolazi samo ako GPU i drajver stvarno enkoduju AV1.
-        if s.vaapi_encoder {
+        if cfg!(windows) {
+            let encoders = run("ffmpeg", &["-hide_banner", "-encoders"]).unwrap_or_default();
+            let built: Vec<GpuApi> =
+                GpuApi::CANDIDATES.iter().copied().filter(|a| encoders.contains(a.ffmpeg_name())).collect();
+            s.vaapi_encoder = !built.is_empty();
+            if s.vaapi_encoder {
+                s.gpu_api = built.into_iter().find(|a| gpu_encodes(*a, false));
+                s.vaapi_gpu = Some(s.gpu_api.is_some());
+                s.vaapi_10bit = s.gpu_api.is_some_and(|a| gpu_encodes(a, true));
+            }
+        } else if s.vaapi_encoder {
             let mut nodes: Vec<String> = std::fs::read_dir("/dev/dri")
                 .map(|d| {
                     d.flatten()
@@ -102,28 +116,8 @@ impl SystemInfo {
             }
         }
 
-        if let Ok(cpu) = std::fs::read_to_string("/proc/cpuinfo") {
-            let field = |key: &str| {
-                cpu.lines()
-                    .find(|l| l.starts_with(key))
-                    .and_then(|l| l.split_once(':'))
-                    .map(|(_, v)| v.trim().to_string())
-            };
-            s.cpu_model = field("model name").unwrap_or_default();
-            s.cores = field("cpu cores").and_then(|c| c.parse().ok());
-        }
-        if let Ok(mem) = std::fs::read_to_string("/proc/meminfo") {
-            let kb = |key: &str| {
-                mem.lines()
-                    .find(|l| l.starts_with(key))
-                    .and_then(|l| l.split_whitespace().nth(1))
-                    .and_then(|v| v.parse::<u64>().ok())
-                    .unwrap_or(0)
-                    * 1024
-            };
-            s.ram_total = kb("MemTotal:");
-            s.ram_available = kb("MemAvailable:");
-        }
+        (s.cpu_model, s.cores) = crate::os::cpu();
+        (s.ram_total, s.ram_available) = crate::os::memory();
         s
     }
 
@@ -160,14 +154,18 @@ impl SystemInfo {
         let (value, severity) = flag(self.opus, Warn, "available", "missing — audio is copied (FLAC when downmixed) instead of Opus");
         v.push(Check { name: "Opus", value, severity });
 
-        // VAAPI koristi tek budući profil „Fast HW“ — bez njega ništa ne fali, pa je
-        // to samo informacija (ne „note“ u headeru).
+        // Bez GPU enkodera ništa ne fali, pa je to samo informacija (ne „note“ u headeru).
+        let bits = if self.vaapi_10bit { "8- and 10-bit" } else { "8-bit only" };
         let (value, severity) = match (self.vaapi_encoder, self.vaapi_gpu) {
+            (false, _) if cfg!(windows) => ("FFmpeg built without a GPU AV1 encoder — the GPU encoder is unavailable".to_string(), Info),
             (false, _) => ("ffmpeg built without av1_vaapi — the GPU encoder is unavailable".to_string(), Info),
+            (true, Some(true)) if cfg!(windows) => {
+                let api = self.gpu_api.unwrap_or(GpuApi::Amf).display_name();
+                (format!("{} · test encode OK · {bits}", api.trim_end_matches(" (GPU) — AV1")), Ok)
+            }
             (true, Some(true)) => (
                 format!(
-                    "test encode OK · {} · {} — Video › Encoder › VAAPI (GPU)",
-                    if self.vaapi_10bit { "8- and 10-bit" } else { "8-bit only" },
+                    "test encode OK · {bits} · {} — Video › Encoder › VAAPI (GPU)",
                     self.vaapi_device.as_deref().unwrap_or("GPU").trim_start_matches("/dev/dri/")
                 ),
                 Ok,
@@ -175,16 +173,17 @@ impl SystemInfo {
             (true, Some(false)) => ("test encode failed — the GPU/driver cannot encode AV1, the GPU encoder is unavailable".to_string(), Info),
             (true, None) => ("no GPU render device (/dev/dri/renderD*) — the GPU encoder is unavailable".to_string(), Info),
         };
-        v.push(Check { name: "VAAPI AV1", value, severity });
+        v.push(Check { name: if cfg!(windows) { "GPU AV1" } else { "VAAPI AV1" }, value, severity });
 
         // Open in Player: izbor u Preferences › General › Player — samo informacija.
         let player = crate::player::Player::current();
         v.push(Check {
             name: "Player",
             value: format!(
-                "{} — {} (Preferences › General › Player)",
+                "{} — {} ({} › General › Player)",
                 player.label(),
-                if player.seeks() { "opens at the shown frame" } else { "opens at the beginning" }
+                if player.seeks() { "opens at the shown frame" } else { "opens at the beginning" },
+                if cfg!(windows) { "Settings" } else { "Preferences" }
             ),
             severity: Info,
         });
@@ -195,7 +194,11 @@ impl SystemInfo {
             self.dovi_tool,
             Warn,
             &dovi_ver,
-            "missing — Dolby Vision can't be kept, the output is HDR10 (sudo pacman -S dovi-tool)",
+            if cfg!(windows) {
+                "missing — Dolby Vision can't be kept, the output is HDR10"
+            } else {
+                "missing — Dolby Vision can't be kept, the output is HDR10 (sudo pacman -S dovi-tool)"
+            },
         );
         v.push(Check { name: "dovi_tool", value, severity });
 
@@ -227,6 +230,10 @@ const OPUS: u8 = 16;
 
 /// Zapamti rezultat provere sistema (`rules::auto_encoder`, audio bez libopus-a).
 pub fn remember(info: &SystemInfo) {
+    if let Some(api) = info.gpu_api {
+        let i = GpuApi::CANDIDATES.iter().position(|a| *a == api).unwrap_or(0);
+        GPU_API.store(i as u8, std::sync::atomic::Ordering::Relaxed);
+    }
     let mut caps = CHECKED;
     if info.vaapi_gpu == Some(true) && info.vaapi_10bit {
         caps |= GPU;
@@ -237,6 +244,29 @@ pub fn remember(info: &SystemInfo) {
         }
     }
     CAPS.store(caps, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Indeks u `GpuApi::CANDIDATES` — onaj na kom je probni enkod uspeo.
+static GPU_API: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// GPU enkoder ovog sistema (pre provere: prvi kandidat).
+pub fn gpu_api() -> GpuApi {
+    let i = GPU_API.load(std::sync::atomic::Ordering::Relaxed) as usize;
+    GpuApi::CANDIDATES.get(i).copied().unwrap_or(GpuApi::Vaapi)
+}
+
+/// Probni enkod istim argumentima kao pravi (Windows).
+fn gpu_encodes(api: GpuApi, ten_bit: bool) -> bool {
+    command("ffmpeg")
+        .args(["-v", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=25:d=0.4", "-vf"])
+        .arg(api.upload(ten_bit))
+        .args(api.video_args(80, false, 25))
+        .args(["-f", "null", "-"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|st| st.success())
 }
 
 /// Bit dostupnosti; `None` dok provera sistema nije gotova.
@@ -292,7 +322,7 @@ pub fn vaapi_render_device() -> String {
 
 /// Probni AV1 VAAPI enkod (5 kadrova 640×360 — minimalna širina AMD VCN-a je 320).
 fn vaapi_encodes(device: &str, format: &str) -> bool {
-    Command::new("ffmpeg")
+    command("ffmpeg")
         .args(["-v", "error", "-nostdin", "-init_hw_device"])
         .arg(format!("vaapi=va:{device}"))
         .args(["-filter_hw_device", "va", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=25:d=0.2", "-vf"])
@@ -307,7 +337,7 @@ fn vaapi_encodes(device: &str, format: &str) -> bool {
 
 /// Izlaz programa samo ako se uspešno završio (stdout, ili stderr ako je stdout prazan).
 fn run(program: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(program).args(args).output().ok()?;
+    let out = command(program).args(args).output().ok()?;
     if !out.status.success() {
         return None;
     }

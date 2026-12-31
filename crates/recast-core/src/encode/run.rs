@@ -1,6 +1,6 @@
 //! Pokretanje ffmpeg-a u posebnoj niti. Napredak (`-progress pipe:1`) i kraj stižu
 //! UI niti preko `async_channel`; prekid ubija proces (`Running::cancel`).
-//! Pauza = `SIGSTOP`, nastavak = `SIGCONT` (`kill`): ffmpeg i SVT niti stoje, sve
+//! Pauza = `SIGSTOP`, nastavak = `SIGCONT` (Windows: `NtSuspendProcess`): ffmpeg i SVT niti stoje, sve
 //! ostaje u memoriji, enkod nastavlja tačno odatle.
 //!
 //! Dolby Vision (`DoviPipe`): pre glavnog ffmpeg-a rade ffmpeg (HEVC tok) | dovi_tool
@@ -11,7 +11,7 @@
 use super::plan::DoviPipe;
 use std::{
     io::{BufRead, BufReader, Read},
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -64,9 +64,9 @@ impl Running {
         }
     }
 
-    /// `SIGSTOP` ffmpeg-u; `false` ako proces još ne postoji ili signal nije prošao.
+    /// Zaustavi ffmpeg; `false` ako proces još ne postoji ili signal nije prošao.
     pub fn pause(&self) -> bool {
-        let ok = self.signal("STOP");
+        let ok = self.signal(true);
         if ok {
             self.paused.store(true, Ordering::Relaxed);
         }
@@ -74,7 +74,7 @@ impl Running {
     }
 
     pub fn resume(&self) -> bool {
-        let ok = self.signal("CONT");
+        let ok = self.signal(false);
         if ok {
             self.paused.store(false, Ordering::Relaxed);
         }
@@ -85,18 +85,10 @@ impl Running {
         self.paused.load(Ordering::Relaxed)
     }
 
-    fn signal(&self, sig: &str) -> bool {
+    fn signal(&self, stop: bool) -> bool {
         let Some(pid) = self.child.lock().unwrap().as_ref().map(|c| c.id()) else { return false };
-        let pids: Vec<String> =
-            std::iter::once(pid).chain(self.pre.lock().unwrap().iter().map(|c| c.id())).map(|p| p.to_string()).collect();
-        Command::new("kill")
-            .arg(format!("-{sig}"))
-            .args(&pids)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
+        let pids: Vec<u32> = std::iter::once(pid).chain(self.pre.lock().unwrap().iter().map(|c| c.id())).collect();
+        crate::os::suspend(&pids, stop)
     }
 
     /// Prioritet iz Preferences za procese koji već rade (sve niti). Vraća `false` kad
@@ -187,8 +179,8 @@ fn save_error_log(main: &str, pre: &[(&str, String)]) {
 type PreErr = Vec<(&'static str, std::thread::JoinHandle<String>)>;
 
 /// ffmpeg (HEVC tok) | dovi_tool → stdout dovi_tool-a ide glavnom ffmpeg-u.
-fn start_dovi(d: &DoviPipe, r: &Running) -> Result<(Stdio, PreErr), String> {
-    let mut extract = crate::util::encode_priority(&mut Command::new("ffmpeg"))
+fn start_dovi(d: &DoviPipe, r: &Running) -> Result<(Input, PreErr), String> {
+    let mut extract = crate::util::encode_priority(&mut crate::tools::command("ffmpeg"))
         .args(&d.extract)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -198,26 +190,60 @@ fn start_dovi(d: &DoviPipe, r: &Running) -> Result<(Stdio, PreErr), String> {
     let ex_out = extract.stdout.take().ok_or("no stdout")?;
     let ex_err = collect(extract.stderr.take().ok_or("no stderr")?);
     r.pre.lock().unwrap().push(extract);
-    let mut convert = match crate::util::encode_priority(&mut Command::new("dovi_tool"))
-        .args(&d.convert)
+    crate::os::adopt(r.pre.lock().unwrap().last().unwrap());
+    let fail = |r: &Running, e: String| {
+        for c in r.pre.lock().unwrap().iter_mut() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        Err(format!("Could not start dovi_tool (needed to keep Dolby Vision): {e}"))
+    };
+    // Windows nema `/dev/stdout`: dovi_tool piše u imenovani pipe, a nit ga prenosi glavnom
+    // ffmpeg-u (`Input::Pump`).
+    #[cfg(windows)]
+    let pipe = match crate::os::OutputPipe::create() {
+        Ok(p) => p,
+        Err(e) => return fail(r, e.to_string()),
+    };
+    #[cfg(windows)]
+    let args: Vec<&str> = d.convert.iter().map(|a| if a == "/dev/stdout" { pipe.path.as_str() } else { a }).collect();
+    #[cfg(not(windows))]
+    let args = &d.convert;
+    let mut convert = match crate::util::encode_priority(&mut crate::tools::command("dovi_tool"))
+        .args(args)
         .stdin(Stdio::from(ex_out))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
     {
         Ok(c) => c,
-        Err(e) => {
-            for c in r.pre.lock().unwrap().iter_mut() {
-                let _ = c.kill();
-                let _ = c.wait();
-            }
-            return Err(format!("Could not start dovi_tool (needed to keep Dolby Vision): {e}"));
-        }
+        Err(e) => return fail(r, e.to_string()),
     };
     let out = convert.stdout.take().ok_or("no stdout")?;
     let dt_err = collect(convert.stderr.take().ok_or("no stderr")?);
+    crate::os::adopt(&convert);
+    #[cfg(windows)]
+    let input = {
+        // Ispis dovi_tool-a (nije video) se samo prazni; kraj ispisa = alat se završio.
+        let path = pipe.path.clone();
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut { out }, &mut std::io::sink());
+            crate::os::OutputPipe::poke(&path);
+        });
+        Input::Pump(pipe)
+    };
+    #[cfg(not(windows))]
+    let input = Input::Direct(Stdio::from(out));
     r.pre.lock().unwrap().push(convert);
-    Ok((Stdio::from(out), vec![("ffmpeg (HEVC extract)", ex_err), ("dovi_tool", dt_err)]))
+    Ok((input, vec![("ffmpeg (HEVC extract)", ex_err), ("dovi_tool", dt_err)]))
+}
+
+/// Odakle glavni ffmpeg čita video.
+enum Input {
+    Direct(Stdio),
+    /// Windows: izlaz dovi_tool-a iz imenovanog pipe-a, prenosi se u stdin ffmpeg-a.
+    #[cfg(windows)]
+    Pump(crate::os::OutputPipe),
 }
 
 /// Deo ukupnog napretka koji pripada jednom ffmpeg-u (DV: enkod pa spajanje).
@@ -250,9 +276,16 @@ fn run(
 ) -> Result<u64, String> {
     let (stdin, pre_err) = match dovi {
         Some(d) => start_dovi(d, r)?,
-        None => (Stdio::null(), Vec::new()),
+        None => (Input::Direct(Stdio::null()), Vec::new()),
     };
-    let mut child = crate::util::encode_priority(&mut Command::new("ffmpeg"))
+    #[cfg(windows)]
+    let (stdin, pump) = match stdin {
+        Input::Direct(s) => (s, None),
+        Input::Pump(p) => (Stdio::piped(), Some(p)),
+    };
+    #[cfg(not(windows))]
+    let Input::Direct(stdin) = stdin;
+    let mut child = crate::util::encode_priority(&mut crate::tools::command("ffmpeg"))
         .args(args)
         .stdin(stdin)
         .stdout(Stdio::piped())
@@ -265,6 +298,15 @@ fn run(
             }
             format!("Could not start ffmpeg: {e}")
         })?;
+    crate::os::adopt(&child);
+    #[cfg(windows)]
+    if let (Some(pipe), Some(mut stdin)) = (pump, child.stdin.take()) {
+        std::thread::spawn(move || {
+            if let Ok(mut video) = pipe.connect() {
+                let _ = std::io::copy(&mut video, &mut stdin);
+            }
+        });
+    }
     let stdout = child.stdout.take().ok_or("no stdout")?;
     let stderr = child.stderr.take().ok_or("no stderr")?;
     *r.child.lock().unwrap() = Some(child);

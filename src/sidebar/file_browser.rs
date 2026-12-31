@@ -2295,7 +2295,7 @@ mod tests {
         let r = paste_items(&sources[..2], &src, ClipOp::Cut);
         assert!(r.iter().all(|x| matches!(x, PasteResult::Skipped(..))));
 
-        let r = paste_items(&[src.clone()], &src.join("x"), ClipOp::Copy);
+        let r = paste_items(std::slice::from_ref(&src), &src.join("x"), ClipOp::Copy);
         assert!(matches!(&r[0], PasteResult::Failed(..)));
 
         let moved = dir.join("moved");

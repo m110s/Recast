@@ -533,7 +533,7 @@ pub fn source_dir(input: &Path) -> PathBuf {
 
 /// Ime izvora bez ekstenzije i bez postojećeg `_(N)` sufiksa („Film_(2)“ → „Film“).
 /// Blu-ray `.m2ts` → ime diska (`bluray::source_stem`), ne „00013“.
-pub(crate) fn clean_stem(input: &Path) -> String {
+pub fn clean_stem(input: &Path) -> String {
     if let Some(name) = crate::media::bluray::source_stem(input) {
         return name;
     }

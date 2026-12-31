@@ -19,46 +19,14 @@ pub fn encode_priority(cmd: &mut std::process::Command) -> &mut std::process::Co
     with_priority(cmd, p.nice(), p.io())
 }
 
-/// `nice` i I/O prioritet deteta (u `pre_exec`, pre exec-a — niti koje ffmpeg / SVT
-/// naprave posle nasleđuju).
-fn with_priority(cmd: &mut std::process::Command, nice: i32, (class, level): (i32, i32)) -> &mut std::process::Command {
-    use std::os::unix::process::CommandExt;
-    // SAFETY: setpriority i ioprio_set su sistemski pozivi bez alokacije (async-signal-safe);
-    // pozivaju se u detetu posle fork-a.
-    unsafe {
-        cmd.pre_exec(move || {
-            if nice > 0 {
-                libc::setpriority(libc::PRIO_PROCESS, 0, nice);
-            }
-            libc::syscall(libc::SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0, (class << 13) | level);
-            Ok(())
-        })
-    }
-}
-
-const IOPRIO_WHO_PROCESS: libc::c_int = 1;
-
-/// Promena prioriteta procesa koji već radi (sve njegove niti — `nice` je na Linux-u po
-/// niti). Niži prioritet uvek prolazi; viši ne (korisnik nema pravo da ga podigne) — tada
-/// važi od sledećeg videa. Vraća `false` ako nešto nije prošlo.
-pub fn renice_process(pid: u32, nice: i32, (class, level): (i32, i32)) -> bool {
-    let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else { return false };
-    let mut ok = true;
-    for t in tasks.flatten() {
-        let Some(tid) = t.file_name().to_str().and_then(|s| s.parse::<libc::id_t>().ok()) else { continue };
-        // SAFETY: obični sistemski pozivi nad tid-om našeg deteta.
-        unsafe {
-            ok &= libc::setpriority(libc::PRIO_PROCESS, tid, nice) == 0;
-            ok &= libc::syscall(libc::SYS_ioprio_set, IOPRIO_WHO_PROCESS, tid, (class << 13) | level) == 0;
-        }
-    }
-    ok
-}
+pub use crate::os::renice_process;
+use crate::os::with_priority;
 
 /// Dug blokirajući posao (ffmpeg: kadrovi, interlace, šum, probni enkod) u SOPSTVENOJ niti,
 /// ne u deljenom GIO pool-u (`gio::spawn_blocking`): pool se puni sporo kad je zauzet, pa je
 /// ffprobe sledećeg videa čekao ~300 ms dok se vade kadrovi prethodnog (2026-11-29).
 /// Nit kreće odmah (ne tek kad se future čeka); `Err` = posao je pukao (panic).
+#[allow(clippy::result_unit_err)]
 pub fn on_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> impl Future<Output = Result<T, ()>> {
     let (tx, rx) = async_channel::bounded(1);
     std::thread::spawn(move || {
