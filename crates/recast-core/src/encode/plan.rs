@@ -1197,6 +1197,8 @@ mod tests {
         assert!(build(&i, &s, "/v/Film_(1).mkv".into()).unwrap().dovi.is_none());
     }
 
+    // Na Windows-u je GPU enkoder AMF / NVENC / Quick Sync (`gpu_windows`)
+    #[cfg(not(windows))]
     #[test]
     fn vaapi_gpu() {
         let s = JobSettings {
@@ -1224,6 +1226,19 @@ mod tests {
         assert!(has(&job.codec_args, &["-compression_level:v", "7"]));
         assert_eq!(r.video.film_grain, 0);
         assert_eq!(r.video.variance_boost, None);
+    }
+
+    /// Svaki API: 10-bit upload posle crop-a, opcije sa `:v` (inače stignu i do libopus-a).
+    #[test]
+    fn gpu_options() {
+        use crate::encode::GpuApi;
+        for api in [GpuApi::Vaapi, GpuApi::Amf, GpuApi::Nvenc, GpuApi::Qsv] {
+            let args = api.video_args(70, true, 96);
+            for a in args.iter().filter(|a| a.starts_with('-') && a.parse::<f64>().is_err()) {
+                assert!(a.ends_with(":v") || a.starts_with("-init_hw") || a.starts_with("-filter_hw"), "{api:?}: {a}");
+            }
+            assert!(api.upload(true).contains("p010") && !api.upload(false).contains("p010"), "{api:?}");
+        }
     }
 
     #[test]
@@ -1399,9 +1414,10 @@ mod tests {
         assert!(has(&p.args, &["-crf", "24"]));
         assert!(p.video.contains("scale 1280×534"));
         // GPU: smanjenje na CPU-u, pa upload.
+        let upload = crate::system::gpu_api().upload(true);
         let s = JobSettings { encoder: Some(EncoderKind::VaapiAv1), ..s };
         let p = build(&info(), &s, "/v/Film.mkv".into()).unwrap();
-        assert!(has(&p.args, &["-filter:v:0", "crop=1920:800:0:140,scale=1280:534:flags=lanczos,format=p010,hwupload"]));
+        assert!(has(&p.args, &["-filter:v:0", &format!("crop=1920:800:0:140,scale=1280:534:flags=lanczos,{upload}")]));
     }
 
     #[test]

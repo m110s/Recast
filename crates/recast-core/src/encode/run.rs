@@ -443,6 +443,30 @@ mod tests {
         assert_eq!(out.audio.len(), 1);
     }
 
+    /// Runner nema grafičku kartu, ali ffmpeg opcije proverava pre otvaranja uređaja: greška
+    /// sme da bude samo drajver, ne nepoznata opcija ili vrednost.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn real_encode_gpu_options() {
+        for api in crate::encode::GpuApi::CANDIDATES {
+            for quality in [false, true] {
+                let out = crate::tools::command("ffmpeg")
+                    .args(["-v", "warning", "-nostdin", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=25:d=0.4", "-vf"])
+                    .arg(api.upload(true))
+                    .args(api.video_args(80, quality, 25))
+                    .args(["-f", "null", "-"])
+                    .output()
+                    .expect("ffmpeg");
+                let err = String::from_utf8_lossy(&out.stderr).into_owned();
+                println!("{api:?} quality={quality} {}:\n{err}", out.status);
+                for bad in ["Unrecognized option", "Option not found", "Unable to parse", "Undefined constant", "has not been used", "out of range", "Error setting option"] {
+                    assert!(!err.contains(bad), "{api:?}: {bad}\n{err}");
+                }
+            }
+        }
+    }
+
     #[test]
     #[ignore]
     fn real_encode_pause_and_cancel() {

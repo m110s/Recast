@@ -166,6 +166,7 @@ jobs:
       - name: recast-core tests
         run: cargo test --locked -p recast-core
       - name: Real encodes and analysis
+        if: ${{ !cancelled() }}
         shell: pwsh
         timeout-minutes: 15
         run: |
